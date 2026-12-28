@@ -32,27 +32,3 @@ pub(super) fn printable(event: &Event) -> Option<String> {
         _ => None,
     }
 }
-
-#[derive(Default)]
-pub(super) struct DecisionGate {
-    shown_at: Option<u64>,
-    pub needs_review: bool,
-}
-impl DecisionGate {
-    pub fn hide(&mut self, empty: bool) {
-        self.shown_at = None;
-        self.needs_review |= empty;
-    }
-    pub fn show(&mut self, state: &SwitchboardPluginState, changed: bool) {
-        if changed || self.shown_at.is_none() {
-            self.shown_at = state.clock.as_ref().map(|now| now());
-        }
-    }
-    pub fn ready(&self, state: &SwitchboardPluginState) -> bool {
-        !self.needs_review
-            && self
-                .shown_at
-                .zip(state.clock.as_ref())
-                .is_some_and(|(start, now)| now().saturating_sub(start) >= 700)
-    }
-}

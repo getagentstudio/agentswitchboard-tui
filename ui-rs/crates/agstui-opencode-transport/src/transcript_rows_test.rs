@@ -215,7 +215,7 @@ fn tools_follow_only_the_observed_turn_or_items_newer_than_its_start() {
     };
     assert_eq!(running.inactive_label(&current), None);
     assert_eq!(lost.inactive_label(&current), Some("Status unknown"));
-    assert_eq!(running.inactive_label(&older), Some("Stopped"));
+    assert_eq!(running.inactive_label(&older), None);
     assert_eq!(lost.inactive_label(&older), Some("Stopped"));
     current.turn_id = Some("old".into());
     assert_eq!(lost.inactive_label(&current), Some("Stopped"));

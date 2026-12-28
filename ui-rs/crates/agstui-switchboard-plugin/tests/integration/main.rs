@@ -313,10 +313,11 @@ mod native_controls {
             assert_eq!(decisions[1].operation_id, pending.operation_id);
             assert_eq!(decisions[1].answer, answer);
         }
+        host.wake(&registry);
         assert!(
-            view_text(&host.render(&registry, APPROVALS, (32, 24))).contains("No waiting requests")
+            host.opened.borrow().is_none(),
+            "a saved final decision closes the box"
         );
-        host.key(&registry, APPROVALS, "escape");
 
         let draft = "  original\nprompt  ";
         assert_eq!(

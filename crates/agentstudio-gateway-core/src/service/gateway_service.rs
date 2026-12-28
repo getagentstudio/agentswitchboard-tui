@@ -45,6 +45,7 @@ pub struct GatewayToolCall {
 }
 pub const MAX_CONCURRENT_OBSERVATIONS: usize = 16;
 pub struct GatewayService<Source> {
+    pub(super) local_activity: bool,
     start_catalog: super::start_catalog::StartCatalog,
     clock: Arc<dyn LinkClock>,
     diagnostics: Arc<dyn DiagnosticSink>,
@@ -68,6 +69,7 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
     ) -> Self {
         let source = Arc::new(source);
         Self {
+            local_activity: false,
             start_catalog: Default::default(),
             clock,
             diagnostics: Arc::new(NoopDiagnosticSink),
@@ -83,6 +85,11 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn LinkClock>) -> Self {
         self.clock = clock;
+        self
+    }
+    #[must_use]
+    pub fn with_local_activity(mut self) -> Self {
+        self.local_activity = true;
         self
     }
     pub fn clock(&self) -> &Arc<dyn LinkClock> {
@@ -183,6 +190,19 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
         let approvals = self.approvals.as_deref();
         let workspace_ext = self.workspace_ext.as_deref();
         match tool_name.as_str() {
+            "session_activity" => {
+                context.record("session_activity", String::new());
+                super::activity_dispatch::answer_activity(
+                    source,
+                    scope,
+                    self.local_activity,
+                    self.clock.as_ref(),
+                    id,
+                    raw_arguments.get(),
+                    cancellation,
+                )
+                .await
+            }
             "events_observe" => {
                 let Ok(arguments) = serde_json::from_str::<ObserveArguments>(raw_arguments.get())
                 else {

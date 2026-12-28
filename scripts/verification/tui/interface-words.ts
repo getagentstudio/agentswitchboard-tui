@@ -137,16 +137,19 @@ export function checkInterfaceWords(lines: readonly string[], checkpoint: string
     if (approval) controls.push(approval[2] ?? "");
     return line;
   });
+  let previous = "";
   for (const line of own) {
     const notice = /(?:[✗×x!]\s*┃|┃\s*[✗×x!]\s+|\b(?:Refused|Error|Failed to send prompt|Not sent|Cancelled)\s*[:·])\s*(.*)/.exec(line);
     if (notice) controls.push(notice[1] ?? "");
     const queue = /(?:\d+ waiting|^\s*\d+\. .*)\s*·\s*(.*)/.exec(line);
     if (queue) controls.push(queue[1] ?? "");
     const text = line.replace(/^[\s│┃]+|[\s│┃]+$/g, "");
-    if (/^(?:[A-Za-z]+|declared error.*|UnexpectedStatus.*|[45]\d\d)$/.test(text) && /^[\s]*[│┃]/.test(line)) controls.push(text);
+    const toolOutcome = text === "Stopped" && /^\$ .+ · Terminal$/.test(previous);
+    if (text) previous = text;
+    if (!toolOutcome && /^(?:[A-Za-z]+|declared error.*|UnexpectedStatus.*|[45]\d\d)$/.test(text) && /^[\s]*[│┃]/.test(line)) controls.push(text);
   }
   for (const control of controls) {
     const match = leaked.exec(control) ?? internal.exec(control) ?? identifier.exec(control.replaceAll(/\s/g, ""));
-    assert(!wholeCodes.has(control.trim().toLowerCase()) && !match, `${checkpoint} shows a code in a control (${match?.[0]})`);
+    assert(!wholeCodes.has(control.trim().toLowerCase()) && !match, `${checkpoint} shows a code in a control (${match?.[0] ?? control.trim()})`);
   }
 }

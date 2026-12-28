@@ -75,6 +75,7 @@ pub struct RouterReadBridge {
     reads: HashMap<ReadKey, AbortHandle>,
     follows: HashMap<FollowKey, tokio::task::JoinHandle<FollowEnd>>,
     legacy_links: std::collections::HashSet<LinkSerial>,
+    activity: router_activity::ActivityCache,
     places: Places,
     pin_readers: RouterPinReaders,
     pub(crate) commands: CommandCalls,
@@ -99,6 +100,7 @@ impl RouterReadBridge {
             reads: HashMap::new(),
             follows: HashMap::new(),
             legacy_links: Default::default(),
+            activity: HashMap::new(),
             places: Arc::default(),
             pin_readers: RouterPinReaders::default(),
             counters: Arc::default(),
@@ -139,6 +141,11 @@ impl RouterReadBridge {
         };
         if *tool == RouterReadTool::StartOptions {
             return refused(PageRefusalReason::BadRequest);
+        }
+        if *tool == RouterReadTool::WaitingApprovals
+            && arguments.as_bytes() == br#"{"activity":true}"#
+        {
+            return self.start_activity(read, request.session.clone(), ticket);
         }
         self.start_router_read(read, *tool, arguments, Some(&request.session), ticket)
     }
@@ -506,6 +513,12 @@ impl ScriptedSource for RouterReadBridge {
     /// command calls still in flight are aborted, never resent, and its
     /// stages' cursors go.
     fn connection_closed_on(&mut self, link: LinkSerial) {
+        self.activity.retain(|(owner, _), _| *owner != link);
+        for (key, task) in &self.reads {
+            if key.link == link {
+                task.abort();
+            }
+        }
         self.legacy_links.remove(&link);
         lock(&self.places).retain(|(place_link, _), _| *place_link != link);
         self.pin_readers.close_link(link);
@@ -531,6 +544,9 @@ impl ScriptedSource for RouterReadBridge {
         self.start_piece(command, piece, ticket)
     }
 }
+
+#[path = "router_activity.rs"]
+mod router_activity;
 
 #[path = "router_pin_readers.rs"]
 mod router_pin_readers;

@@ -28,6 +28,18 @@ impl ToolActivity {
                     id: id.clone(),
                     after: *after,
                 },
+                Self::Lost { id, .. } if id.is_empty() => {
+                    Self::AwaitingBaseline.observed(projection, true)
+                }
+                Self::AwaitingBaseline => Self::Lost {
+                    id: projection
+                        .messages()
+                        .iter()
+                        .rev()
+                        .find_map(|m| m.turn_id.clone())
+                        .unwrap_or_default(),
+                    after: None,
+                },
                 prior => prior.clone(),
             };
         }
@@ -58,6 +70,9 @@ impl ToolActivity {
             Self::AwaitingBaseline => None,
             Self::Idle => Some("Stopped"),
             Self::Running { id, after } | Self::Lost { id, after } => {
+                if turn.is_none() && matches!(self, Self::Running { .. }) {
+                    return None;
+                }
                 let belongs = turn.map_or_else(
                     || after.is_none_or(|old| position > old),
                     |reported| reported == id,
@@ -73,3 +88,7 @@ impl ToolActivity {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tool_activity_test.rs"]
+mod tests;

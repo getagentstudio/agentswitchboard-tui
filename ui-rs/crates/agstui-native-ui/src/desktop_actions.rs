@@ -64,6 +64,7 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 if transport.relay_is_closed() {
                     screen.closed_relay_at_ms = lost_at_ms;
                 }
+                screen.set_background(transport.background_marks());
                 screen.fork_parent = transport.fork_parent();
                 screen.file_line = transport.file_line();
                 screen.workspace_name = screen
@@ -221,7 +222,6 @@ pub(crate) fn install(
     let listener = handle.clone();
     let weak = tui.weak();
     tui.app.on_message(move |_, _: &Refresh| {
-        listener.state().refresh();
         // A settled focus can name the Mac the session lives on.
         if let Some(tui) = weak.upgrade() {
             crate::chat_recovery::refresh(&tui, &home);
@@ -230,6 +230,7 @@ pub(crate) fn install(
             }
             resume.sync(&tui.app, &tui.route());
         }
+        listener.state().refresh();
     });
     let weak = tui.weak();
     let search = SearchOnItsWay::default();
@@ -244,11 +245,9 @@ pub(crate) fn install(
         let handle = handle.clone();
         let clock = clock.clone();
         match action {
-            PluginAction::OpenQuestion {
-                parent,
-                child,
-                question,
-            } => crate::fork_question::send(&tui, transport, handle, parent, child, question),
+            PluginAction::OpenQuestion { parent, question } => {
+                crate::fork_question::send(&tui, transport, handle, parent, question)
+            }
             PluginAction::Focus(session) => {
                 focus(&tui, transport, handle, session.session_id, None)
             }

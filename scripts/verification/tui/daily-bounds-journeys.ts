@@ -1,3 +1,4 @@
+import { commands } from "./command-titles.ts";
 // Phase 2 P2-2 and J3, J5, J6 on the signed native UI: hostile approval text at three grids,
 // the size and content limits this repository enforces (Lead ruling L3), queued prompts,
 // approvals of two sessions kept apart, and repeated attaches.
@@ -104,7 +105,8 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
       await cases.check(`DEL-11.terminal-${grid}`, () => {
         const bytes = Buffer.from(screen.pty.rawBytes()).toString("utf8");
         adopted(!/[\u202a-\u202e\u2066-\u2069\u200b]/.test(bytes), "a hidden character was sent");
-        adopted(!/\x1b\][012];[^\x07\x1b]*spoof/.test(bytes), "the window title was set");
+        const title = new RegExp(String.raw`\x1b\][012];[^\x07\x1b]*spoof`);
+        adopted(!title.test(bytes), "the window title was set");
         adopted(!bytes.includes("\x1b[31mRun"), "the agent's colour sequence was sent");
         adopted(screen.pty.core?.usingAltScreen() === true, "the UI left the alternate screen");
       });
@@ -161,14 +163,13 @@ export const promptBounds: Scenario = {
     await cases.check("DEL-05.text-only", async () => {
       const image = join(rig.evidence, "one-pixel.png");
       writeFileSync(image, Buffer.from(onePixelPng, "base64"), { mode: 0o600 });
-      screen.paste(image);
-      await screen.visible("image-attached", "[Image 1]");
-      screen.send("-l", " describe");
-      await screen.visible("image-draft", "[Image 1] describe");
+      screen.send("-l", "describe");
+      await screen.visible("image-draft", "describe");
       const offset = rig.gatewayLog().length;
-      screen.send("Enter");
-      await screen.visible("image-refused", "Not sent", "one-pixel.png", "[Image 1] describe");
-      await rig.capture(screen, "text-only-refusal");
+      screen.paste(image);
+      await screen.visible("image-refused", "Claude can't take", "one-pixel.png", "describe");
+      adopted(!screen.flat().includes("[Image 1]"), "a refused image entered the draft");
+      await rig.capture(screen, "text-only-refusal", true);
       const sent = rig.gatewayLog().slice(offset);
       adopted(!sent.includes("session_command"), "the prompt reached the gateway");
     });
@@ -231,13 +232,13 @@ export const queuedPrompts: Scenario = {
       await screen.visible("paused", "3 waiting · held: the Router was restarted", "1. first parked", "2. second parked");
       await rig.capture(screen, "queue-paused");
       const offset = rig.gatewayLog().length;
-      await screen.command("Resume queue");
+      await screen.command(commands.resume);
       await rig.logged("resumed", offset, /action=resumeQueue/);
       await screen.visible("resumed", "3 waiting", "1. first parked");
     });
     await cases.check("J3.send-first", async () => {
       const offset = rig.gatewayLog().length;
-      await screen.command("Send queued prompt now");
+      await screen.command(commands.send);
       await screen.visible("send-choice", "1. first parked", "2. second parked", "3. third parked");
       screen.send("Enter");
       await rig.logged("sent", offset, /action=sendQueuedNow/);

@@ -6,11 +6,8 @@ use crate::{
     page_in_flight::PagePurpose,
     page_steps::{PageGoal, PageJob, PageStep},
 };
-use agentstudio_gateway_contract::{
-    session_command_wire::{SessionCommandOutcome as Outcome, SessionCommandStatusArguments},
-    session_contract::SessionRef,
-};
-use agstui_driving_core::{BackendError, CommandLifecycle};
+use agentstudio_gateway_contract::session_contract::SessionRef;
+use agstui_driving_core::BackendError;
 
 pub(crate) fn router_down(error: &BackendError) -> bool {
     matches!(error,BackendError::Transport{message} if message==ROUTER_UNREACHABLE)
@@ -143,50 +140,10 @@ impl SwitchboardTransport {
     }
 
     pub(crate) async fn reconcile_chat(&self, generation: u64, target: SessionRef) {
-        let _ = tokio::join!(
-            self.sessions(),
-            self.refresh_choices(target.clone(), true),
-            self.reconcile_commands(generation, &target)
-        );
-    }
-
-    async fn reconcile_commands(&self, generation: u64, target: &SessionRef) {
-        if self.may_follow(generation, target) != Some(false) {
-            return;
+        if self.may_follow(generation, &target) == Some(false) {
+            self.start_status_worker(true);
         }
-        // R42. A lost answer can mean that the Router already saved the prompt.
-        let unknown: Vec<_> = self
-            .lock()
-            .core
-            .commands()
-            .values()
-            .filter(|c| {
-                c.target == *target
-                    && matches!(
-                        c.lifecycle,
-                        CommandLifecycle::UncertainTransport { .. }
-                            | CommandLifecycle::Wire(
-                                Outcome::Unknown { .. }
-                                    | Outcome::Unreachable
-                                    | Outcome::UnknownCommand
-                                    | Outcome::CannotTellYet
-                                    | Outcome::Waiting
-                                    | Outcome::InFlight
-                            )
-                    )
-            })
-            .map(|c| c.command_id.clone())
-            .collect();
-        for command_id in unknown {
-            if self.may_follow(generation, target) != Some(false) {
-                break;
-            }
-            self.check_status(SessionCommandStatusArguments {
-                target: target.clone(),
-                command_id,
-            })
-            .await;
-        }
+        let _ = tokio::join!(self.sessions(), self.refresh_choices(target, true));
     }
     /// Consume the already published replacement through the store's ordinary page request.
     pub fn take_history_replacement(&self, id: &str) -> bool {

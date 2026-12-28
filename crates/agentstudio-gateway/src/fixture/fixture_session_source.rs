@@ -313,6 +313,13 @@ impl Drop for HeldRead {
 }
 
 impl SessionSource for FixtureSessionSource {
+    async fn local_activity(
+        &self,
+        target: SessionRef,
+        _: CancellationToken,
+    ) -> agentstudio_gateway_contract::session_activity::Activity {
+        self.fixture_activity(&target).await
+    }
     async fn inspect(
         &self,
         request: InspectArguments,

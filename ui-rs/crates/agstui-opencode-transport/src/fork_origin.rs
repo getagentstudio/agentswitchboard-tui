@@ -47,6 +47,10 @@ impl SwitchboardTransport {
             },
         );
     }
+    pub fn can_open_fork(&self, child: &SessionRef) -> bool {
+        self.listed(&child.session_id)
+            .is_ok_and(|(t, _)| t == *child)
+    }
     pub fn fork_parent(&self) -> Option<ListedSession> {
         let screen = self.lock();
         let child = screen.focused.as_ref()?;

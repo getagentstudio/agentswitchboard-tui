@@ -1,3 +1,4 @@
+import { commands } from "./command-titles.ts";
 // Each state starts a fresh gateway. The retry fixture loses the first
 // acknowledgement and refuses a changed operation id.
 import { attachmentCaptions, attachmentJourneys } from "./attachment-journeys.ts";
@@ -128,7 +129,8 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
           await rig.logged("first send",offset,/action=autoPrompt/);
           await screen.visible("first",text);
           adopted((rig.gatewayLog().slice(offset).match(/action=autoPrompt/g) ?? []).length === 1,"expected one first prompt");
-          await rig.capture(screen,state);
+          await screen.visible("first-running", text, "Interrupt turn", "Running");
+          await rig.capture(screen,state,true);
           return;
         }
         if (state.endsWith("workspaces") || state === "one-workspace") {
@@ -220,7 +222,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
           await rig.capture(screen, "codex-draft");
           return;
         } else if (state === "older-router") {
-          await screen.command("Compact session");
+          await screen.command(commands.compact);
           await screen.visible("reason","is older");
         } else if (state === "agent-command" || state === "agent-skill") {
           if (state === "agent-skill") {
@@ -273,7 +275,9 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
           await screen.visible("declined","Not changed","no longer offers","client choice","Claude · Code");
           adopted(!rig.gatewayLog().slice(offset).includes("action=autoPrompt"),"prompt sent after refusal");
         }
-        await rig.capture(screen,state);
+        const running = state === "start-first" || state === "start-retry";
+        if (running) await screen.visible("first-running", "first client prompt", "Interrupt turn", "Running");
+        await rig.capture(screen,state,running);
       });
       await screen.exitCleanly();
     },

@@ -100,281 +100,240 @@ struct Choice {
 }
 
 #[derive(Default)]
+enum Display {
+    #[default]
+    Nothing,
+    Showing {
+        key: DecisionKey,
+        offer: Box<Offer>,
+        since: u64,
+        count: usize,
+    },
+}
+#[derive(Default)]
 struct ApprovalDialog {
-    gate: crate::approval_visibility::DecisionGate,
-    presented: Option<DecisionKey>,
-    scroll: Cursor,
-    /// The last row of `shown` has been on the screen.
-    read_to_end: bool,
+    display: Display,
     index: usize,
+    move_to: Option<usize>,
+    scroll: Cursor,
+    read_to_end: bool,
     wrapped: Vec<String>,
     wrapped_width: usize,
-    shown: Option<(DecisionKey, Offer)>,
     form: QuestionForm,
     was_pending: bool,
     refusal: Option<String>,
+    answered_elsewhere: bool,
 }
 
 use super::approval_visibility::{approval_input_paused, pending_for};
-
 impl ApprovalDialog {
+    // Only a paint can start the decision interval. A read in progress has no
+    // authority to replace the visible document or its draft.
+    fn reconcile(&mut self, active: Option<&ActiveSession>, state: &crate::SwitchboardPluginState) {
+        let Some(session) = active else {
+            *self = Self::default();
+            return;
+        };
+        if let Display::Showing { key, .. } = &self.display {
+            if key.target != session.target {
+                *self = Self::default();
+            } else if let Some(reason) = state.take_refusal(key) {
+                self.refusal = Some(reason);
+                self.was_pending = false;
+            }
+        }
+        let Some(slot) = session.approvals.as_ref() else {
+            return;
+        };
+        let Some(items) = slot.fresh_items() else {
+            return;
+        };
+        if approval_input_paused(session, state) {
+            return;
+        }
+        let navigate = self.move_to.take();
+        let mut index = navigate.unwrap_or(self.index);
+        let mut answered_elsewhere = false;
+        if let Display::Showing {
+            key, offer, count, ..
+        } = &mut self.display
+        {
+            if let Some(at) = items
+                .iter()
+                .position(|item| item.request_id() == key.request_id)
+            {
+                if navigate.is_none() {
+                    index = at;
+                }
+                if index.min(items.len().saturating_sub(1)) == at
+                    && items.get(at) == Some(offer.as_ref())
+                {
+                    self.index = at;
+                    *count = items.len();
+                    return;
+                }
+            } else {
+                if self.refusal.is_some() || pending_for(session, key).is_some() {
+                    return;
+                }
+                answered_elsewhere = !slot.terminally_decided.contains(&key.request_id);
+            }
+        }
+        index = index.min(items.len().saturating_sub(1));
+        let Some(item) = items.get(index) else { return };
+        if state.interaction().checking_approvals.as_ref() == Some(&session.target) {
+            return;
+        }
+        *self = Self {
+            display: Display::Showing {
+                key: DecisionKey {
+                    target: session.target.clone(),
+                    request_id: item.request_id().into(),
+                },
+                offer: Box::new(item.clone()),
+                since: state.clock.as_ref().map_or(0, |now| now()),
+                count: items.len(),
+            },
+            index,
+            answered_elsewhere,
+            ..Self::default()
+        };
+    }
+
     fn render(
         &mut self,
         active: Option<&ActiveSession>,
         state_handle: &crate::SwitchboardPluginState,
         grid: Grid<'_>,
     ) -> Node {
-        let slot = active.and_then(|s| s.approvals.as_ref());
+        self.reconcile(active, state_handle);
+        let slot = active.and_then(|a| a.approvals.as_ref());
         let paused = active.is_some_and(|s| approval_input_paused(s, state_handle));
-        let empty = slot
-            .and_then(|s| s.fresh_items())
-            .is_some_and(<[_]>::is_empty);
-        if empty
-            || paused
-            || slot.is_none_or(|s| s.fresh_items().is_none())
-            || active.is_some_and(|s| s.approvals_slow)
-        {
-            self.gate.hide(
-                empty
-                    && !active.is_some_and(|a| {
-                        state_handle.interaction().checking_approvals.as_ref() == Some(&a.target)
-                    }),
-            );
-        }
-        if empty && let Some(key) = &self.presented {
-            if let Some(reason) = state_handle.take_refusal(key) {
-                self.refusal = Some(reason);
-            }
-            if let Some(reason) = &self.refusal {
-                return Node::column(
-                    grid.wrap_literal(reason)
-                        .iter()
-                        .take(grid.rows)
-                        .enumerate()
-                        .map(|(n, line)| grid.row(format!("reason-{n}"), line, true))
-                        .collect(),
-                )
-                .with_id(NAME);
-            }
-        }
-        if active.is_some_and(|s| s.approvals_slow) {
-            return Node::column(grid.wrap("The requests can't be read now. Trying again. The list has taken more than 10 seconds.").iter().enumerate().map(|(i,line)|grid.row(format!("late-{i}"),line,true)).collect()).with_id(NAME);
-        }
         let refreshing = slot.is_some_and(|s| s.is_refreshing());
-        let state = slot.map(|s| &s.state);
-        // A list change must not put another request under an armed key.
-        // Keep the document at its current offset while its offer is stale.
-        if !paused
-            && let (Some((key, _)), Some(session), Some(slot)) = (&self.shown, active, slot)
-            && key.target == session.target
-            && !matches!(slot.state, ApprovalListState::Unknown)
-            && !slot.terminally_decided.contains(&key.request_id)
-        {
-            let items = slot.fresh_items();
-            if let Some(index) = items.and_then(|items| {
-                items
-                    .iter()
-                    .position(|item| item.request_id() == key.request_id)
-            }) {
-                self.index = index;
-            } else {
-                let status = if refreshing {
-                    "Refreshing approvals..."
-                } else if matches!(slot.state, ApprovalListState::Unavailable { .. }) {
-                    "Approvals unavailable:"
-                } else if items.is_some_and(<[_]>::is_empty) {
-                    "No waiting requests"
-                } else {
-                    "Offer changed · refresh"
-                };
-                let mut rows = vec![grid.row("heading", status, true)];
-                if let ApprovalListState::Unavailable { reason, .. } = &slot.state {
-                    if refreshing {
-                        rows.push(grid.row("unavailable", "Approvals unavailable:", true));
-                    }
-                    for (index, line) in grid.wrap_literal(reason).iter().enumerate() {
-                        rows.push(grid.row(format!("reason-{index}"), line, false));
-                    }
-                }
-                let remaining = grid.rows.saturating_sub(rows.len() + 1);
-                for (index, line) in self
-                    .wrapped
-                    .iter()
-                    .enumerate()
-                    .skip(self.scroll.position)
-                    .take(remaining)
-                {
-                    rows.push(grid.row(format!("line-{index}"), line, false));
-                }
-                rows.push(grid.row("close", "Esc close", false));
-                return Node::column(rows).with_id(NAME);
-            }
-        }
         let mut lines = Vec::new();
         let mut choices = Vec::new();
         let mut footer = Vec::new();
         let mut heading = "Approvals".to_owned();
-        let mut divided = false;
         let mut suffix = Vec::new();
-        match (active, slot.and_then(|s| s.fresh_items())) {
-            _ if paused || refreshing => {
-                if paused {
-                    lines.extend(
-                        grid.wrap("The connection is lost. Requests appear again when it is back."),
-                    );
-                }
-                if refreshing {
-                    lines.extend(grid.wrap("Refreshing approvals..."));
-                    if let Some(ApprovalListState::Unavailable { reason, .. }) = state {
-                        lines.extend(grid.wrap("Approvals unavailable:"));
-                        lines.extend(grid.wrap_literal(reason));
-                    }
-                }
-            }
-            (Some(session), _)
-                if state_handle.interaction().checking_approvals.as_ref()
-                    == Some(&session.target) =>
-            {
-                lines.push("Loading approvals...".into())
-            }
-            (Some(session), Some(items)) if !items.is_empty() => {
-                self.index = self.index.min(items.len() - 1);
-                if let Some(item) = items.get(self.index) {
-                    let key = DecisionKey {
-                        target: session.target.clone(),
-                        request_id: item.request_id().into(),
-                    };
-                    let changed = self
-                        .shown
-                        .as_ref()
-                        .is_none_or(|(old, offer)| old != &key || offer != item);
-                    if changed {
-                        self.presented = Some(key.clone());
-                        self.shown = Some((key.clone(), item.clone()));
-                        self.scroll = Cursor::default();
-                        self.read_to_end = false;
-                        self.form = QuestionForm::default();
-                        self.was_pending = false;
-                        self.refusal = None;
-                    }
-                    self.gate.show(state_handle, changed);
-                    divided = true;
-                    if changed || self.wrapped_width != grid.width {
-                        self.wrapped = document(grid, item);
-                        self.wrapped_width = grid.width;
-                    }
-                    let pending = pending_for(session, &key);
-                    if pending.is_some() {
-                        self.refusal = None;
-                    } else if let Some(reason) = state_handle
-                        .take_refusal(&key)
-                        .or_else(|| self.was_pending.then(|| "Decision not saved".to_owned()))
-                    {
-                        self.form = QuestionForm::default();
-                        self.scroll = Cursor::default();
-                        self.read_to_end = false;
-                        self.refusal = Some(reason);
-                    }
-                    self.was_pending = pending.is_some();
-                    if let Some(reason) = &self.refusal {
-                        lines.extend(grid.wrap_literal(reason));
-                    }
-                    let kind = match item {
-                        Offer::ProviderApproval { options, .. }
-                        | Offer::ProviderToolRequest { options, .. } => {
-                            if pending.is_none() {
-                                choices.extend(
-                                    CHOICES
-                                        .into_iter()
-                                        .filter(|(key, _)| option_id(options, key).is_some())
-                                        .map(|(key, label)| Choice {
-                                            id: format!("choice-{key}"),
-                                            label: format!("[{key}] {label}"),
-                                            waits: waits_for_the_end(key),
-                                        }),
-                                );
-                                if choices.is_empty() {
-                                    footer.push(grid.row(
-                                        "unsupported",
-                                        "No supported option",
-                                        false,
-                                    ));
-                                }
-                            }
-                            "Approval"
-                        }
-                        Offer::NotShown { .. } => "Approval",
-                        Offer::ProviderQuestion { fields, .. } => {
-                            self.form.render(
-                                fields,
-                                grid,
-                                &mut suffix,
-                                &mut footer,
-                                pending.is_none(),
-                            );
-                            "Question"
-                        }
-                    };
-                    if let Some(pending) =
-                        pending.filter(|_| !matches!(item, Offer::NotShown { .. }))
-                    {
-                        if pending.in_flight {
-                            footer.push(grid.row("pending", "Decision pending...", true));
-                        } else if retry_offered(item, pending) {
-                            choices.push(Choice {
-                                id: "pending".into(),
-                                label: "[r] Retry decision".into(),
-                                waits: retry_waits_for_the_end(item, &pending.answer),
-                            });
-                        } else {
-                            footer.push(grid.row("pending", "Offer changed · refresh", true));
-                        }
-                        if let Some(cause) = &pending.last_error {
-                            suffix.extend(grid.wrap_literal(cause));
-                        }
-                    }
-                    heading = format!("{kind} {}/{}", self.index + 1, items.len());
-                    if let Offer::ProviderToolRequest { tool_kind, .. } = item {
-                        heading.push_str(category(*tool_kind));
-                    }
-                    if items.len() > 1 {
-                        heading.push_str("  ← →");
-                    }
-                }
-            }
-            (_, Some(_)) => lines.push("No waiting requests".into()),
-            _ => {
-                if let Some(ApprovalListState::Unavailable { reason, .. }) = state {
-                    lines.extend(grid.wrap("Approvals unavailable:"));
-                    lines.extend(grid.wrap_literal(reason));
-                } else {
-                    lines.push("Loading approvals...".into());
-                }
-            }
+        let mut divided = false;
+        if paused {
+            lines.extend(
+                grid.wrap("The connection is lost. Requests appear again when it is back."),
+            );
+        } else if active.is_some_and(|s| s.approvals_slow) {
+            lines.extend(grid.wrap("The requests can't be read now. Trying again. The list has taken more than 10 seconds."));
+        } else if refreshing {
+            lines.extend(grid.wrap("Refreshing approvals..."));
         }
-        if !divided && !paused && !refreshing {
-            self.shown = None;
-            self.wrapped = Vec::new();
+        if let Some(ApprovalListState::Unavailable { reason, .. }) = slot.map(|s| &s.state) {
+            lines.extend(grid.wrap("Approvals unavailable:"));
+            lines.extend(grid.wrap_literal(reason));
         }
-        let body = if divided {
-            self.wrapped.as_slice()
-        } else {
-            &[]
-        };
-        let count = lines.len() + body.len() + suffix.len();
-        footer.push(grid.row(
-            "close",
-            if self.gate.needs_review && divided {
-                "F7 review · Esc close"
-            } else {
-                "Esc close"
+        if let (
+            Some(session),
+            Display::Showing {
+                key, offer, count, ..
             },
-            false,
-        ));
+        ) = (active, &self.display)
+        {
+            let item = offer.as_ref();
+            divided = true;
+            if self.answered_elsewhere {
+                lines.extend(grid.wrap("Answered elsewhere."));
+            }
+            if self.wrapped_width != grid.width {
+                self.wrapped = document(grid, item);
+                self.wrapped_width = grid.width;
+            }
+            let key = key.clone();
+            let pending = pending_for(session, &key);
+            if pending.is_some() {
+                self.refusal = None;
+            } else if let Some(reason) = state_handle
+                .take_refusal(&key)
+                .or_else(|| self.was_pending.then(|| "Decision not saved".to_owned()))
+            {
+                self.form = QuestionForm::default();
+                self.scroll = Cursor::default();
+                self.read_to_end = false;
+                self.refusal = Some(reason);
+            }
+            self.was_pending = pending.is_some();
+            if let Some(reason) = &self.refusal {
+                lines.extend(grid.wrap_literal(reason));
+            }
+            let kind = match item {
+                Offer::ProviderApproval { options, .. }
+                | Offer::ProviderToolRequest { options, .. } => {
+                    if pending.is_none() {
+                        choices.extend(
+                            CHOICES
+                                .into_iter()
+                                .filter(|(key, _)| option_id(options, key).is_some())
+                                .map(|(key, label)| Choice {
+                                    id: format!("choice-{key}"),
+                                    label: format!("[{key}] {label}"),
+                                    waits: waits_for_the_end(key),
+                                }),
+                        );
+                        if choices.is_empty() {
+                            footer.push(grid.row("unsupported", "No supported option", false));
+                        }
+                    }
+                    "Approval"
+                }
+                Offer::NotShown { .. } => "Approval",
+                Offer::ProviderQuestion { fields, .. } => {
+                    self.form
+                        .render(fields, grid, &mut suffix, &mut footer, pending.is_none());
+                    "Question"
+                }
+            };
+            if let Some(pending) = pending.filter(|_| !matches!(item, Offer::NotShown { .. })) {
+                if pending.in_flight {
+                    footer.push(grid.row("pending", "Decision pending...", true));
+                } else if retry_offered(item, pending) {
+                    choices.push(Choice {
+                        id: "pending".into(),
+                        label: "[r] Retry decision".into(),
+                        waits: retry_waits_for_the_end(item, &pending.answer),
+                    });
+                } else {
+                    footer.push(grid.row("pending", "Answer no longer offered", true));
+                }
+                if let Some(cause) = &pending.last_error {
+                    suffix.extend(grid.wrap_literal(cause));
+                }
+            }
+
+            heading = format!("{kind} {}/{}", self.index + 1, count);
+            if let Offer::ProviderToolRequest { tool_kind, .. } = item {
+                heading.push_str(category(*tool_kind));
+            }
+            if *count > 1 {
+                heading.push_str("  ← →");
+            }
+        } else if lines.is_empty() {
+            let empty = slot
+                .and_then(|s| s.fresh_items())
+                .is_some_and(<[_]>::is_empty)
+                && state_handle.interaction().checking_approvals.is_none();
+            lines.push(
+                if empty {
+                    "No waiting requests"
+                } else {
+                    "Loading approvals..."
+                }
+                .into(),
+            );
+        }
+        let body = self.wrapped.as_slice();
+        let count = lines.len() + body.len() + suffix.len();
+        footer.push(grid.row("close", "Esc close", false));
         let controls = usize::from(divided) + choices.len() + footer.len();
         let page = grid.rows.saturating_sub(1 + controls).max(1);
         let offset = if paused || refreshing {
-            0
+            self.scroll.position
         } else {
             self.scroll.fit(page, count.saturating_sub(page));
             self.read_to_end |= divided && self.scroll.position == self.scroll.last;
@@ -411,10 +370,22 @@ impl ApprovalDialog {
         state_handle: &crate::SwitchboardPluginState,
         key: &str,
     ) -> Option<PluginAction> {
-        if !self.gate.ready(state_handle) || approval_input_paused(session, state_handle) {
+        if approval_input_paused(session, state_handle) {
             return None;
         }
-        let (seen, offer) = self.shown.as_ref()?;
+        let Display::Showing {
+            key: seen,
+            offer,
+            since,
+            ..
+        } = &self.display
+        else {
+            return None;
+        };
+        if self.move_to.is_some() || state_handle.clock.as_ref()?().saturating_sub(*since) < 700 {
+            return None;
+        }
+        let offer = offer.as_ref();
         if seen.target != session.target {
             return None;
         }

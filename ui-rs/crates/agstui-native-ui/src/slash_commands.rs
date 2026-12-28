@@ -23,6 +23,7 @@ fn typed(tui: &Tui) -> Option<String> {
 pub(super) fn bind(
     tui: &Tui,
     source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
+    handle: agstui_switchboard_plugin::PluginHandle,
 ) -> Disposer {
     let weak = tui.weak();
     let submit = tui.weak();
@@ -53,6 +54,10 @@ pub(super) fn bind(
                 {
                     ui.toasts
                         .error("This session is archived. You can read it or copy it.");
+                    return;
+                }
+                if name=="btw" && matches!(&*ui.route(),opencode_tui::Route::Session{id} if handle.state().asking_question(id.as_str())){
+                    ui.toasts.error("The previous question is still opening.");
                     return;
                 }
                 if name == "btw" && bare {

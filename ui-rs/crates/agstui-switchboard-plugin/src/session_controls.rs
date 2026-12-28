@@ -260,10 +260,7 @@ async fn request(cx: &Cx, active: &ActiveSession, name: &str, title: &str) -> Op
             fetch.method = "POST".into();
             fetch.path.push_str("/revert/stage");
         }
-        FORK => {
-            fetch.method = "POST".into();
-            fetch.path.push_str("/fork");
-        }
+
         _ => {
             let entries = &active.waiting_prompts;
             let entry = if entries.len() == 1 || name == RESUME {
@@ -451,17 +448,23 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             };
             source.state().begin_action();
             source.state().reset_interrupt();
-            if name == FORK
-                && !source
+            if name == FORK {
+                let reserved = source
                     .state()
                     .interaction()
                     .questions
-                    .insert(active.target.clone())
-            {
-                host.toast(Toast::new(
-                    Variant::Info,
-                    "The previous question is still opening.",
-                ));
+                    .insert(active.target.clone());
+                if !reserved {
+                    host.toast(Toast::new(
+                        Variant::Info,
+                        "The previous question is still opening.",
+                    ));
+                    return Handled::Consume;
+                }
+                source.state().send(crate::PluginAction::OpenQuestion {
+                    parent: active.target,
+                    question,
+                });
                 return Handled::Consume;
             }
             let source = source.clone();
@@ -476,27 +479,6 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     name
                 };
                 let fetch = request(&cx, &active, name, title).await;
-                if name == FORK {
-                    let child = match fetch {
-                        Some(fetch) => cx
-                            .fetch(fetch)
-                            .await
-                            .map_err(|e| words::request_reason(&e))
-                            .and_then(|v| {
-                                v.pointer("/data/id")
-                                    .and_then(|s| s.as_str())
-                                    .map(str::to_owned)
-                                    .ok_or_else(|| words::UNKNOWN_OUTCOME.into())
-                            }),
-                        None => Err("Session unavailable".into()),
-                    };
-                    source.state().send(crate::PluginAction::OpenQuestion {
-                        parent: active.target,
-                        child,
-                        question,
-                    });
-                    return;
-                }
                 let Some(fetch) = fetch else { return };
                 if !still_active(&source, &active) {
                     return;

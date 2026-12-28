@@ -17,7 +17,7 @@ fn screen(session: &str) -> ScreenSnapshot {
 }
 
 #[test]
-fn side_question_uses_one_normal_fork_and_preserves_text_on_refusal() {
+fn side_question_reserves_one_fork_until_delivery_finishes() {
     let mut host = Desktop::default();
     host.route = Route::Session {
         id: "ses_one".into(),
@@ -47,38 +47,19 @@ fn side_question_uses_one_normal_fork_and_preserves_text_on_refusal() {
     assert!(host.fetches.borrow().as_ref().unwrap().is_empty());
     assert_eq!(run(&host, Some("why?")), Handled::Consume);
     assert_eq!(run(&host, Some("why?")), Handled::Consume);
-    assert_eq!(host.fetches.borrow().as_ref().unwrap().len(), 1);
-    assert_eq!(
-        host.fetches.borrow().as_ref().unwrap()[0].path,
-        "/api/session/ses_one/fork"
-    );
-    for reply in registry.replies() {
-        reply(
-            &host,
-            RequestId(1),
-            Err(r#"Error: UnexpectedStatus: 409: {"error":"Busy now"}"#.into()),
-        );
-    }
-    let agstui_switchboard_plugin::PluginAction::OpenQuestion {
-        parent,
-        child,
-        question,
-    } = rx.try_recv().unwrap()
+    let agstui_switchboard_plugin::PluginAction::OpenQuestion { parent, question } =
+        rx.try_recv().unwrap()
     else {
-        panic!("lost question")
+        panic!("missing question")
     };
-    assert_eq!(child.unwrap_err(), "Busy now");
     assert_eq!(question, "why?");
+    assert!(rx.try_recv().is_err());
     assert!(host.edits.borrow().is_empty());
     handle.state().finish_question(&parent);
-    run(&host, Some("why?"));
-    for reply in registry.replies() {
-        reply(&host, RequestId(2), Ok(json!({"data":{"id":"child"}})));
-    }
+    run(&host, Some("next"));
     assert!(
-        matches!(rx.try_recv(),Ok(agstui_switchboard_plugin::PluginAction::OpenQuestion{parent,child,question}) if parent.session_id=="ses_one" && child.as_deref()==Ok("child") && question=="why?")
+        matches!(rx.try_recv(),Ok(agstui_switchboard_plugin::PluginAction::OpenQuestion{question,..}) if question=="next")
     );
-    assert!(rx.try_recv().is_err());
     registry.dispose(Some(&host));
 }
 #[test]

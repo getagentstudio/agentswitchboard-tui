@@ -53,3 +53,9 @@ test("approval headings and notices are checked without treating tool input as U
   expect(() => checkInterfaceWords(dialog("Tool: ProviderToolRequest"),"label")).toThrow("label");
   expect(() => checkInterfaceWords(dialog("│ data  ┃  Transport: notShown   x  ┃"), "overlap")).toThrow("overlap");
 });
+
+test("the tool outcome is prose while the raw queue code remains forbidden", () => {
+  checkInterfaceWords(["  ┃  $ Bash · Terminal", "  ┃  Stopped"], "tool");
+  expect(() => checkInterfaceWords(["  ┃  Stopped"], "control")).toThrow();
+  expect(() => checkInterfaceWords(["  ┃  stopped"], "raw")).toThrow();
+});

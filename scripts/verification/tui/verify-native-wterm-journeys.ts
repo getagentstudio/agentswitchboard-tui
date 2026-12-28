@@ -209,7 +209,7 @@ class NativeJourney {
   async searchJump(): Promise<void> {
     this.send("C-f");
     await this.visible("search", search);
-    this.send("Tab", "-l", searchNeedle);
+    this.send("-l", searchNeedle);
     await this.visible("query", search, searchNeedle);
     this.send("Enter");
     await this.visible("result", search, "Historical checkpoint #120");

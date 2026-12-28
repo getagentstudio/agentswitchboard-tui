@@ -146,3 +146,56 @@ async fn start_options_need_no_session_even_for_the_first_page() {
         serde_json::json!({"workspaceId":"01938a3e-7c2d-7a11-8b22-334455667741"})
     );
 }
+
+#[tokio::test]
+async fn activity_uses_one_admitted_page_without_opening_a_follow_and_drops_on_timeout() {
+    use agentstudio_gateway_contract::session_activity::Activity;
+    let mut link = ScriptedLink::new();
+    let source = link.source.clone();
+    let sample = tokio::spawn(async move {
+        source
+            .local_activity(target(), CancellationToken::new())
+            .await
+    });
+    let ask = link.page_asked().await;
+    assert_eq!(ask.session, super::super::tests::link_session());
+    assert!(
+        matches!(ask.query,PageQuery::RouterCall{tool:RouterReadTool::WaitingApprovals,arguments} if arguments.as_bytes()==br#"{"activity":true}"#)
+    );
+    link.hand_on(GatewayOutput::PagePublished {
+        request: ask.request_id,
+        connection: ConnectionNumber(1),
+        page: carried(r#"{"state":"running","turnId":"busy","waiting":2}"#),
+    });
+    assert_eq!(
+        sample.await.unwrap(),
+        Activity::Running {
+            turn_id: "busy".into(),
+            waiting: Some(2)
+        }
+    );
+    assert!(link.sent_since().is_empty());
+
+    let source = link.source.clone();
+    let sample = tokio::spawn(async move {
+        source
+            .local_activity(target(), CancellationToken::new())
+            .await
+    });
+    let ask = link.page_asked().await;
+    sample.abort();
+    assert!(sample.await.unwrap_err().is_cancelled());
+    assert!(super::super::tests::cancels(
+        &link.sent_since(),
+        ask.request_id
+    ));
+    let source = Arc::get_mut(&mut link.source).unwrap();
+    source.version = agentstudio_link_wire::WireVersion(1);
+    assert_eq!(
+        source
+            .local_activity(target(), CancellationToken::new())
+            .await,
+        Activity::Unknown
+    );
+    assert!(link.sent_since().is_empty());
+}

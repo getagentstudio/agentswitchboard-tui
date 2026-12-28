@@ -225,6 +225,9 @@ pub(crate) async fn serve_remote_link(
     )
     .await?
     .with_peer_auth(peer_auth.clone());
+    if matches!(&live_peer, ActivePeer::Broker { .. }) {
+        server = server.with_local_activity();
+    }
     let refresh = match mode {
         TicketMode::Central(reader) => {
             // Approvals are listed and answered as the signed-in person over the same

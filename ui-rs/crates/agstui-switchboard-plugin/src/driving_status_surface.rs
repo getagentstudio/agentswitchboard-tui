@@ -350,8 +350,17 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             active
                 .commands
                 .retain(|c| !matches!(c.kind, CommandKind::SideChat | CommandKind::CloseSideChat));
+            // The cached tab keeps running until OpenCode has applied the new cut.
+            // Read the same store bit its interrupt footer reads during that handoff.
+            let running = active.running_turn_id.is_some()
+                || view
+                    .read
+                    .session(&active.target.session_id)
+                    .is_some_and(|session| {
+                        session.status == opencode_plugin_abi::SessionStatus::Running
+                    });
             let Some(command) = active.commands.last() else {
-                if active.running_turn_id.is_some() {
+                if running {
                     return status_line("Running".into());
                 }
                 if !active.approvals_fenced {
@@ -376,7 +385,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         && pending(&c.lifecycle)
                 })
                 .map_or_else(
-                    || command_label(command, active.running_turn_id.is_some(), cols <= 48),
+                    || command_label(command, running, cols <= 48),
                     |c| {
                         if pollable(&c.lifecycle) {
                             "stopping… (not confirmed)".into()
@@ -418,6 +427,16 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             return Render::Hide;
         }
         Controls::read(&active, source.state()).actions()
+    });
+    let activity = handle.clone();
+    setup.slot(Placement::append("session.composer.top"), move |_, _, _| {
+        activity
+            .state()
+            .snapshot()
+            .waiting_line()
+            .map_or(Render::Hide, |text| {
+                Render::Show(Node::text([Span::new(text).bold()]))
+            })
     });
     let files = handle.clone();
     setup.slot(

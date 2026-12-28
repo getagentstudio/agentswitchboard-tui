@@ -1,26 +1,6 @@
 import { expect, test } from "bun:test";
-import { clipboardWrites, saysTurnIsRunning, splitScreen } from "./slice3-command-driver.ts";
+import { clipboardWrites, saysTurnIsRunning } from "./slice3-command-driver.ts";
 import { buildCommandFixture } from "./slice3-command-journeys.ts";
-
-test("a docked side chat never mixes with the transcript beside it", (): void => {
-  const { main, panel } = splitScreen(
-    [
-      "  tabs                Daily fixture",
-      "  Wterm assistant     Side chat  /btw  _fixture  [split]",
-      "  reply #520          You: a wrapped",
-      "  Interrupt turn      question",
-    ].join("\n"),
-  );
-  expect(main).toBe("tabs Wterm assistant reply #520 Interrupt turn");
-  expect(panel).toBe("Daily fixture Side chat /btw _fixture [split] You: a wrapped question");
-});
-
-test("a full side chat leaves no visible transcript", (): void => {
-  const view = splitScreen("Side chat /btw [full]\nThinking...");
-  expect(view.main).toBe("");
-  expect(view.panel).toContain("Thinking...");
-  expect(splitScreen("Wterm assistant reply #520").panel).toBe("");
-});
 
 test("the running status is not a refusal", (): void => {
   expect(saysTurnIsRunning("Interrupt turn Running")).toBe(false);

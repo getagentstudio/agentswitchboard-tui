@@ -22,13 +22,14 @@ fn replace(f: &Fixture, items: Vec<Offer>) {
 #[test]
 fn prose_and_decisions_across_empty_and_replaced_requests() {
     let mut reach = ReachTracker::new(&[
-        "empty", "new", "replaced", "unseen", "early", "typing", "armed", "decided",
+        "empty", "new", "replaced", "unseen", "early", "typing", "refresh", "decided", "failed",
+        "draft", "changed",
     ]);
-    let mut counts = [0usize; 8];
+    let mut counts = [0usize; 11];
     Hegel::new(|case|{
         let empty=case.draw(draw::booleans());
         let replace_offer=case.draw(draw::booleans());
-        let read=case.draw(draw::booleans());
+        let failed=case.draw(draw::booleans());
         let age=case.draw(draw::integers::<u64>().max_value(1400));
         let letter=if case.draw(draw::booleans()){"a"}else{"d"};
         let fixture=fixture_for(offer("first"));
@@ -49,27 +50,59 @@ fn prose_and_decisions_across_empty_and_replaced_requests() {
             replace(&fixture,vec![offer("next")]);
             fixture.key(NAME,letter);
             assert!(fixture.actions.try_recv().is_err());
-            fixture.key(NAME,"right");
+
             assert!(text(&fixture.view_now(NAME,(80,30))).contains("Read next"));
             mark(2,"replaced");
             "next"
         }else{"first"};
-        if read {fixture.key(NAME,"down");mark(6,"armed");}
-        fixture.now.fetch_add(age,Ordering::SeqCst);
-        if age<700 {mark(4,"early");}
-        if empty && !read && !replace_offer{
-            for c in ["d","o"," ","a"]{
-                fixture.event(NAME,json!({"type":"key","key":c,"text":c}));
-                assert!(fixture.actions.try_recv().is_err());
-            }
-            mark(5,"typing");
-        }else{
-            fixture.key(NAME,letter);
-            if age>=700{
-                assert!(matches!(fixture.actions.try_recv(),Ok(PluginAction::Decide{key,..}) if key.request_id==current));
-                mark(7,"decided");
-            }else{assert!(fixture.actions.try_recv().is_err());}
+        let mut visible=offer(current);
+        if case.draw(draw::booleans()){
+            fixture.now.fetch_add(700,Ordering::SeqCst);
+            if let Offer::ProviderApproval{title,..}=&mut visible{*title="New terms".into();}
+            replace(&fixture,vec![visible.clone()]);
+            fixture.view_now(NAME,(80,30));
+            mark(10,"changed");
         }
+        let case_slow=case.draw(draw::booleans());
+        let interrupt=|f:&Fixture|{
+            let mut snap=f.screen.lock().unwrap();
+            let session=snap.active.as_mut().unwrap();
+            session.approvals_slow=case_slow;
+            let slot=session.approvals.as_mut().unwrap();
+            slot.latest_generation+=1;
+            if failed{slot.state=ApprovalListState::Unavailable{generation:slot.latest_generation,reason:"offline".into()};}
+        };
+        interrupt(&fixture);
+        if failed{mark(8,"failed")}else{mark(6,"refresh")}
+        let frame=text(&fixture.view_now(NAME,(80,30)));
+        assert!(frame.contains("New terms")||frame.contains("Read "));
+        for c in ["d","o"," ","a"]{
+            fixture.event(NAME,json!({"type":"key","key":c,"text":c}));
+            assert!(fixture.actions.try_recv().is_err());
+        }
+        mark(5,"typing");
+        replace(&fixture,vec![visible]);
+        fixture.screen.lock().unwrap().active.as_mut().unwrap().approvals_slow=false;
+        fixture.view_now(NAME,(80,30));
+        fixture.now.fetch_add(age,Ordering::SeqCst);
+        if age<700{
+            fixture.key(NAME,letter);
+            assert!(fixture.actions.try_recv().is_err());
+            mark(4,"early");
+            fixture.now.fetch_add(700-age,Ordering::SeqCst);
+        }
+        fixture.key(NAME,letter);
+        assert!(matches!(fixture.actions.try_recv(),Ok(PluginAction::Decide{key,..}) if key.request_id==current));
+        mark(7,"decided");
+        let question:Offer=serde_json::from_value(json!({"kind":"providerQuestion","requestId":"Q","prompt":"name","fields":[{"kind":"text","fieldId":1,"label":"Name","required":true}]})).unwrap();
+        let f=fixture_for(question.clone());
+        f.view_now(NAME,(80,30));
+        f.event(NAME,json!({"type":"change","node":"answer","text":"half written"}));
+        interrupt(&f);
+        assert!(text(&f.view_now(NAME,(80,30))).contains("half written"));
+        replace(&f,vec![question]);
+        assert!(text(&f.view_now(NAME,(80,30))).contains("half written"));
+        mark(9,"draft");
     }).settings(campaign_settings("approval arrival",500)).run();
     eprintln!("arrival campaign {counts:?}");
     reach.assert_all_reached();

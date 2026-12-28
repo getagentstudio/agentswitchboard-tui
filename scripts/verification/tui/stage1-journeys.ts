@@ -1,3 +1,4 @@
+import { commands } from "./command-titles.ts";
 // Stage 1 on the signed native UI: recorded turns (V1, V3), whole items and refusals (V4),
 // live text racing pages (V10, V12), and what a person sees when history or the gateway goes
 // away (V10, V11). Outcomes are the design rows' own, narrowed by Lead rulings L4 and L5.
@@ -255,7 +256,7 @@ export const resetHistory: Scenario = {
       await screen.visible("reset-banner", linkBanner, "Message #60 ");
     });
     await cases.check("V10.reconnect", async () => {
-      await screen.command("Reconnect");
+      await screen.command(commands.reconnect);
       await verifyReconnectedHistory(screen);
     });
     await screen.exitCleanly();
@@ -327,12 +328,16 @@ export const refusedActions: Scenario = {
       await screen.visible(action, action === "fork" ? "This agent can't copy a session." : "Undo isn't available for this agent yet.", "Message #20 ");
     };
     await cases.check("V11.fork-refused", () =>
-      refused("fork", () => screen.command("Fork Switchboard session")).then(() => rig.capture(screen, "fork-refused")),
+      refused("fork", async () => {
+        await screen.command(commands.fork);
+        await screen.visible("fork-dialog", commands.fork, "Full session");
+        screen.send("Enter");
+      }).then(() => rig.capture(screen, "fork-refused")),
     );
     await cases.check("V11.rewind-refused", () => refused("rewind", () => screen.send("C-x", "u")));
     await rig.capture(screen, "refused-actions");
     await cases.check("V11.search-page", async () => {
-      await screen.command("Search sessions");
+      await screen.command(commands.search);
       await screen.visible("search-page", "Enter to search");
       screen.send("Escape");
       await screen.gone("search-closed", "Enter to search");

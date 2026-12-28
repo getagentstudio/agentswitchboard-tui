@@ -221,8 +221,13 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
     #[must_use]
     pub fn with_fixture_peer(self) -> Self {
         self.with_peer_auth(GatewayPeerAuth::FixtureUidOnly)
+            .with_local_activity()
     }
 
+    pub(crate) fn with_local_activity(mut self) -> Self {
+        self.service = self.service.with_local_activity();
+        self
+    }
     pub(crate) fn with_peer_auth(mut self, policy: GatewayPeerAuth) -> Self {
         self.peer_auth = Arc::new(policy);
         self

@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 pub(crate) struct Attachment {
     pub target: SessionRef,
+    pub settled: bool,
     pub labels: AnswerLabels,
     pub projection: SessionProjection,
     pub cursors: PageCursors,
@@ -60,6 +61,7 @@ impl Attachment {
         opened_at_ms: u64,
     ) -> Self {
         Self {
+            settled: false,
             labels: AnswerLabels::new(
                 crate::client_selection::endpoint_program(&target.endpoint)
                     .map_or("Agent", |agent| crate::client_selection::program(agent).1),

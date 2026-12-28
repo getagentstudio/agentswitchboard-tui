@@ -25,8 +25,8 @@ pub(crate) fn open_approvals(host: &dyn opencode_plugin_abi::Host, handle: &Plug
 }
 
 use super::{
-    ApprovalDialog, Event, Grid, Handled, LayerScope, NAVIGATION, Offer, Place, Rc, RefCell, Setup,
-    Surface, key_name, layer, pending_for,
+    ApprovalDialog, Display, Event, Grid, Handled, LayerScope, NAVIGATION, Offer, Place, Rc,
+    RefCell, Setup, Surface, key_name, layer, pending_for,
 };
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let opener = handle.clone();
@@ -44,19 +44,26 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         let Some(active) = observer.state().snapshot().active else {
             return;
         };
-        let close = monitor.borrow().refusal.is_none()
-            && monitor.borrow().presented.as_ref().is_some_and(|key| {
-                !observer.state().has_refusal(key)
-                    && key.target == active.target
+        let close = match &*monitor.borrow() {
+            ApprovalDialog {
+                display: Display::Showing { key, .. },
+                refusal: None,
+                ..
+            } => {
+                key.target == active.target
+                    && !observer.state().has_refusal(key)
                     && pending_for(&active, key).is_none()
-            })
-            && !approval_input_paused(&active, observer.state())
-            && active
-                .approvals
-                .as_ref()
-                .and_then(|slot| slot.fresh_items())
-                .is_some_and(<[_]>::is_empty);
+                    && !approval_input_paused(&active, observer.state())
+                    && active
+                        .approvals
+                        .as_ref()
+                        .and_then(|slot| slot.fresh_items())
+                        .is_some_and(<[_]>::is_empty)
+            }
+            _ => false,
+        };
         if close {
+            *monitor.borrow_mut() = ApprovalDialog::default();
             crate::dialog_layout::close(host, NAME);
         }
     });
@@ -86,47 +93,48 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         .on(move |host, event| {
             let mut dialog = dialog.borrow_mut();
             let active = handle.state().snapshot().active;
-            let typing = active.as_ref().is_some_and(|s| {
-                s.approvals_slow
-                    || handle.state().interaction().checking_approvals.as_ref() == Some(&s.target)
-                    || s.approvals
-                        .as_ref()
-                        .and_then(|a| a.fresh_items())
-                        .is_none_or(<[_]>::is_empty)
-            });
-            if (typing || dialog.gate.needs_review)
-                && dialog.refusal.is_none()
-                && let Some(text) = crate::approval_visibility::printable(event)
-            {
+            if matches!(event, Event::Closed { .. }) {
+                *dialog = ApprovalDialog::default();
+                return Handled::Pass;
+            }
+            let bound = matches!(event, Event::Change { .. } | Event::Submit { .. })
+                || key_name(event).is_some_and(|k| keys.contains(&k));
+            let fallback = if bound {
+                Handled::Consume
+            } else {
+                Handled::Pass
+            };
+            let Display::Showing {
+                key: seen, offer, ..
+            } = &dialog.display
+            else {
+                let Some(text) = crate::approval_visibility::printable(event) else {
+                    return fallback;
+                };
                 drop(dialog);
                 crate::dialog_layout::close(host, NAME);
                 host.edit_composer(opencode_plugin_abi::ComposerEdit::Insert { text });
                 return Handled::Consume;
-            }
-            if !matches!(event, Event::Closed { .. })
-                && active.as_ref().is_none_or(|session| {
-                    approval_input_paused(session, handle.state())
-                        || handle.state().interaction().checking_approvals.as_ref()
-                            == Some(&session.target)
-                        || session.approvals.as_ref().is_some_and(|slot| {
-                            slot.is_refreshing()
-                                || matches!(slot.state, ApprovalListState::Unavailable { .. })
-                        })
+            };
+            let fresh = active
+                .as_ref()
+                .and_then(|s| s.approvals.as_ref())
+                .and_then(|slot| slot.fresh_items());
+            if dialog.refusal.is_some()
+                && key_name(event).is_some()
+                && fresh.is_some_and(|items| {
+                    !items
+                        .iter()
+                        .any(|item| item.request_id() == seen.request_id)
                 })
             {
-                return if matches!(event, Event::Change { .. } | Event::Submit { .. })
-                    || key_name(event).is_some_and(|key| keys.contains(&key))
-                {
-                    Handled::Consume
-                } else {
-                    Handled::Pass
-                };
+                dialog.refusal = None;
+                drop(dialog);
+                handle.state().refresh();
+                return Handled::Consume;
             }
+            let question = matches!(offer.as_ref(), Offer::ProviderQuestion { .. });
             let key = match event {
-                Event::Closed { .. } => {
-                    *dialog = ApprovalDialog::default();
-                    return Handled::Pass;
-                }
                 Event::Change { node, text, .. } if dialog.form.edit(node, text) => {
                     return Handled::Consume;
                 }
@@ -136,25 +144,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     None => return Handled::Pass,
                 },
             };
-            if matches!(
-                key,
-                "f7" | "tab"
-                    | "up"
-                    | "down"
-                    | "left"
-                    | "right"
-                    | "home"
-                    | "end"
-                    | "pageup"
-                    | "pagedown"
-            ) && dialog.shown.is_some()
-            {
-                dialog.gate.needs_review = false;
-                if key == "f7" {
-                    return Handled::Consume;
-                }
-            }
-            let question = matches!(dialog.shown, Some((_, Offer::ProviderQuestion { .. })));
+
             if question && key == "tab" {
                 if host.focused().node.as_deref() == Some("answer") {
                     host.blur();
@@ -177,12 +167,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 return Handled::Consume;
             }
             if key == "left" || key == "right" {
-                dialog.shown = None;
-                dialog.index = if key == "left" {
+                dialog.move_to = Some(if key == "left" {
                     dialog.index.saturating_sub(1)
                 } else {
                     dialog.index.saturating_add(1)
-                };
+                });
                 return Handled::Consume;
             }
             if let Some(active) = active
@@ -192,7 +181,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 handle.state().send(action);
                 return Handled::Consume;
             }
-            Handled::Pass
+            fallback
         }),
     );
 }

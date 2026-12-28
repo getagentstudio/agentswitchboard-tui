@@ -42,3 +42,6 @@ mod oracle;
 #[cfg(test)]
 #[path = "session_history_test.rs"]
 mod session_history;
+
+mod tab_mark;
+pub use tab_mark::TabMark;

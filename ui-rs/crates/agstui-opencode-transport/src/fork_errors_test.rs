@@ -80,3 +80,29 @@ async fn fork_errors_preserve_revocation_and_reject_invalid_input_before_submiss
     assert_eq!(action(&transport, "POST", "/fork", json!({})).await.0, 403);
     assert!(backend.commands.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn only_a_definite_refusal_restores_the_side_command_once_to_its_parent() {
+    for refused in [true, false] {
+        let ending = if refused {
+            json!({"kind":"refused","reason":"forkUnsupported"})
+        } else {
+            json!({"kind":"mayHaveHappened","reason":"unknown"})
+        };
+        let (source, backend) = ready("forkSession", ending).await;
+        let parent = source.lock().focused.clone().unwrap();
+        let outcome = source.ask_side_question(&parent, "which file?").await;
+        assert_eq!(backend.commands.lock().unwrap().len(), 1);
+        assert!(source.take_undelivered("ses_1").is_none());
+        if refused {
+            assert!(matches!(outcome, crate::SideQuestion::Refused(_)));
+            assert_eq!(
+                source.take_undelivered("ses_demo").unwrap().0,
+                "/btw which file?"
+            );
+        } else {
+            assert!(matches!(outcome, crate::SideQuestion::Unknown));
+        }
+        assert!(source.take_undelivered("ses_demo").is_none());
+    }
+}

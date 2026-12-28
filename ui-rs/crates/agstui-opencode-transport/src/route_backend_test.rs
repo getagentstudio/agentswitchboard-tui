@@ -31,6 +31,15 @@ use std::sync::{
 
 #[derive(Default)]
 pub struct Backend {
+    pub status_calls: Mutex<Vec<String>>,
+    pub samples: Mutex<Vec<Vec<SessionRef>>>,
+    pub activity_answers: Mutex<
+        std::collections::VecDeque<
+            Option<Vec<agentstudio_gateway_contract::session_activity::Activity>>,
+        >,
+    >,
+    pub block_activity: AtomicBool,
+    pub release_activity: tokio::sync::Notify,
     /// Answers page reads for `ses_demo` from one numbered history.
     pub scripted_pages: Option<crate::scripted_pages::ScriptedPages>,
     pub newest_order: AtomicUsize,
@@ -279,6 +288,10 @@ impl GatewayBackendPort for Backend {
         args: SessionCommandStatusArguments,
     ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
         Box::pin(async move {
+            self.status_calls
+                .lock()
+                .unwrap()
+                .push(args.command_id.clone());
             let reply = self
                 .status_reply
                 .lock()
@@ -294,6 +307,35 @@ impl GatewayBackendPort for Backend {
         _args: SessionBodyRangeArguments,
     ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
         Box::pin(async move { Err(offline()) })
+    }
+    fn session_activity(
+        &self,
+        query: agentstudio_gateway_contract::session_activity::ActivityQuery,
+    ) -> BoxFuture<
+        '_,
+        Result<Option<agentstudio_gateway_contract::session_activity::ActivityReply>, BackendError>,
+    > {
+        use agentstudio_gateway_contract::session_activity::{ActivityReply, ActivityRow};
+        Box::pin(async move {
+            self.samples.lock().unwrap().push(query.targets.clone());
+            if self
+                .block_activity
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                self.release_activity.notified().await;
+            }
+            let Some(answer) = self.activity_answers.lock().unwrap().pop_front() else {
+                return Err(offline());
+            };
+            Ok(answer.map(|answers| ActivityReply {
+                rows: query
+                    .targets
+                    .into_iter()
+                    .zip(answers)
+                    .map(|(target, activity)| ActivityRow { target, activity })
+                    .collect(),
+            }))
+        })
     }
     fn list_approvals(
         &self,

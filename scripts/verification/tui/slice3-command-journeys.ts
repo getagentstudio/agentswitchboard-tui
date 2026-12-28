@@ -1,3 +1,4 @@
+import { commands } from "./command-titles.ts";
 // The Slice 3 command journeys, in the one order the daily fixture allows: script batches come
 // before any "Session compacted" notice, and archiving the primary session comes last.
 import assert from "node:assert/strict";
@@ -100,12 +101,15 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     const log = driver.log().slice(offset);
     for (const action of ["forkSession","renameSession","autoPrompt"]) assert.equal(count(log, "action=" + action), 1);
     assert(!log.includes("action=sideChat"));
-    await switchTo(second, ({all}) => all.includes("Daily fixture assistant reply") && !all.includes(typed));
+    driver.send("C-p", "-l", commands.source);
+    await driver.observe("source-command", ({all}) => all.split(commands.source).length > 2);
+    driver.send("Enter");
+    await driver.observe("source-chat", ({all}) => all.includes("Daily fixture assistant reply") && !all.includes(typed) && !all.includes(commands.source));
   });
 
   await driver.step("Whole fork opens the child", ["08-fork-success"], async () => {
     await command("/fork");
-    await driver.visible("fork-dialog", "Fork session", "Full session");
+    await driver.visible("fork-dialog", commands.fork, "Full session");
     const offset = driver.log().length;
     driver.send("Enter");
     await driver.logged("child session", offset, /fixture-forked child=/);
@@ -122,27 +126,27 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
   await driver.step("Core transcript after search and prompt", ["14-core-transcript"], async () => {
     await switchTo(primary, (view) => view.all.includes("Wterm assistant reply #520"));
     driver.send("C-f");
-    await driver.visible("search", "Search sessions");
+    await driver.visible("search", commands.search);
     driver.send("-l", searchNeedle);
     await driver.visible("search-query", searchNeedle);
     driver.send("Enter");
-    await driver.visible("search-hit", "Search sessions", "Historical checkpoint #120");
+    await driver.visible("search-hit", commands.search, "Historical checkpoint #120");
     driver.send("Enter");
     await driver.observe(
       "search-jump",
-      (view) => !view.all.includes("Search sessions") && view.all.includes("checkpoint #120"),
+      (view) => !view.all.includes(commands.search) && view.all.includes("checkpoint #120"),
     );
     driver.send("C-f");
-    await driver.visible("reload", "Search sessions", trimLabel);
+    await driver.visible("reload", commands.search, trimLabel);
     driver.send("C-l");
     await driver.observe(
       "reloaded",
-      (view) => view.all.includes("Search sessions") && !view.all.includes(trimLabel),
+      (view) => view.all.includes(commands.search) && !view.all.includes(trimLabel),
     );
     driver.send("Escape");
     await driver.observe(
       "tail-restored",
-      (view) => !view.all.includes("Search sessions") && view.all.includes("reply #520"),
+      (view) => !view.all.includes(commands.search) && view.all.includes("reply #520"),
     );
     const offset = await command(prompt);
     await driver.logged("prompt receipt", offset, /action=autoPrompt receipt=\d+\s*\n/);
@@ -168,7 +172,8 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
 
   await driver.step("Close ends the turn and stays listed", ["10-close"], async () => {
     const offset = await command("/close");
-    await driver.capture("10-close", ({ all }) => all.includes("Session closed (reloadable)"));
+    await driver.logged("close receipt", offset, /action=closeSession/);
+    await driver.capture("10-close", ({ all }) => all.includes("Enter opens it again.") && !all.includes("Interrupt turn"));
     assert.match(driver.log().slice(offset), /action=closeSession/);
     const view = await openPicker("close-picker");
     assert(view.all.includes(primary) && !view.all.includes("Show archived"), "closed row hidden");
@@ -194,7 +199,7 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
   let refusedFork = "";
   await driver.step("Unsupported fork keeps the parent open", ["09-fork-refusal"], async () => {
     await command("/fork");
-    await driver.visible("fork-refusal-dialog", "Fork session", "Full session");
+    await driver.visible("fork-refusal-dialog", commands.fork, "Full session");
     const offset = driver.log().length;
     driver.send("Enter");
     // Keep the notice even at a grid where the refusal reason never appears.
@@ -216,7 +221,7 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     const offset = await command("/archive");
     const dialog = ({ all }: ScreenView): boolean =>
       ["Archive this chat?", "It can't go on after that.", "Cancel"].every((text) =>
-        all.includes(text),
+        all.replace(/ go on esc after that\./, " go on after that.").includes(text),
       );
     await driver.capture("11-archive-dialog", dialog);
     driver.send("Escape");

@@ -222,6 +222,9 @@ type ReplyGate = (
 
 #[derive(Default, Debug)]
 struct TabCalls {
+    samples: Option<usize>,
+    fork_unknown: bool,
+    child_hidden: bool,
     home: Option<home_lists::StartPeer>,
     hold_create: Option<ReplyGate>,
     hold_fork: Option<ReplyGate>,
@@ -259,12 +262,37 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             "can":{"changeSettings":{"no":"noCatalogue"},"attach":{"no":"agentCannot"},
                    "findFiles":{"no":"agentCannot"},"fork":{"yes":true},"compact":{"yes":true}}
         }),
+        "session_activity" => {
+            if args["targets"][0]["sessionId"] == SECOND {
+                return tab_json(
+                    rpc,
+                    json!({"rows":[{"target":args["targets"][0],"activity":{"state":"idle"}}]}),
+                );
+            }
+            let count = calls.samples.as_mut().unwrap();
+            let state = match *count {
+                0 => json!({"state":"running","turnId":"t","waiting":0}),
+                1 => json!({"state":"idle"}),
+                2 => json!({"state":"running","turnId":"next","waiting":1}),
+                _ => json!({"state":"running","turnId":"next","waiting":0}),
+            };
+            *count += 1;
+            assert_eq!(args["targets"][0]["sessionId"], FIRST);
+            json!({"rows":[{"target":args["targets"][0],"activity":state}]})
+        }
         "session_list" => {
             let sessions = [FIRST,SECOND].map(|id|json!({
                 "sessionId": id,"machineId":"desktop","title":id,
                 "endpoint":{"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"}
             }));
-            json!({"partial":false,"sessions":sessions})
+            let mut list = json!({"partial":false,"sessions":sessions});
+            if calls.samples.is_some() {
+                list["machines"] = json!([{"machineId":"desktop","endpoints":[sessions[0]["endpoint"]],"thisMac":true,"reachable":true}]);
+            }
+            if calls.child_hidden {
+                list["sessions"] = json!([sessions[0]]);
+            }
+            list
         }
         "session_command_status" if calls.lost_question.is_some() => {
             assert_eq!(session(), SECOND);
@@ -277,6 +305,12 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             let action = &request["action"];
             calls.action_targets.push(session().into());
             calls.actions.push(action.clone());
+            if calls.fork_unknown && action["kind"] == "forkSession" {
+                return tab_json(
+                    rpc,
+                    json!({"commandId":request["requestId"],"outcome":{"kind":"unknownCommand"}}),
+                );
+            }
             if action["kind"] == "autoPrompt" && calls.lost_question.is_some() {
                 calls.lost_question = Some(request["requestId"].as_str().unwrap().to_owned());
                 return tab_json(
@@ -525,3 +559,6 @@ fn rewritten_start_notices_still_guard_a_restored_draft() {
         String::new()
     });
 }
+
+#[path = "background_tabs_test.rs"]
+mod background_tabs;

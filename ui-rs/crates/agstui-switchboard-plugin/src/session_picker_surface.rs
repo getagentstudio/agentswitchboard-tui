@@ -67,6 +67,7 @@ struct Picker {
     show_archived: bool,
     cursor: Cursor,
     generation: Option<u64>,
+    painted: Vec<agentstudio_gateway_contract::session_list_wire::ListedSession>,
 }
 
 impl Picker {
@@ -175,6 +176,7 @@ impl Picker {
                     keys = format!("[a] Show archived ({archived}) · Enter · Esc");
                 }
                 let sessions = self.visible(sessions).collect::<Vec<_>>();
+                self.painted = sessions.iter().copied().cloned().collect();
                 if sessions.is_empty() {
                     rows.push(grid.row("empty", "No sessions", false));
                 }
@@ -184,7 +186,12 @@ impl Picker {
                         let active = self.cursor.position == index;
                         let marker = if active { ">" } else { " " };
                         let name = session_row(session);
-                        let suffix = if session.session_state.as_deref() == Some("ended") {
+                        let label = crate::plugin_state::tab_mark(&screen.background, session)
+                            .map_or("", |m| m.label());
+                        let activity = format!(" · {label}");
+                        let suffix = if !label.is_empty() {
+                            activity.as_str()
+                        } else if session.session_state.as_deref() == Some("ended") {
                             " · ended"
                         } else {
                             ""
@@ -231,8 +238,10 @@ impl Picker {
         if Some(*generation) != self.generation {
             return None;
         }
+        // An activity answer may reorder the list between painting and Enter.
+        let painted = self.painted.get(index)?;
         self.visible(sessions)
-            .nth(index)
+            .find(|row| *row == painted)
             .cloned()
             .map(PluginAction::Focus)
     }

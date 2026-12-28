@@ -207,7 +207,8 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
                     });
             }
             let frame = || text(&fixture.view(NAME, (120, 36)));
-            assert!(frame().contains(if retry { "[r]" } else { "[a]" }));
+            let original = frame();
+            assert!(original.contains(if retry { "[r]" } else { "[a]" }));
             {
                 let mut screen = fixture.screen.lock().unwrap();
                 match trigger {
@@ -249,7 +250,7 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
                 "The connection is lost."
             }));
             for key in ["[a]", "[w]", "[d]", "[r]"] {
-                assert!(!paused.contains(key));
+                assert_eq!(paused.contains(key), original.contains(key));
             }
         }
     }
@@ -289,9 +290,11 @@ fn temporary_fences_preserve_question_draft_and_scroll_position() {
             }
         };
         set(true);
-        assert!(!frame().contains("draft"));
-        fixture.key(NAME, "home");
-        fixture.event(NAME, json!({"type":"submit","node":"answer","text":"lost"}));
+        assert!(frame().contains("draft"));
+        fixture.event(
+            NAME,
+            json!({"type":"submit","node":"answer","text":"draft"}),
+        );
         assert!(fixture.actions.try_recv().is_err());
         set(false);
         assert_eq!(frame(), original);
@@ -299,7 +302,7 @@ fn temporary_fences_preserve_question_draft_and_scroll_position() {
 }
 
 #[test]
-fn refresh_reorder_and_withdrawal_keep_the_open_document_until_navigation() {
+fn a_refresh_keeps_the_document_and_a_withdrawal_replaces_it_immediately() {
     use super::Offer;
     let initial = approval(true);
     let mut other = approval(false);
@@ -340,11 +343,17 @@ fn refresh_reorder_and_withdrawal_keep_the_open_document_until_navigation() {
     update(Some(vec![other.clone(), initial]));
     assert!(frame().contains("Read") && !frame().contains("Replacement"));
     update(Some(vec![other]));
-    assert!(frame().contains("Read") && !frame().contains("Replacement"));
+    let next = text(&fixture.view_now(NAME, (80, 24)));
+    assert!(next.contains("Replacement") && next.contains("Answered elsewhere."));
     fixture.key(NAME, "a");
     assert!(fixture.actions.try_recv().is_err());
-    fixture.key(NAME, "left");
-    assert!(frame().contains("Replacement"));
+    fixture
+        .now
+        .fetch_add(700, std::sync::atomic::Ordering::SeqCst);
+    fixture.key(NAME, "a");
+    assert!(
+        matches!(fixture.actions.try_recv(),Ok(crate::PluginAction::Decide{key,..}) if key.request_id=="second")
+    );
 }
 
 #[test]

@@ -291,11 +291,24 @@ async fn page_router() -> (RouterHttpClient, mpsc::UnboundedReceiver<(Method, St
                         } else {
                             pin_id(number.fetch_add(1, Ordering::Relaxed))
                         };
-                        let answer = serde_json::json!({
-                            "result": {"structuredContent": {"kind": "ok", "body": {
-                                "items": [], "historyId": "history-page", "pinId": pin
-                            }}}
-                        });
+                        let args = &call["params"]["arguments"];
+                        let answer = if args["address"]["sessionId"] == "denied" {
+                            serde_json::json!({"result":{"structuredContent":{"kind":"ending","ending":{"kind":"refused"}}}})
+                        } else if args["limit"] == 1 || args.get("pinId").is_some() {
+                            assert_eq!(args["readVersion"], 2);
+                            let body = if let Some(pin) = args.get("pinId") {
+                                serde_json::json!({"pinId":pin,"historyId":pin_id(80),"asOf":"5","observed":[{"openedAt":"3","request":{"kind":"redacted"}}],"authority":{"kind":"unavailable"}})
+                            } else {
+                                serde_json::json!({"pinId":pin,"historyId":pin_id(80),"asOf":"5","items":[],"openTurnId":pin_id(81),"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}})
+                            };
+                            serde_json::json!({"result":{"structuredContent":{"kind":"ok","address":args["address"],"waitingPrompts":[],"body":body}}})
+                        } else {
+                            serde_json::json!({
+                                "result": {"structuredContent": {"kind": "ok", "body": {
+                                    "items": [], "historyId": "history-page", "pinId": pin
+                                }}}
+                            })
+                        };
                         Response::new(Full::new(Bytes::from(answer.to_string())))
                     };
                     Ok::<_, Infallible>(response)
@@ -384,4 +397,99 @@ async fn ten_newest_pages_release_superseded_readers_and_continue_on_the_origina
         closed,
         [(Method::DELETE, reader(10)), (Method::DELETE, reader(9))]
     );
+}
+
+#[tokio::test]
+async fn activity_replays_a_quiet_position_once_and_drops_every_private_reader() {
+    let (client, mut seen) = page_router().await;
+    let mut bridge = bridge();
+    bridge.client = client;
+    bridge.machine_id = pin_id(20);
+    let link = LinkSerial(7);
+    let ticket = WorkspaceTicketBytes::new(b"swt1.ticket-token".to_vec()).unwrap();
+    for n in 1..=2 {
+        read_page(&mut bridge, n, serde_json::json!({"kind":"newest"})).await;
+        assert_eq!(next_seen(&mut seen).await.0, Method::POST);
+    }
+    for n in 3..=5 {
+        let read = ReadKey {
+            link,
+            request: RequestId(n),
+        };
+        assert!(
+            bridge
+                .start_activity(read, session("session-a"), Some(&ticket))
+                .raw_bytes_follow
+        );
+        let reader = format!("agentstudio-daemon-link-7-p-{n}");
+        assert_eq!(next_seen(&mut seen).await, (Method::POST, reader.clone()));
+        if n == 4 {
+            assert_eq!(next_seen(&mut seen).await, (Method::POST, reader.clone()));
+        }
+        assert_eq!(next_seen(&mut seen).await, (Method::DELETE, reader));
+    }
+    for n in 1..=2 {
+        assert!(
+            bridge
+                .pin_readers
+                .lookup(link, &session("session-a"), &pin_id(n))
+                .is_some()
+        );
+    }
+    let cache = bridge.activity.get(&(link, session("session-a"))).unwrap();
+    assert_eq!(
+        lock(cache).as_ref().unwrap().answer.as_ref().unwrap()["waiting"],
+        1
+    );
+}
+#[tokio::test]
+async fn activity_cancellation_and_link_loss_release_the_pending_pin() {
+    for lost in [false, true] {
+        let (client, mut seen) = page_router().await;
+        let mut bridge = bridge();
+        bridge.client = client;
+        bridge.machine_id = pin_id(20);
+        let read = ReadKey {
+            link: LinkSerial(7),
+            request: RequestId(1),
+        };
+        let ticket = WorkspaceTicketBytes::new(b"swt1.ticket-token".to_vec()).unwrap();
+        assert!(
+            bridge
+                .start_activity(read, session("session-a"), Some(&ticket))
+                .raw_bytes_follow
+        );
+        if lost {
+            bridge.connection_closed_on(read.link);
+        } else {
+            bridge.cancel_read_on(read);
+        }
+        assert_eq!(
+            next_seen(&mut seen).await,
+            (Method::DELETE, "agentstudio-daemon-link-7-p-1".into())
+        );
+    }
+}
+
+#[tokio::test]
+async fn activity_refusal_returns_the_reader_and_leaves_no_follow_place() {
+    let (client, mut seen) = page_router().await;
+    let mut bridge = bridge();
+    bridge.client = client;
+    bridge.machine_id = pin_id(20);
+    let read = ReadKey {
+        link: LinkSerial(7),
+        request: RequestId(1),
+    };
+    let ticket = WorkspaceTicketBytes::new(b"swt1.ticket-token".to_vec()).unwrap();
+    assert!(
+        bridge
+            .start_activity(read, session("denied"), Some(&ticket))
+            .raw_bytes_follow
+    );
+    let (method, reader) = next_seen(&mut seen).await;
+    assert_eq!(method, Method::POST);
+    assert_eq!(next_seen(&mut seen).await, (Method::DELETE, reader));
+    assert!(lock(&bridge.places).is_empty());
+    assert!(lock(&bridge.activity[&(read.link, session("denied"))]).is_none());
 }

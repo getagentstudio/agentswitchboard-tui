@@ -237,6 +237,26 @@ impl GatewayBackendPort for Fd3GatewayBackend {
                 .await
         })
     }
+    fn session_activity(
+        &self,
+        query: agentstudio_gateway_contract::session_activity::ActivityQuery,
+    ) -> BoxFuture<
+        '_,
+        Result<Option<agentstudio_gateway_contract::session_activity::ActivityReply>, BackendError>,
+    > {
+        Box::pin(async move {
+            match self.call("session_activity", query).await {
+                // The old dispatcher refuses an unknown tool before reading its arguments.
+                Err(BackendError::Transport { message })
+                    if message.starts_with("gateway HTTP 403 ")
+                        || message.starts_with("gateway HTTP 400 ") =>
+                {
+                    Ok(None)
+                }
+                other => other.map(Some),
+            }
+        })
+    }
     fn list_approvals(
         &self,
         args: SessionApprovalsArguments,

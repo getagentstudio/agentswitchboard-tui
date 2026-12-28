@@ -47,6 +47,7 @@ impl SwitchboardTransport {
                 return;
             }
             ExecutionSignal::SnapshotSettled { running } => {
+                attachment.settled = true;
                 let replayed = replayed.take();
                 if running {
                     None
@@ -112,7 +113,9 @@ impl SwitchboardTransport {
             .lock()
             .attachment
             .as_ref()
-            .filter(|a| a.lost_at_ms.is_some())
+            .filter(|a| {
+                a.lost_at_ms.is_some() || (a.settled && a.projection.running_turn_id().is_none())
+            })
             .map(|a| a.target.session_id.clone());
         if let Some(id) = lost {
             data.set_status(&id.into(), opencode_store::SessionStatus::Idle);

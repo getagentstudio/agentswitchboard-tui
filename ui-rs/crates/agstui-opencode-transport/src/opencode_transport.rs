@@ -28,7 +28,7 @@ use url::Url;
 
 #[path = "transport_screen.rs"]
 mod transport_screen;
-pub(crate) use transport_screen::{ReturnedPrompt, Screen};
+pub(crate) use transport_screen::{ReturnedPrompt, Screen, StatusCheck, TabActivity};
 
 /// A foreground route owns this guard from its synchronous selection until
 /// focus settles. Cancellation also releases readers of that route.
@@ -246,6 +246,8 @@ impl SwitchboardTransport {
         }
         let generation = screen.generation;
         self.attached.send_replace(None);
+        screen.recovery.recent.clear();
+        screen.recovery.changed.notify_one();
         drop(screen);
         let _ = self.apply_event(
             generation,

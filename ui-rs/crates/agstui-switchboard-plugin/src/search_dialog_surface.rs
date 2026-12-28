@@ -159,17 +159,38 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             )
         })
         .mounts()
-        .layers(vec![layer(
-            LayerScope::Surface,
-            &["up", "down", "enter", "ctrl+o", "ctrl+l", "tab"],
-        )])
+        .layers(vec![{
+            let mut keys = layer(
+                LayerScope::Surface,
+                &["up", "down", "enter", "ctrl+o", "ctrl+l", "tab"],
+            );
+            keys.any = true;
+            keys.paste = true;
+            keys
+        }])
         .on(move |host, event| {
             let state = handle.state();
-            if let Event::Change { node, text, .. } | Event::Submit { node, text, .. } = event
-                && node == "query"
-            {
+            // A shortcut from the composer can move focus after Mount, cancelling
+            // the host's pending focus. Keep that first input in this surface.
+            let input = match event {
+                Event::Change { node, text, .. } | Event::Submit { node, text, .. }
+                    if node == "query" =>
+                {
+                    Some(text.clone())
+                }
+                _ if host.focused().node.as_deref() != Some("query") => {
+                    crate::approval_visibility::printable(event).map(|text| {
+                        let mut query = state.interaction().query.clone();
+                        query.push_str(&text);
+                        host.focus("query");
+                        query
+                    })
+                }
+                _ => None,
+            };
+            if let Some(text) = input {
                 let mut ui = state.interaction();
-                let query = agstui_projection::SanitizedText::sanitize(text)
+                let query = agstui_projection::SanitizedText::sanitize(&text)
                     .as_str()
                     .replace(['\n', '\t'], " ");
                 if ui.query != query {
@@ -181,6 +202,9 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     if searching {
                         state.send(PluginAction::CancelSearch);
                     }
+                }
+                if !matches!(event, Event::Submit { .. }) {
+                    return Handled::Consume;
                 }
             }
             let key = match event {

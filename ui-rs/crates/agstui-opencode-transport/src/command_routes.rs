@@ -88,6 +88,17 @@ impl SwitchboardTransport {
     ) {
         let target = args.target.clone();
         let command_id = args.command_id.clone();
+        let gate = self.lock().recovery.status_read.clone();
+        let _guard = gate.lock().await;
+        if self
+            .lock()
+            .core
+            .commands()
+            .get(&command_id)
+            .is_none_or(|c| c.target != target || !crate::prompt_recovery::uncertain(c))
+        {
+            return;
+        }
         let origin = CommandReplyOrigin::StatusCheck;
         let result = run_with_budget(
             self.clock.as_ref(),

@@ -100,6 +100,11 @@ fn response(
                 {"kind":"providerQuestion","requestId":"q","prompt":"Which notebook?",
                  "fields":[{"kind":"text","fieldId":1,"label":"Name","required":true}]}
             ]}),
+            "session_activity" => {
+                assert_eq!(args["targets"].as_array().unwrap().len(), 1);
+                assert_eq!(args["targets"][0]["sessionId"], SESSION);
+                json!({"rows":[{"target":args["targets"][0],"activity":{"state":"idle"}}]})
+            }
             "session_search" => {
                 assert_eq!(args["words"], "needle");
                 json!({"kind":"ok","hits":[{"target":{"sessionId":SESSION,"endpoint":endpoint},

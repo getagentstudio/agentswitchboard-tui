@@ -190,7 +190,7 @@ fn retry_cannot_approve_a_withdrawn_persistent_option() {
     fixture.key(NAME, "r");
     assert!(fixture.actions.try_recv().is_err());
     assert!(!text(&view).contains("Retry decision"));
-    assert!(text(&view).contains("Offer changed"));
+    assert!(text(&view).contains("Answer no longer offered"));
 }
 
 #[test]

@@ -31,7 +31,6 @@ export const commandStates = [
 ] as const;
 export type CommandState = (typeof commandStates)[number];
 
-const sidePanelTitle = "Side chat";
 const boxDrawing = /[\u2500-\u259f]/g;
 
 export function flatten(text: string): string {
@@ -41,26 +40,10 @@ export function flatten(text: string): string {
 export interface ScreenView {
   readonly raw: string;
   readonly all: string;
-  /** The transcript side. Empty when the side chat covers the screen. */
-  readonly main: string;
-  /** The side chat. Empty when it is closed. */
-  readonly panel: string;
 }
 
-/** Splits a frame at the side chat's left edge so wrapped rows of one side never join the other. */
-export function splitScreen(raw: string): ScreenView {
-  const lines = raw.split("\n");
-  const title = lines.find(
-    (line) => line.includes(sidePanelTitle) && /\[(split|full)\]/.test(line),
-  );
-  const all = flatten(raw);
-  if (!title) return { raw, all, main: all, panel: "" };
-  const left = title.indexOf(sidePanelTitle);
-  const cut = (from: number, to?: number): string =>
-    flatten(lines.map((line) => line.slice(from, to)).join("\n"));
-  return title.includes("[full]")
-    ? { raw, all, main: "", panel: all }
-    : { raw, all, main: cut(0, left), panel: cut(left) };
+function splitScreen(raw: string): ScreenView {
+  return { raw, all: flatten(raw) };
 }
 
 /** The status bar stacks "Interrupt turn" over "Running", which flattens into a false refusal. */
@@ -73,7 +56,8 @@ export function saysTurnIsRunning(text: string): boolean {
 /** Texts the terminal received through OSC 52, in the order they arrived. */
 export function clipboardWrites(bytes: Uint8Array): readonly string[] {
   const text = Buffer.from(bytes).toString("latin1");
-  return Array.from(text.matchAll(/\x1b\]52;[a-z]*;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)/g), (match) =>
+  const sequence = new RegExp(String.raw`\x1b\]52;[a-z]*;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)`, "g");
+  return Array.from(text.matchAll(sequence), (match) =>
     Buffer.from(match[1] ?? "", "base64").toString("utf8"),
   );
 }
@@ -234,7 +218,7 @@ export class CommandDriver {
 
   /** Escape on a bare transcript arms the interrupt, so only a visible overlay gets one. */
   private async dismissOverlays(): Promise<void> {
-    const overlay = /Side chat|Sessions F6|Search sessions|Fork session|Archive this session/;
+    const overlay = /Sessions F6|Search sessions|Fork session|Archive this chat/;
     for (let attempt = 0; attempt < 4 && overlay.test(this.screen().all); attempt++) {
       this.send("Escape");
       await Bun.sleep(300);

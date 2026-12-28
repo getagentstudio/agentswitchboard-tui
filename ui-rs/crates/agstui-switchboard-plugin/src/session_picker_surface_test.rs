@@ -337,3 +337,72 @@ fn same_second_untitled_sessions_show_distinct_trailing_ids() {
     assert!(first.ends_with("  0000cafe") && second.ends_with("  0000cafe"));
     assert!(!first.contains("01a2a0dd") && !second.contains("01a2a0dd"));
 }
+
+#[test]
+fn waits_come_first_on_every_grid_and_enter_uses_the_painted_target() {
+    use agentstudio_gateway_contract::session_contract::{EndpointRef, SessionRef};
+    use agstui_driving_core::TabMark;
+    let endpoint = EndpointRef {
+        endpoint_id: "codex-local".into(),
+        service_id: "00000000-0000-0000-0000-000000000001".into(),
+    };
+    let target = |id: &str| SessionRef {
+        endpoint: endpoint.clone(),
+        session_id: id.into(),
+    };
+    let sessions = ["writing", "review", "ended", "remote"].map(|id| ListedSession {
+        session_id: id.into(),
+        title: id.into(),
+        endpoint: Some(endpoint.clone()),
+        machine_id: "m".into(),
+        machine_label: None,
+        session_state: None,
+        registered_at_ms: None,
+        workspace_id: None,
+    });
+    let mut snap = ScreenSnapshot {
+        sessions: SessionListViewState::Loaded {
+            generation: 1,
+            sessions: sessions.into(),
+            partial: false,
+            workspace_filter_applied: None,
+        },
+        ..Default::default()
+    };
+    snap.set_background(
+        [
+            (target("writing"), TabMark::Running),
+            (target("review"), TabMark::Waiting),
+            (target("ended"), TabMark::Done),
+            (target("remote"), TabMark::Elsewhere),
+        ]
+        .into(),
+    );
+    assert_eq!(snap.waiting_line().unwrap(), "“review” needs you · F6");
+    let fixture = Fixture::new(snap);
+    for grid in [(48, 24), (80, 30), (120, 36)] {
+        let frame = text(&fixture.view(NAME, grid));
+        assert!(
+            frame.find("review").unwrap() < frame.find("writing").unwrap(),
+            "{frame}"
+        );
+        for label in ["needs you", "running", "done", "not followed here"] {
+            assert!(frame.contains(label), "{frame}");
+        }
+    }
+    {
+        let mut snap = fixture.screen.lock().unwrap();
+        snap.set_background(
+            [
+                (target("writing"), TabMark::Waiting),
+                (target("remote"), TabMark::Waiting),
+            ]
+            .into(),
+        );
+        assert_eq!(snap.waiting_line().unwrap(), "2 chats need you · F6");
+    }
+    fixture.key(NAME, "enter");
+    assert!(
+        matches!(fixture.actions.try_recv(),Ok(PluginAction::Focus(s)) if s.session_id=="review")
+    );
+}

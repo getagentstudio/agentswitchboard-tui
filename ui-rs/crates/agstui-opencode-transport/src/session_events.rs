@@ -340,6 +340,13 @@ impl SwitchboardTransport {
             self.update_tool_activity(a);
         } else if projection.revoked() {
             a.labels.pending_rows.take();
+            screen
+                .recovery
+                .recent
+                .retain(|check| check.args.target != a.target);
+            if screen.recovery.worker {
+                screen.recovery.changed.notify_one();
+            }
         }
         let projection = &a.projection;
         let signal = if baseline && projection.running_turn_id().is_none() {

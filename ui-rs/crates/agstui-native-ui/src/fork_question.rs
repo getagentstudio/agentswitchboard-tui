@@ -10,44 +10,39 @@ pub(super) fn send(
     transport: Arc<SwitchboardTransport>,
     handle: PluginHandle,
     parent: SessionRef,
-    child: Result<String, String>,
     question: String,
 ) {
-    let child = match child {
-        Ok(id) => id,
-        Err(reason) => {
-            transport.keep_question(parent.clone(), format!("/btw {question}"), reason);
-            handle.state().finish_question(&parent);
-            return;
-        }
-    };
+    use agstui_opencode_transport::SideQuestion;
     let route = tui.route();
     let weak = tui.weak();
     let client = transport.clone();
     let origin = parent.clone();
-    tui.app.spawn(
-        async move {
-            let result = client.send_fork_question(&origin, &child, &question).await;
-            (child, result)
-        },
-        move |_, (child, result)| {
-            handle.state().finish_question(&parent);
-            let Some(ui) = weak.upgrade() else { return };
-            if !Rc::ptr_eq(&route, &ui.route())
-                || !matches!(&*route,Route::Session{id} if id.as_str()==parent.session_id)
-            {
+    let ask = async move { client.ask_side_question(&origin, &question).await };
+    tui.app.spawn(ask, move |_, result| {
+        handle.state().finish_question(&parent);
+        let Some(ui) = weak.upgrade() else { return };
+        let child = match result {
+            SideQuestion::Unknown => {
+                ui.toasts.error(concat!(
+                    "It isn't known yet whether the side chat was made. ",
+                    "Look at your chats before you ask again."
+                ));
                 return;
             }
-            match result {
-                Ok(Some(reason)) => ui
-                    .toasts
-                    .error(format!("Couldn't name the new chat. {reason}")),
-                Err(reason) if reason == agstui_opencode_transport::UNKNOWN_OUTCOME => {
-                    ui.toasts.error(reason)
-                }
-                _ => {}
+            SideQuestion::Refused(reason) => {
+                ui.toasts.error(reason);
+                return;
             }
-            crate::desktop_actions::focus(&ui, transport, handle, child, None);
-        },
-    );
+            SideQuestion::Made { child, notice } => {
+                if let Some(message) = notice {
+                    ui.toasts.error(message);
+                }
+                child
+            }
+        };
+        let same_parent = matches!(&*route,Route::Session{id} if id.as_str()==parent.session_id);
+        if Rc::ptr_eq(&route, &ui.route()) && same_parent && transport.can_open_fork(&child) {
+            crate::desktop_actions::focus(&ui, transport, handle, child.session_id, None);
+        }
+    });
 }

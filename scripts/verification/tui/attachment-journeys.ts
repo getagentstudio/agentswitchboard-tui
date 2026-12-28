@@ -1,3 +1,4 @@
+import { commands } from "./command-titles.ts";
 // Signed native attachment journeys, isolated from the host pasteboard.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -156,7 +157,7 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
           if (state === "file-retry") adopted((calls().match(/session_attachment_begin/g) ?? []).length === 2,"lost answer was not retried");
           if (queued) {
             await screen.visible("waiting","1 waiting");
-            await screen.command("Pull back queued prompt");
+            await screen.command(commands.pull);
             if (state === "file-expiry") {
               await screen.visible("expired","files have expired","describe","F4");
             } else {

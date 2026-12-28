@@ -198,7 +198,7 @@ export class NativeScreen {
     await this.observe("picked", (_flat, raw) => !raw.includes(pickerTitle));
   }
 
-  async command(title: string): Promise<void> {
+  async command(title: import("./command-titles.ts").CommandTitle): Promise<void> {
     this.send("C-p");
     await this.type(title);
     // Once as the typed words and once as the command they found.

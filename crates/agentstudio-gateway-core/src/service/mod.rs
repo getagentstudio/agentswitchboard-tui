@@ -1,3 +1,4 @@
+mod activity_dispatch;
 mod approval_dispatch;
 mod client_dispatch;
 mod driving_dispatch;

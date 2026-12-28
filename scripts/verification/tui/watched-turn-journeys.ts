@@ -1,8 +1,9 @@
+import { commands } from "./command-titles.ts";
 // The UI stays focused while an independent fixture publisher changes the session.
 import { assistantItem, messageBody, fixtureOf, numberedHistory } from "./closure-fixtures.ts";
 import { callGatewayTool, fixtureSession, primarySession } from "./gateway-tool-client.ts";
 import { adopted, type Scenario } from "./journey-case-recorder.ts";
-import { checkLostFrame, primaryTitle, twoSessions } from "./stage1-journeys.ts";
+import { checkLostFrame, primaryTitle, secondTitle, twoSessions } from "./stage1-journeys.ts";
 
 const requestId = "01938a3e-7c2d-7a11-8b22-3344556678b1";
 const request = {
@@ -105,7 +106,7 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
           await rig.publish();
           await screen.visible("finished", "Ready");
           const offset = rig.gatewayLog().length;
-          await screen.command("Compact session");
+          await screen.command(commands.compact);
           await rig.logged("compact", offset, /action=compactSession/);
           await screen.visible("confirmed", "Session compacted");
         } else {
@@ -135,12 +136,51 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
           await screen.gone("ended", "Running", "Interrupt turn");
           adopted(!rig.gatewayLog().includes("action=autoPrompt"), "the UI started the outside turn");
         }
-        await rig.capture(screen, name + "-after");
+        if (kind === "approval-after-new") await screen.visible("still-running", "Interrupt turn", "Running", "draft after approval");
+        await rig.capture(screen, name + "-after", kind === "approval-after-new");
       });
       await screen.exitCleanly();
     },
   };
 }
 
+const backgroundTabs: Scenario = {
+  name: "background-tabs",
+  outcomes: { "background-tabs": "An open chat finishes behind the current one, then asks for help" },
+  async run(rig, cases) {
+    const file = rig.writeFixture("background.json", {
+      ...fixtureOf(numberedHistory(2)), clientScenario: "backgroundTabs",
+      liveScript: [[running], [ended], [running, { kind: "raiseApproval", request }]],
+    });
+    await rig.startGateway(["--fixture-file", file, ...twoSessions]);
+    const screen = await rig.openScreen("ui", "120x36");
+    await cases.check("background-tabs", async () => {
+      await screen.pickSession(primaryTitle);
+      await screen.visible("front", "Message #2");
+      await rig.publish();
+      await screen.visible("running", "Running", "Interrupt turn");
+      await screen.pickSession(secondTitle);
+      await screen.visible("second", "Daily fixture assistant reply");
+      screen.send("F6");
+      await screen.observe("behind-running", (_, raw) => raw.split("\n").some(row => row.includes(primaryTitle) && row.includes("· running")));
+      await rig.publish();
+      await screen.observe("behind-done", (_, raw) => raw.split("\n").some(row => row.includes(primaryTitle) && row.includes("· done")));
+      await rig.capture(screen, "behind-done", true);
+      screen.send("Escape");
+      await screen.gone("closed", "Enter switch");
+      await rig.publish();
+      await screen.visible("attention", "“Daily fixture” needs you · F6", "Daily fixture assistant reply");
+      adopted(!screen.flat().includes("Read guide"), "a background approval opened a dialog");
+      await rig.capture(screen, "behind-waits", true);
+      screen.send("F6");
+      await screen.observe("behind-first", (_, raw) => {
+        const rows = raw.split("\n").filter(row => row.includes("[claude]"));
+        return !!rows[0]?.includes(primaryTitle) && rows[0].includes("needs you");
+      });
+      screen.send("Escape");
+    });
+    await screen.exitCleanly();
+  },
+};
 export const watchedTurnJourneys = (Object.keys(scripts) as (keyof typeof scripts)[])
-  .flatMap((kind) => grids.map((grid) => journey(kind, grid)));
+  .flatMap((kind) => grids.map((grid) => journey(kind, grid))).concat(backgroundTabs);

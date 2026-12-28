@@ -54,6 +54,7 @@ pub enum ClientScenario {
     Standard,
     OneWorkspace,
     EmptyMachine,
+    BackgroundTabs,
     StartRefused,
     AnswerLost,
     Legacy,

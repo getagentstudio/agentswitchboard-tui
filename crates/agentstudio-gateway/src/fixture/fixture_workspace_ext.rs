@@ -575,7 +575,7 @@ impl FixtureWorkspaceExt {
                 machine_id: MACHINE.into(),
                 label: None,
                 endpoints: vec![self.source.listed_target().endpoint],
-                this_mac: false,
+                this_mac: self.source.client_scenario == ClientScenario::BackgroundTabs,
                 reachable: true,
             }]),
             workspaces: Some(

@@ -2,7 +2,7 @@
 use crate::SwitchboardTransport;
 use agstui_projection::router_reason_words::{REQUEST_FAILED, request_reason};
 use futures_util::StreamExt;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub(crate) async fn reason(mut error: adapter_api::transport::Response) -> String {
     let Some(Ok(body)) = error.body.next().await else {
@@ -17,19 +17,22 @@ use agentstudio_gateway_contract::{
 };
 use agstui_driving_core::{DriveEvent, ValidatedCommandRequest};
 use agstui_projection::router_reason_words as words;
-use serde_json::Value;
 
 fn rejection(result: &SessionCommandResult) -> Option<String> {
     match result.outcome {
         Outcome::Refused { reason } => Some(words::command_refused(reason).into()),
         Outcome::NotTaken { reason } => Some(words::not_taken(reason, "this Mac")),
         Outcome::NotAdmitted | Outcome::Cancelled => Some("The question didn't arrive.".into()),
-        _ => result
-            .router_reply
-            .as_ref()?
-            .pointer("/ending/reason")?
-            .as_str()
-            .map(words::refusal),
+        Outcome::OnRecord { .. } => {
+            let ending = result.router_reply.as_ref()?.get("ending")?;
+            (ending.get("kind")? == "refused").then(|| {
+                ending
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| REQUEST_FAILED.to_owned(), words::refusal)
+            })
+        }
+        _ => None,
     }
 }
 
@@ -39,7 +42,7 @@ impl SwitchboardTransport {
         target: &SessionRef,
         action: Value,
         prompt: Option<&str>,
-    ) -> Result<SessionCommandResult, String> {
+    ) -> Result<Option<SessionCommandResult>, String> {
         let id = self.fresh_id().map_err(|_| REQUEST_FAILED)?;
         let mut wire = json!({"requestId":id,"expiresAtMs":self.clock.now_unix_ms().saturating_add(60000),"action":action});
         if prompt.is_some()
@@ -75,90 +78,106 @@ impl SwitchboardTransport {
             };
             state.core.apply(event).pop()
         };
-        let reply = self.submit_effect(target.clone(), id.clone(), effect).await;
+        let effect = effect.ok_or(REQUEST_FAILED)?;
+        let reply = self
+            .submit_effect(target.clone(), id.clone(), Some(effect))
+            .await;
         if prompt.is_some() {
-            self.schedule_status(target.clone(), id.clone());
+            self.schedule_status(target.clone(), id);
         }
+        // After dispatch, a missing or mismatched reply proves nothing about delivery.
         match reply {
-            Ok(result) => Ok(result),
-            Err(_)
-                if self
-                    .lock()
-                    .core
-                    .commands()
-                    .get(&id)
-                    .is_some_and(crate::prompt_recovery::uncertain) =>
-            {
-                Err(words::UNKNOWN_OUTCOME.into())
-            }
-            Err(error) => Err(reason(error).await),
+            Ok(reply) => match rejection(&reply) {
+                Some(reason) => Err(reason),
+                None if matches!(reply.outcome, Outcome::OnRecord { .. }) => Ok(Some(reply)),
+                None => Ok(None),
+            },
+            Err(_) => Ok(None),
         }
     }
 
-    pub async fn send_fork_question(
-        &self,
-        parent: &SessionRef,
-        child: &str,
-        question: &str,
-    ) -> Result<Option<String>, String> {
-        let target = SessionRef {
-            endpoint: parent.endpoint.clone(),
-            session_id: child.into(),
+    pub async fn ask_side_question(&self, parent: &SessionRef, question: &str) -> SideQuestion {
+        let refuse = |reason: String| {
+            self.keep_question(parent.clone(), format!("/btw {question}"), reason.clone());
+            SideQuestion::Refused(reason)
         };
-        if parent == &target
-            || !target.is_valid()
-            || self
-                .lock()
-                .forks
-                .get(&target)
-                .is_none_or(|origin| &origin.parent != parent)
+        if let Some(block) = self.send_block(&parent.session_id) {
+            return refuse(block.into());
+        }
+        let reply = match self
+            .child_command(parent, json!({"kind":"forkSession"}), None)
+            .await
         {
-            self.keep_question(
-                parent.clone(),
-                question.into(),
-                "The fork couldn't be confirmed.".into(),
+            Ok(None) => return SideQuestion::Unknown,
+            Err(reason) => return refuse(reason),
+            Ok(Some(answer)) => answer,
+        };
+        let Some(id) = reply
+            .router_reply
+            .as_ref()
+            .and_then(|v| v.get("ending"))
+            .filter(|e| e.get("kind").is_some_and(|kind| kind == "forked"))
+            .and_then(|e| e.pointer("/child/sessionId"))
+            .and_then(Value::as_str)
+        else {
+            return SideQuestion::Unknown;
+        };
+        let child = SessionRef {
+            endpoint: parent.endpoint.clone(),
+            session_id: id.into(),
+        };
+        if child == *parent || !child.is_valid() {
+            return SideQuestion::Unknown;
+        }
+        self.remember_fork(parent, child.clone());
+        let title = format!("btw: {question}");
+        let unsent = || {
+            let message = format!(
+                "The side chat for “{question}” was made but your question wasn't sent. It is in its composer."
             );
-            return Err("The fork couldn't be confirmed.".into());
+            self.keep_question(child.clone(), question.into(), message.clone());
+            SideQuestion::Made {
+                child: child.clone(),
+                notice: Some(message),
+            }
+        };
+        if !self.refresh_sessions().await || !self.can_open_fork(&child) {
+            return unsent();
         }
         let rename = self
-            .child_command(
-                &target,
-                json!({"kind":"renameSession","title":format!("btw: {question}")}),
-                None,
-            )
+            .child_command(&child, json!({"kind":"renameSession","title":title}), None)
             .await;
-        let warning = match rename {
-            Ok(reply)
-                if matches!(reply.outcome, Outcome::OnRecord { .. })
-                    && reply
-                        .router_reply
-                        .as_ref()
-                        .and_then(|r| r.pointer("/ending/kind"))
-                        .and_then(Value::as_str)
-                        == Some("renamed") =>
-            {
-                let name = format!("btw: {question}");
-                self.update_screen(|state| {
-                    self.learn_name(
-                        state,
-                        &target,
-                        crate::session_names::NameSource::Manual(&name),
-                    )
-                });
-                None
-            }
-            Ok(reply) => Some(rejection(&reply).unwrap_or_else(|| words::UNKNOWN_OUTCOME.into())),
-            Err(reason) => Some(reason),
-        };
-        let result=self.child_command(&target,json!({"kind":"autoPrompt","parts":[{"kind":"text","text":question}],"settings":{}}),Some(question)).await;
-        let reason = match result {
-            Ok(reply) if crate::command_routes::recorded(&reply) => return Ok(warning),
-            Ok(reply) => rejection(&reply).unwrap_or_else(|| words::UNKNOWN_OUTCOME.into()),
-            Err(reason) => reason,
-        };
-        if reason != words::UNKNOWN_OUTCOME {
-            self.keep_question(target, question.into(), reason.clone());
+        let renamed = rename
+            .ok()
+            .flatten()
+            .and_then(|result| result.router_reply)
+            .is_some_and(|reply| {
+                reply
+                    .pointer("/ending/kind")
+                    .is_some_and(|kind| kind == "renamed")
+            });
+        if renamed {
+            self.update_screen(|s| {
+                self.learn_name(s, &child, crate::session_names::NameSource::Manual(&title))
+            });
         }
-        Err(reason)
+        let warning = (!renamed).then(|| "The side chat couldn't be named.".to_owned());
+        let prompt =
+            json!({"kind":"autoPrompt","parts":[{"kind":"text","text":question}],"settings":{}});
+        let notice = match self.child_command(&child, prompt, Some(question)).await {
+            Ok(Some(result)) if crate::command_routes::recorded(&result) => warning,
+            Err(_) => return unsent(),
+            _ => Some(words::UNKNOWN_OUTCOME.into()),
+        };
+        SideQuestion::Made { child, notice }
     }
+}
+
+pub enum SideQuestion {
+    Refused(String),
+    Unknown,
+    Made {
+        child: SessionRef,
+        notice: Option<String>,
+    },
 }

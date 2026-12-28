@@ -17,6 +17,7 @@ mod selection_recovery;
 mod shell_assembly;
 mod shutdown_guard;
 mod slash_commands;
+mod tab_indicators;
 pub use cli_arguments::CliOptions;
 pub use fd3_runtime::run_with_stream;
 pub use shell_assembly::mount_switchboard_shell;

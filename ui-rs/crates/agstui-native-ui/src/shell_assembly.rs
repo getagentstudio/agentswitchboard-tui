@@ -299,7 +299,7 @@ fn run_with_adapter(
         );
         let _form_navigation = bind_form_navigation(&tui);
         let _reopen = crate::reopen_chat::bind(&tui, transport.clone());
-        let _slash_commands = crate::slash_commands::bind(&tui, transport.clone());
+        let _slash_commands = crate::slash_commands::bind(&tui, transport.clone(), handle.clone());
         let _home_submit = crate::home_submit::install(&tui, transport.clone(), handle.clone());
         let _home_pickers =
             crate::catalog_loading::home_pickers(&tui, transport.clone(), handle.clone());
@@ -313,6 +313,7 @@ fn run_with_adapter(
         if !home {
             crate::catalog_loading::load(&tui, transport.clone(), handle.clone());
         }
+        let _tabs = crate::tab_indicators::install(&tui, transport.clone(), handle.clone());
         desktop_actions::install(&tui, transport, clock, handle, resume);
         if home {
             let weak = tui.weak();

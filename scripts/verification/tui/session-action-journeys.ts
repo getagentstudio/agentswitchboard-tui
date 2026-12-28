@@ -1,3 +1,4 @@
+import { commands } from "./command-titles.ts";
 import assert from "node:assert/strict";
 
 interface SessionDriver {
@@ -51,16 +52,16 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   await enqueue("parked");
   advance();
   await visible("paused", "1 waiting · held: the Router was restarted");
-  await palette("resume", "Resume queue");
+  await palette("resume", commands.resume);
   await observe(
     "resumed",
     (s) => s.includes("1 waiting") && log().includes("action=resumeQueue"),
   );
-  await change("Send queued prompt now", "sendQueuedNow");
+  await change(commands.send, "sendQueuedNow");
   await enqueue("discard");
-  await change("Delete queued prompt", "deleteQueued");
+  await change(commands.delete, "deleteQueued");
   await enqueue("recover");
-  await change("Pull back queued prompt", "pullBackQueued");
+  await change(commands.pull, "pullBackQueued");
   const restored = await visible("draft-restored", "recover");
   assert.equal(restored.split("recover").length, 2, "one restored draft");
   completed.push("Queue send, delete, pull back and simulated restart resume");
@@ -103,7 +104,7 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   );
   completed.push("Turn change and focus reset, then double Escape stopped one named turn");
 
-  await palette("rename", "Rename Switchboard session");
+  await palette("rename", commands.rename);
   await visible("rename-dialog", "New session title");
   send("-l", "Daily fixture renamed", "Enter");
   await observe(
@@ -114,7 +115,9 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   await visible("rename-picker", "> Daily fixture renamed");
   send("Escape");
   await observe("rename-closed", (s) => !s.includes("Sessions  F6"));
-  await palette("fork", "Fork Switchboard session");
+  await palette("fork", commands.fork);
+  await visible("whole-fork", "Full session");
+  send("Enter");
   await observe(
     "fork-refusal",
     (s) => s.includes("This agent can't copy a session.") && log().includes("action=forkSession"),

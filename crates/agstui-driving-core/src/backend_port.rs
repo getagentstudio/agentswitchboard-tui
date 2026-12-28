@@ -84,6 +84,16 @@ pub trait GatewayBackendPort: Send + Sync {
         &self,
         args: SessionBodyRangeArguments,
     ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>>;
+    /// None means this gateway does not implement local tab sampling.
+    fn session_activity(
+        &self,
+        _query: agentstudio_gateway_contract::session_activity::ActivityQuery,
+    ) -> BoxFuture<
+        '_,
+        Result<Option<agentstudio_gateway_contract::session_activity::ActivityReply>, BackendError>,
+    > {
+        Box::pin(async { Ok(None) })
+    }
     fn list_approvals(
         &self,
         args: SessionApprovalsArguments,

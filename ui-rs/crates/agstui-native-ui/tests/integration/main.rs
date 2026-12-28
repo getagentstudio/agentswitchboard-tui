@@ -128,6 +128,7 @@ mod native_shell {
                         }
                         _ => return,
                     };
+                    eprintln!("approval frame {step}: dispatch {key}");
                     step+=1;
                     cx.app().defer(move |cx|cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap())));
                 });
@@ -358,10 +359,21 @@ mod native_shell {
                 {
                     &["ctrl+f"]
                 }
-                (false, 7) if screen.contains("Search sessions") => {
-                    &["enter", "n", "e", "e", "d", "l", "e"]
-                }
-                (false, 8) if screen.contains("needle") => {
+                (false, 7) if screen.contains("Search sessions") => &["paste-needle"],
+                (false, 8) if screen.contains("Search sessions") && screen.contains("needle") => {
+                    assert_eq!(
+                        current
+                            .borrow()
+                            .upgrade()
+                            .unwrap()
+                            .textarea
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .text(),
+                        ""
+                    );
+
                     assert!(!screen.contains("bytes"));
                     &["enter"]
                 }
@@ -421,6 +433,10 @@ mod native_shell {
             } else {
                 cx.app().defer(move |cx| {
                     for key in keys {
+                        if *key == "paste-needle" {
+                            cx.app().dispatch(Event::Paste("needle".into()));
+                            continue;
+                        }
                         cx.app()
                             .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
                     }

@@ -467,6 +467,7 @@ async fn status_after_router_loss_uses_the_original_id_and_never_resubmits() {
         )
         .unwrap();
         t.reconcile_chat(gen_id, target).await;
+        tokio::task::yield_now().await;
         assert!(b.status_reply.lock().unwrap().is_none());
         assert_eq!(b.commands.lock().unwrap().len(), 1);
         assert_eq!(

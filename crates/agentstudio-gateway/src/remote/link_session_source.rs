@@ -62,6 +62,13 @@ impl LinkSessionSource {
     }
 }
 impl SessionSource for LinkSessionSource {
+    async fn local_activity(
+        &self,
+        target: SessionRef,
+        cancel: CancellationToken,
+    ) -> agentstudio_gateway_contract::session_activity::Activity {
+        self.0.local_activity(target, cancel).await
+    }
     fn reachable(
         &self,
         endpoint: &agentstudio_gateway_contract::session_contract::EndpointRef,

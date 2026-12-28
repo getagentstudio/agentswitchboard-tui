@@ -322,3 +322,32 @@ impl FixtureSessionSource {
 #[cfg(test)]
 #[path = "daily_session_test.rs"]
 mod tests;
+
+impl FixtureSessionSource {
+    pub(in crate::fixture) async fn fixture_activity(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+    ) -> agentstudio_gateway_contract::session_activity::Activity {
+        use agentstudio_gateway_contract::session_activity::Activity;
+        use agentstudio_gateway_core::approvals::session_approval_source::SessionApprovalSource;
+        let Ok(chat) = self.session_named(target) else {
+            return Activity::Unknown;
+        };
+        let Ok(turn) = chat
+            .daily()
+            .map(|daily| daily.as_ref().and_then(|s| s.turn.clone()))
+        else {
+            return Activity::Unknown;
+        };
+        let Some(turn_id) = turn else {
+            return Activity::Idle;
+        };
+        let Ok(requests) = self.scripted_approvals.list_waiting_approvals(target).await else {
+            return Activity::Unknown;
+        };
+        Activity::Running {
+            turn_id,
+            waiting: u8::try_from(requests.len().min(99)).ok(),
+        }
+    }
+}

@@ -499,7 +499,16 @@ impl SwitchboardTransport {
                 Ok(json_response(200, json!({"data":{"closed":true}})))
             }
             Some("archived") if matches!(expected, Expected::Archived) => {
-                self.update_screen(|state| state.archived.insert(target));
+                self.update_screen(|state| {
+                    state
+                        .recovery
+                        .recent
+                        .retain(|check| check.args.target != target);
+                    if state.recovery.worker {
+                        state.recovery.changed.notify_one();
+                    }
+                    state.archived.insert(target)
+                });
                 self.attached.send_replace(None);
                 Ok(json_response(200, json!({"data":{"archived":true}})))
             }

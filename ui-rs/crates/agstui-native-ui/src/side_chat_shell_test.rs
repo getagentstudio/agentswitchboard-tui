@@ -48,8 +48,28 @@ fn a_close_elsewhere_can_be_reopened_with_an_empty_enter() {
 fn a_skill_after_close_reopens_before_submit() {
     exercise(Case::Skill)
 }
+#[test]
+fn search_accepts_letters_immediately_from_the_composer() {
+    exercise(Case::Search)
+}
+#[test]
+fn native_background_turn_ends_then_needs_attention_and_is_answered() {
+    exercise(Case::Activity)
+}
+#[test]
+fn lost_fork_never_reinserts_the_question_in_the_parent() {
+    exercise(Case::LostFork)
+}
+#[test]
+fn hidden_child_keeps_the_question_out_of_the_parent() {
+    exercise(Case::Hidden)
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Case {
+    Activity,
+    LostFork,
+    Hidden,
+    Search,
     Question,
     Background,
     Reopen,
@@ -85,6 +105,9 @@ fn exercise(case: Case) {
     let runtime = app.runtime();
     let (stream, relay) = tokio::io::duplex(65536);
     let calls = Arc::new(std::sync::Mutex::new(TabCalls {
+        samples: (case == Case::Activity).then_some(0),
+        fork_unknown: case == Case::LostFork,
+        child_hidden: case == Case::Hidden,
         no_approvals: true,
         external_close: case == Case::Elsewhere,
         lost_question: (case == Case::Uncertain).then(String::new),
@@ -134,6 +157,17 @@ fn exercise(case: Case) {
             tui.app.spawn(received, move |_, result| {
                 result.unwrap();
                 let ui = window.upgrade().unwrap();
+                // The first fork is held at the relay. Enter must leave this second draft intact.
+                for c in "/btw another".chars() {
+                    ui.app
+                        .dispatch(Event::Key(KeyEvent::new(KeyCode::Char(c), Modifiers::NONE)));
+                }
+                ui.app
+                    .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
+                assert_eq!(
+                    ui.textarea.borrow().as_ref().unwrap().text(),
+                    "/btw another"
+                );
                 ui.navigate(Route::Home);
                 answer.send(()).unwrap();
             });
@@ -150,7 +184,37 @@ fn exercise(case: Case) {
             let key = |app: &App, name: &str| {
                 app.dispatch(Event::Key(KeyEvent::from_shortcut(name).unwrap()))
             };
+            if case == Case::Activity {
+                if super::background_tabs::advance(cx.app(), tui, &screen, &mut phase, &timer) {
+                    finished.set(true);
+                    cx.quit();
+                }
+                return;
+            }
             match phase {
+                2 if (case == Case::LostFork && screen.contains("isn't known yet"))
+                    || (case == Case::Hidden && screen.contains("was made but")) =>
+                {
+                    assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(), "");
+                    finished.set(true);
+                    cx.quit();
+                }
+                0 if case == Case::Search
+                    && screen.contains("Transcript ses_one")
+                    && tui.local.catalog_ready() =>
+                {
+                    phase = 60;
+                    cx.app().defer(move |cx| {
+                        key(cx.app(), "ctrl+f");
+                        type_text(cx.app(), "build");
+                    });
+                }
+                60 if screen.contains("Search sessions") && screen.contains("build") => {
+                    assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(), "");
+                    finished.set(true);
+                    cx.quit();
+                }
+                0 if case == Case::Search => {}
                 0 if matches!(case, Case::Full | Case::Last)
                     && screen.contains("Transcript ses_one")
                     && tui.local.catalog_ready() =>
@@ -463,6 +527,14 @@ fn exercise(case: Case) {
     assert!(done.get(), "lost side-chat input");
     assert!(!copied.get());
     let calls = calls.lock().unwrap();
+    if matches!(case, Case::LostFork | Case::Hidden) {
+        assert_eq!(calls.actions.len(), 1);
+        return;
+    }
+    if matches!(case, Case::Search | Case::Activity) {
+        assert!(calls.actions.is_empty());
+        return;
+    }
     if matches!(case, Case::Full | Case::Last) {
         assert_eq!(calls.actions.len(), 1);
         assert_eq!(

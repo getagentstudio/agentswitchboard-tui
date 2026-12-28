@@ -268,3 +268,139 @@ async fn both_entry_points_share_sixteen_permits() {
         Outcome::Observation(_)
     ));
 }
+
+use agentstudio_gateway_contract::{
+    local_approval_wire::{ApprovalDecideReply, GatewayWaitingApproval},
+    session_activity::Activity,
+    session_list_wire::{SessionListReply, TitleFilter},
+};
+use agentstudio_gateway_core::{
+    approvals::session_approval_source::{
+        ApprovalDecision, ApprovalSourceError, SessionApprovalSource,
+    },
+    remote::central_session_list::{CentralListError, CentralSessionListSource},
+};
+use futures_util::future::BoxFuture;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Clone, Default)]
+struct CentralCounter(Arc<AtomicUsize>);
+impl CentralSessionListSource for CentralCounter {
+    fn list<'a>(
+        &'a self,
+        _: Option<&'a TitleFilter>,
+        _: CancellationToken,
+    ) -> BoxFuture<'a, Result<SessionListReply, CentralListError>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(CentralListError::Cancelled) })
+    }
+}
+impl SessionApprovalSource for CentralCounter {
+    fn list_waiting_approvals<'a>(
+        &'a self,
+        _: &'a SessionRef,
+    ) -> BoxFuture<'a, Result<Vec<GatewayWaitingApproval>, ApprovalSourceError>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn decide_approval<'a>(
+        &'a self,
+        _: &'a SessionRef,
+        _: ApprovalDecision,
+    ) -> BoxFuture<'a, Result<ApprovalDecideReply, ApprovalSourceError>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::pending())
+    }
+}
+#[derive(Default)]
+struct LocalReads(Arc<AtomicUsize>);
+impl SessionSource for LocalReads {
+    async fn local_activity(&self, target: SessionRef, _: CancellationToken) -> Activity {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        match target.session_id.as_str() {
+            "pending" => std::future::pending().await,
+            "idle" => Activity::Idle,
+            "refused" => Activity::Unknown,
+            _ => Activity::Running {
+                turn_id: "turn".into(),
+                waiting: Some(2),
+            },
+        }
+    }
+    async fn inspect(&self, args: InspectArguments) -> Result<InspectResult, SessionSourceError> {
+        Source.inspect(args).await
+    }
+    async fn observe(
+        &self,
+        args: ObserveArguments,
+        token: CancellationToken,
+    ) -> Result<ObservationStream, SessionSourceError> {
+        Source.observe(args, token).await
+    }
+}
+#[tokio::test]
+async fn activity_checks_scope_per_target_without_calling_central_and_bounds_parallel_reads() {
+    let clock = Arc::new(Clock::default());
+    let central = CentralCounter::default();
+    let local = LocalReads::default();
+    let reads = local.0.clone();
+    let gateway = GatewayService::new(
+        local,
+        GatewayScope::Endpoint(target().endpoint),
+        ReadLimits::CANDIDATE,
+        clock.clone(),
+    )
+    .with_central_session_list(central.clone())
+    .with_approval_source(central.clone())
+    .with_local_activity();
+    let mut outside = target();
+    outside.endpoint.endpoint_id = "other".into();
+    let row = |id: &str| SessionRef {
+        session_id: id.into(),
+        ..target()
+    };
+    let request = |targets: Vec<SessionRef>| {
+        call(
+            "session_activity",
+            serde_json::value::to_raw_value(&json!({"targets":targets})).unwrap(),
+        )
+    };
+    let ask = |targets| gateway.dispatch_tool_call(request(targets), CancellationToken::new());
+    assert!(matches!(
+        ask(vec![target(); 9]).await,
+        Outcome::Refusal(EnvelopeCode::InvalidFrame)
+    ));
+    let pending = ask(vec![
+        outside,
+        row("refused"),
+        target(),
+        row("idle"),
+        row("pending"),
+        row("pending"),
+        target(),
+    ]);
+    tokio::pin!(pending);
+    assert!(poll!(&mut pending).is_pending());
+    assert_eq!(reads.load(Ordering::SeqCst), 5);
+    clock.0.send_replace(4999);
+    assert!(poll!(&mut pending).is_pending());
+    clock.0.send_replace(5000);
+    let Outcome::UnaryJson { body } = pending.await else {
+        panic!("missing activity")
+    };
+    let doc: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let rows = doc["result"]["structuredContent"]["rows"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["activity"]["state"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "unknown", "unknown", "running", "idle", "unknown", "unknown", "unknown"
+        ]
+    );
+    assert_eq!(rows[2]["activity"]["waiting"], 2);
+    assert_eq!(central.0.load(Ordering::SeqCst), 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 5);
+}

@@ -22,7 +22,6 @@ pub enum PluginAction {
     Focus(ListedSession),
     OpenQuestion {
         parent: SessionRef,
-        child: Result<String, String>,
         question: String,
     },
     Decide {
@@ -77,6 +76,7 @@ pub struct ActiveSession {
 
 #[derive(Clone)]
 pub struct ScreenSnapshot {
+    pub background: std::collections::HashMap<SessionRef, agstui_driving_core::TabMark>,
     pub fork_parent: Option<ListedSession>,
     pub send_block: Option<&'static str>,
     pub file_line: Option<String>,
@@ -94,6 +94,7 @@ pub struct ScreenSnapshot {
 impl Default for ScreenSnapshot {
     fn default() -> Self {
         Self {
+            background: Default::default(),
             fork_parent: None,
             send_block: None,
             file_line: None,
@@ -111,6 +112,35 @@ impl Default for ScreenSnapshot {
 }
 
 impl ScreenSnapshot {
+    pub fn set_background(
+        &mut self,
+        marks: std::collections::HashMap<SessionRef, agstui_driving_core::TabMark>,
+    ) {
+        self.background = marks;
+        if let SessionListViewState::Loaded { sessions, .. } = &mut self.sessions {
+            sessions.sort_by_key(|s| {
+                tab_mark(&self.background, s) != Some(agstui_driving_core::TabMark::Waiting)
+            });
+        }
+    }
+    pub(crate) fn waiting_line(&self) -> Option<String> {
+        let SessionListViewState::Loaded { sessions, .. } = &self.sessions else {
+            return None;
+        };
+        let mut waiting = sessions.iter().filter(|s| {
+            tab_mark(&self.background, s) == Some(agstui_driving_core::TabMark::Waiting)
+        });
+        let first = waiting.next()?;
+        let more = waiting.count();
+        if more == 0 {
+            Some(format!(
+                "“{}” needs you · F6",
+                agstui_projection::SanitizedText::sanitize(&first.title).as_str()
+            ))
+        } else {
+            Some(format!("{} chats need you · F6", more + 1))
+        }
+    }
     pub fn from_core(core: &DrivingCore) -> Self {
         Self::from_filtered_core(core, Default::default(), None)
     }
@@ -153,6 +183,7 @@ impl ScreenSnapshot {
                 newer_trimmed: false,
             });
         Self {
+            background: Default::default(),
             fork_parent: None,
             send_block: None,
             file_line: None,
@@ -388,6 +419,12 @@ impl SwitchboardPluginState {
             self.refresh();
         }
     }
+    pub fn asking_question(&self, id: &str) -> bool {
+        self.interaction()
+            .questions
+            .iter()
+            .any(|t| t.session_id == id)
+    }
     pub fn finish_question(&self, parent: &SessionRef) {
         self.interaction().questions.remove(parent);
     }
@@ -405,4 +442,16 @@ impl SwitchboardPluginState {
             self.refresh();
         }
     }
+}
+
+pub(crate) fn tab_mark(
+    marks: &std::collections::HashMap<SessionRef, agstui_driving_core::TabMark>,
+    row: &ListedSession,
+) -> Option<agstui_driving_core::TabMark> {
+    marks
+        .get(&SessionRef {
+            endpoint: row.endpoint.clone()?,
+            session_id: row.session_id.clone(),
+        })
+        .copied()
 }

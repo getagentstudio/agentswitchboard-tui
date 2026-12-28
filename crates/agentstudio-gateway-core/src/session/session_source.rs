@@ -140,6 +140,14 @@ impl DrivingCall {
 }
 
 pub trait SessionSource: Send + Sync {
+    /// Local link only. Never fall through to directory, workspace or Central calls.
+    fn local_activity(
+        &self,
+        _target: SessionRef,
+        _cancel: CancellationToken,
+    ) -> impl Future<Output = agentstudio_gateway_contract::session_activity::Activity> + Send {
+        async { agentstudio_gateway_contract::session_activity::Activity::Unknown }
+    }
     fn reachable(&self, _endpoint: &EndpointRef) -> bool {
         false
     }
@@ -211,6 +219,13 @@ pub trait SessionSource: Send + Sync {
 }
 
 impl<S: SessionSource> SessionSource for std::sync::Arc<S> {
+    async fn local_activity(
+        &self,
+        target: SessionRef,
+        cancel: CancellationToken,
+    ) -> agentstudio_gateway_contract::session_activity::Activity {
+        self.as_ref().local_activity(target, cancel).await
+    }
     fn reachable(
         &self,
         endpoint: &agentstudio_gateway_contract::session_contract::EndpointRef,
