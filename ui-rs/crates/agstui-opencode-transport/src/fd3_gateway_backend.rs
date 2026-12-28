@@ -96,6 +96,16 @@ impl Fd3GatewayBackend {
             .send(Method::Post, &headers, &wire)
             .await
             .map_err(transport)?;
+        if name == "events_observe"
+            && response.status == 200
+            && response.content_type == "application/json"
+        {
+            decode_result::<serde_json::Value>(
+                &response.bytes(RESPONSE_BYTES).await.map_err(transport)?,
+                &id,
+            )?;
+            return Err(transport("missing observation stream"));
+        }
         if response.status != 200 || response.content_type != accept {
             return Err(transport(format!(
                 "gateway HTTP {} ({})",

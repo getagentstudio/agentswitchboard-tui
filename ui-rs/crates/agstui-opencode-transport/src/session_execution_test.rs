@@ -338,9 +338,16 @@ async fn only_an_observed_end_settles_a_turn_after_link_loss() {
         )
         .unwrap();
         t.apply_event(generation, snapshot_end(1)).unwrap();
-        assert_eq!(t.with_projection(|p| p.turn_unresolved()), Some(!resumed));
+        assert_eq!(t.with_projection(|p| p.turn_unresolved()), Some(false));
         assert_eq!(execution_frames(&mut events).len(), usize::from(resumed));
         assert!(info(&t).await.get("outcome").is_none());
+        if !resumed {
+            assert_eq!(
+                t.with_projection(|p| p.running_turn_id().is_none()),
+                Some(true)
+            );
+            continue;
+        }
         t.apply_event(
             generation,
             live(
@@ -358,4 +365,30 @@ async fn only_an_observed_end_settles_a_turn_after_link_loss() {
         );
         assert_eq!(t.with_projection(|p| p.turn_unresolved()), Some(false));
     }
+}
+
+#[tokio::test]
+async fn a_replayed_end_after_the_idle_baseline_supplies_the_real_outcome() {
+    let (t, _, feed, mut events) = attached().await;
+    feed.send(live(1, started("watched"))).unwrap();
+    feed.send(SessionObservation::Ended(EndReason::Lost))
+        .unwrap();
+    assert_eq!(execution_frames(&mut events).len(), 1);
+    let generation = t.lock().generation;
+    t.apply_event(
+        generation,
+        history(1, TranscriptEvent::TurnBaseline { open_turn_id: None }),
+    )
+    .unwrap();
+    t.apply_event(
+        generation,
+        history(2, ended("watched", stopped(StopReason::Cancelled))),
+    )
+    .unwrap();
+    t.apply_event(generation, snapshot_end(2)).unwrap();
+    assert_eq!(
+        execution_frames(&mut events)[0].0,
+        "session.execution.interrupted"
+    );
+    assert_eq!(info(&t).await["outcome"], "interrupted");
 }

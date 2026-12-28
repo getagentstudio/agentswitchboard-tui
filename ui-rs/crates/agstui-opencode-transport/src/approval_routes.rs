@@ -199,6 +199,38 @@ impl SwitchboardTransport {
     }
 
     pub async fn refresh_visible_approvals(&self, target: &SessionRef, seen: u64) {
+        let read = self.join_approval_read(target, seen);
+        tokio::pin!(read);
+        let deadline = self.clock.now().after(std::time::Duration::from_secs(10));
+        tokio::select! {
+            biased;
+            ()=&mut read=>return,
+            ()=self.clock.sleep_until(deadline)=>{}
+        }
+        let revision = self.lock().focus_revision.clone();
+        self.update_screen(|state| {
+            if let Some(a) = state.attachment.as_mut().filter(|a| &a.target == target) {
+                a.approval_slow = true;
+            }
+        });
+        read.await;
+        self.update_screen(|state| {
+            if Arc::ptr_eq(&revision, &state.focus_revision)
+                && let Some(a) = state.attachment.as_mut()
+            {
+                a.approval_slow = false;
+            }
+        });
+    }
+
+    pub fn approvals_slow(&self) -> bool {
+        self.lock()
+            .attachment
+            .as_ref()
+            .is_some_and(|a| a.approval_slow)
+    }
+
+    async fn join_approval_read(&self, target: &SessionRef, seen: u64) {
         let revision = {
             let state = self.lock();
             if state.focused.as_ref() != Some(target) {

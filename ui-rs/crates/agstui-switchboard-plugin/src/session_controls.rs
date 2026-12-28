@@ -18,21 +18,23 @@ const DELETE: &str = "switchboard.queue_delete";
 const PULL: &str = "switchboard.queue_pull_back";
 const RESUME: &str = "switchboard.queue_resume";
 const RENAME: &str = "switchboard.rename";
-const FORK: &str = "switchboard.fork";
+const FORK: &str = "switchboard.btw";
 const REWIND: &str = "switchboard.rewind";
+const REOPEN: &str = "switchboard.reopen";
 const CLOSE: &str = "switchboard.close";
 const ARCHIVE: &str = "switchboard.archive";
-const COMMANDS: [(&str, &str); 10] = [
+const COMMANDS: [(&str, &str); 11] = [
     (WAITING, "Waiting prompts"),
-    (CLOSE, "Close session (at rest)"),
-    (ARCHIVE, "Archive session (end at Central)"),
+    (REOPEN, "Open chat again"),
+    (CLOSE, "Close chat (you can open it again)"),
+    (ARCHIVE, "Archive chat (it can't go on after that)"),
     (REWIND, "Undo Switchboard message"),
     (SEND, "Send queued prompt now"),
     (DELETE, "Delete queued prompt"),
     (PULL, "Pull back queued prompt"),
     (RESUME, "Resume queue"),
     (RENAME, "Rename Switchboard session"),
-    (FORK, "Fork Switchboard session"),
+    (FORK, "Ask a question in a new chat (/btw)"),
 ];
 
 fn sendable(entry: &WaitingPromptSummary) -> bool {
@@ -41,7 +43,9 @@ fn sendable(entry: &WaitingPromptSummary) -> bool {
 }
 fn enabled(active: &ActiveSession, name: &str) -> bool {
     match name {
-        RENAME | FORK | REWIND | CLOSE | ARCHIVE => true,
+        REOPEN => active.closed && !active.archived,
+        CLOSE => !active.closed && !active.archived,
+        RENAME | FORK | REWIND | ARCHIVE => !active.archived,
         WAITING => !active.waiting_prompts.is_empty() || active.unreadable_waiting.is_some(),
         SEND => active.waiting_prompts.iter().any(sendable),
         RESUME => {
@@ -215,6 +219,10 @@ async fn request(cx: &Cx, active: &ActiveSession, name: &str, title: &str) -> Op
     fetch.path = format!("/api/session/{id}");
     fetch.method = "PATCH".into();
     match name {
+        REOPEN => {
+            fetch.method = "POST".into();
+            fetch.path.push_str("/reopen");
+        }
         CLOSE => {
             fetch.method = "POST".into();
             fetch.path.push_str("/close");
@@ -394,11 +402,17 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         let source = handle.clone();
         let command = Command::new(name).title(title).group("Session").palette();
         let command = match name {
+            FORK => command.slash("btw").arguments(),
             CLOSE => command.slash("close"),
             ARCHIVE => command.slash("archive"),
             _ => command,
         };
-        setup.command(command, move |host, _| {
+        setup.command(command, move |host, args| {
+            let question = args.unwrap_or_default().trim().to_owned();
+            if name == FORK && question.is_empty() {
+                host.toast(Toast::new(Variant::Info, "Write your question after /btw."));
+                return Handled::Consume;
+            }
             let Some(active) = source
                 .state()
                 .snapshot()
@@ -432,11 +446,22 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 }
                 cx.with(|host| match reply {
                     Err(error) => {
-                        let reason = &error;
+                        if name == FORK {
+                            host.edit_composer(ComposerEdit::Insert {
+                                text: format!("/btw {question}"),
+                            });
+                        }
+                        let reason = &words::request_reason(&error);
                         host.toast(Toast::new(
                             Variant::Error,
                             SanitizedText::sanitize(reason).as_str(),
                         ))
+                    }
+                    Ok(value)
+                        if name == REOPEN
+                            && value.pointer("/data/reopened").is_some_and(|v| v == true) =>
+                    {
+                        host.toast(Toast::new(Variant::Info, "Chat reopened"))
                     }
                     Ok(value)
                         if name == CLOSE
@@ -453,7 +478,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         source.state().send(crate::PluginAction::RefreshSessions);
                         host.toast(Toast::new(Variant::Info, "Session archived"));
                     }
-                    Ok(_) if matches!(name, CLOSE | ARCHIVE) => {
+                    Ok(_) if matches!(name, CLOSE | ARCHIVE | REOPEN) => {
                         host.toast(Toast::new(Variant::Error, "Command not confirmed"))
                     }
                     Ok(value) if name == PULL => {
@@ -468,7 +493,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     }
                     Ok(value) if name == FORK => {
                         if let Some(id) = value.pointer("/data/id").and_then(|s| s.as_str()) {
-                            host.navigate(Route::Session { id: id.into() });
+                            source.state().send(crate::PluginAction::OpenQuestion {
+                                parent: active.target.clone(),
+                                child: id.into(),
+                                question: question.clone(),
+                            });
                         }
                     }
                     Ok(_) => {}

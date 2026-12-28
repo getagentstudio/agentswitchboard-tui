@@ -7,7 +7,6 @@ use crate::{
     page_cursors::PageQuery,
     page_in_flight::PagePurpose,
     page_steps::{PageGoal, PageJob, PageStep, retired_pin},
-    transcript_rows::message_row,
 };
 use adapter_api::{error::TaggedError, generated::MessageNotFoundError, transport::Response};
 use agstui_driving_core::DriveEvent;
@@ -167,7 +166,9 @@ impl SwitchboardTransport {
             )
             .find(|message| message.stable_id == message_id)
             .and_then(|message| {
-                let mut row = message_row(message, attachment.opened_at_ms)?;
+                let mut row = attachment
+                    .labels
+                    .message_row(message, attachment.opened_at_ms)?;
                 attachment.labels.label(&mut row, message);
                 Some(row)
             })
@@ -257,6 +258,7 @@ impl PageJob {
             let reply = match answer {
                 Ok(reply) => reply,
                 Err(err) => {
+                    a.router_unreachable |= crate::follow_recovery::router_down(&err);
                     let error = err.to_string();
                     let failed = a.projection.fail_in_flight(pending.ticket.clone(), error);
                     if matches!(failed, WindowDelta::IgnoredStale) {
@@ -314,6 +316,7 @@ impl PageJob {
             let newer_trimmed = a.projection.newer_trimmed();
             let restart_follow = needed_fresh_cut && !a.projection.needs_fresh_cut();
             if can_follow
+                && a.lost_at_ms.is_none()
                 && (restart_follow || transport.attached.borrow().is_none() && next.is_ok())
             {
                 // The page replaces messages. Only a fresh observation replays the paused queue.

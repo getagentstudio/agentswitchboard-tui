@@ -49,6 +49,7 @@ pub struct FixtureSessionSource {
     session_id: String,
     state: Mutex<FixtureState>,
     live: broadcast::Sender<FixtureUpdate>,
+    router_offline: std::sync::atomic::AtomicBool,
     next_subscription: AtomicU64,
     holds: Option<ReadHolds>,
     scripted_approvals: crate::approvals::fixture_approval_source::FixtureApprovalSource,
@@ -177,6 +178,7 @@ impl FixtureSessionSource {
                 retained,
             }),
             live: broadcast::channel(256).0,
+            router_offline: Default::default(),
             next_subscription: AtomicU64::new(1),
             holds: None,
             scripted_approvals:
@@ -335,6 +337,12 @@ impl SessionSource for FixtureSessionSource {
         cancellation: CancellationToken,
     ) -> Result<ObservationStream, SessionSourceError> {
         let this = self.session_named(&request.target)?;
+        if this
+            .router_offline
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(SessionSourceError::RouterUnreachable);
+        }
         let clock = this
             .holds
             .as_ref()
@@ -422,6 +430,12 @@ impl SessionSource for FixtureSessionSource {
         cancellation: CancellationToken,
     ) -> Result<SourcePageOutcome, SourceReadError> {
         let this = self.session_named(&request.target)?;
+        if this
+            .router_offline
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(SessionSourceError::RouterUnreachable.into());
+        }
         let held = this
             .hold("page", ReadTiming::page_delay, &cancellation)
             .await?;

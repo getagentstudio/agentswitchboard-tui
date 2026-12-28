@@ -49,6 +49,8 @@ pub(super) struct FixtureDrivingState {
     #[cfg(any(test, feature = "fixture-gateway"))]
     archived: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "fixture-gateway"))]
+    closed: std::sync::atomic::AtomicBool,
+    #[cfg(any(test, feature = "fixture-gateway"))]
     side_chat: Mutex<Option<FixtureSideChat>>,
     daily: Mutex<Option<DailySession>>,
     attachments: Mutex<BTreeMap<String, Value>>,
@@ -375,6 +377,15 @@ impl FixtureSessionSource {
             });
         };
         let (cursor, ending) = match (kind, action_kind) {
+            #[cfg(any(test, feature = "fixture-gateway"))]
+            (DrivingKind::Prompt(_), _)
+                if self
+                    .driving
+                    .closed
+                    .load(std::sync::atomic::Ordering::Acquire) =>
+            {
+                self.refuse_fixture("sessionClosed")?
+            }
             (DrivingKind::Prompt(prompt), "queuePrompt") => {
                 let order = self.enqueue(
                     &id,
@@ -411,28 +422,8 @@ impl FixtureSessionSource {
                 )
             }
             #[cfg(any(test, feature = "fixture-gateway"))]
-            (_, "closeSession" | "archiveSession") => {
-                let mut daily = self
-                    .driving
-                    .daily
-                    .lock()
-                    .map_err(|_| SessionSourceError::Unavailable)?;
-                if let Some(session) = daily.as_mut() {
-                    session.end_turn(self)?;
-                }
-                let cursor = self.append_event(
-                    1,
-                    agentstudio_gateway_contract::observation_records::TranscriptEvent::ReceiptStep,
-                )?;
-                let ending = if action_kind == "archiveSession" {
-                    self.driving
-                        .archived
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    "archived"
-                } else {
-                    "closed"
-                };
-                (cursor, json!({"kind":ending,"eventNumber":cursor.sequence}))
+            (_, "closeSession" | "reopenSession" | "archiveSession") => {
+                self.change_chat_state(action_kind)?
             }
             #[cfg(any(test, feature = "fixture-gateway"))]
             (_, "sideChat" | "closeSideChat") => self.side_chat_action(
@@ -584,6 +575,9 @@ impl FixtureSessionSource {
 
 #[path = "fixture_attachments.rs"]
 mod fixture_attachments;
+#[cfg(any(test, feature = "fixture-gateway"))]
+#[path = "fixture_chat_state.rs"]
+mod fixture_chat_state;
 
 /// The Router's ending for a command it saved as received.
 fn received(cursor: Cursor) -> Value {

@@ -4,8 +4,6 @@ import assert from "node:assert/strict";
 import { hasNewPromptReceipt } from "./prompt-receipt.ts";
 import { buildMultipageFixture, searchNeedle, trimLabel } from "./native-tui-harness.ts";
 import {
-  clipboardWrites,
-  flatten,
   saysTurnIsRunning,
   type CommandDriver,
   type ScreenView,
@@ -15,18 +13,10 @@ const picker = "Sessions F6";
 const primary = "Daily fixture";
 const second = "Second daily session";
 const prompt = "Verify native wterm prompt roundtrip";
-const emptyHint = "Ask about this session without interrupting its turn.";
-const placeholder = "Ask a follow-up...";
 const typed = "concurrency now";
-const longQuestion =
-  "Explain which **worker** owns the retry budget, where `backoff` begins, why timeouts nest " +
-  "outward, and how an interrupted caller learns the final outcome";
-const heldQuestion = "[hold] Is the main turn still moving?";
-const heldUpdate = "Live update beside side chat";
-const draft = "draft stays";
-const archivedQuestion = "Can an archived session answer?";
+const heldUpdate = "Live update after the question";
 
-/** The default script plus one batch that arrives while a side answer is held. */
+/** Keep the three recorded live batches in order. */
 export function buildCommandFixture(): ReturnType<typeof buildMultipageFixture> {
   const base = buildMultipageFixture();
   const last = base.liveScript.at(-1)?.[0];
@@ -51,7 +41,6 @@ function count(text: string, part: string): number {
 }
 
 export async function driveCommandJourneys(driver: CommandDriver): Promise<void> {
-  const badge = driver.split ? "[split]" : "[full]";
   const command = async (text: string): Promise<number> => {
     await driver.type(text);
     await driver.visible("composed-" + text.replace(/\W+/g, "-"), text);
@@ -82,16 +71,6 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
       (view) => !view.all.includes(picker) && ready(view),
     );
   };
-  const ask = async (question: string, answer: number): Promise<ScreenView> => {
-    await driver.type(question);
-    driver.send("Enter");
-    return driver.observe(
-      `answer-${answer}`,
-      (view) =>
-        view.panel.includes(`Fixture answer ${answer}`) && !view.panel.includes("Thinking..."),
-    );
-  };
-
   await driver.step("Start in the picker", [], async () => {
     await driver.visible("startup", picker, primary, second);
     assert(driver.context.pty.core?.usingAltScreen(), "expected alternate screen");
@@ -103,6 +82,25 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
       (view) =>
         !view.all.includes(picker) && view.all.includes("Daily fixture assistant reply"),
     );
+  });
+
+  await driver.step("A side question requires words", ["01-btw-empty"], async () => {
+    const offset = await command("/btw");
+    await driver.capture("01-btw-empty", ({all}) => all.includes("Write your question after /btw.") && all.includes("/btw"));
+    assert(!driver.log().slice(offset).includes("action=forkSession"));
+    driver.send("BSpace","BSpace","BSpace","BSpace");
+  });
+
+  await driver.step("A side question runs once in its own tab", ["02-btw-fork","03-btw-prompt"], async () => {
+    const offset = await command("/btw " + typed);
+    await driver.logged("question fork", offset, /fixture-forked child=/);
+    await driver.capture("02-btw-fork", ({all}) => all.includes("fixture forkSession"));
+    await driver.logged("question prompt", offset, /action=autoPrompt/);
+    await driver.capture("03-btw-prompt", ({all}) => all.includes(typed));
+    const log = driver.log().slice(offset);
+    for (const action of ["forkSession","renameSession","autoPrompt"]) assert.equal(count(log, "action=" + action), 1);
+    assert(!log.includes("action=sideChat"));
+    await switchTo(second, ({all}) => all.includes("Daily fixture assistant reply") && !all.includes(typed));
   });
 
   await driver.step("Whole fork opens the child", ["08-fork-success"], async () => {
@@ -161,103 +159,6 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     );
   });
 
-  await driver.step("Side chat opens empty", ["01-btw-empty"], async () => {
-    await command("/btw");
-    await driver.capture(
-      "01-btw-empty",
-      ({ panel }) =>
-        panel.includes(emptyHint) && panel.includes(badge) && panel.includes(placeholder),
-    );
-  });
-
-  await driver.step("Typing survives a live main update (T1, T2)", [], async () => {
-    const offset = driver.log().length;
-    const bytes = driver.context.pty.rawBytes().length;
-    await driver.type("concurrency");
-    await publish();
-    await driver.type(" now");
-    const view = await driver.observe("typed-over-update", ({ panel }) => panel.includes(typed));
-    assert.doesNotMatch(driver.log().slice(offset), /action=\w*sideChat/i, "typing sent a command");
-    assert.equal(
-      clipboardWrites(driver.context.pty.rawBytes().subarray(bytes)).length,
-      0,
-      "typing copied text",
-    );
-    assert(!view.all.includes("Copied"), "typing showed the copy notice");
-    driver.send("Enter");
-    await driver.observe("answer-1", ({ panel }) => panel.includes("Fixture answer 1"));
-    assert(driver.screen().panel.includes("You: " + typed), "submitted text lost a character");
-  });
-
-  await driver.step("Second turn wraps Markdown whole", ["03-btw-answered"], async () => {
-    await ask(longQuestion, 2);
-    const view = await driver.capture(
-      "03-btw-answered",
-      ({ panel }) => panel.includes("Fixture answer 2") && panel.includes(placeholder),
-    );
-    const answer = view.panel.slice(view.panel.indexOf("Fixture answer 2"));
-    assert(!view.panel.includes("**Fixture answer"), "Markdown shown as source");
-    assert(
-      answer.includes(longQuestion.replace(/[*`]/g, "")),
-      "answer clipped or wrapped inside a word",
-    );
-    assert(view.panel.includes("You: Explain which"), "second question missing");
-  });
-
-  await driver.step("Copy keeps the input usable", ["05-btw-copy"], async () => {
-    await driver.type(draft);
-    await driver.observe("copy-draft", ({ panel }) => panel.includes(draft));
-    const offset = driver.context.pty.rawBytes().length;
-    driver.send("C-y");
-    await driver.capture(
-      "05-btw-copy",
-      ({ all, panel }) => all.includes("Copied") && panel.includes(draft),
-    );
-    // The harness denies the UI the macOS pasteboard, so the terminal receives the text instead.
-    assert.deepEqual(clipboardWrites(driver.context.pty.rawBytes().subarray(offset)), [
-      `**Fixture answer 2**\n\n${longQuestion}`,
-    ]);
-    driver.send(...Array.from(draft, () => "BSpace"));
-    await driver.observe("copy-draft-cleared", ({ panel }) => panel.includes(placeholder));
-  });
-
-  await driver.step("Held answer leaves the session live", ["02-btw-pending"], async () => {
-    const offset = driver.log().length;
-    await driver.type(heldQuestion);
-    driver.send("Enter");
-    await driver.logged("held answer", offset, /fixture-side-chat-held/);
-    await driver.observe("thinking", ({ panel }) => panel.includes("Thinking..."));
-    await publish();
-    await driver.capture(
-      "02-btw-pending",
-      ({ main, panel }) =>
-        panel.includes("Thinking...") && (!driver.split || main.includes(heldUpdate)),
-    );
-    assert(!driver.log().slice(offset).includes("fixture-side-chat-released"), "answer came early");
-    driver.signalFixture();
-    await driver.logged("released answer", offset, /fixture-side-chat-released/);
-    await driver.observe(
-      "answer-3",
-      ({ panel }) => panel.includes("Fixture answer 3") && !panel.includes("Thinking..."),
-    );
-  });
-
-  await driver.step("New thread, then Escape leaves the main turn alone", [], async () => {
-    const offset = driver.log().length;
-    driver.send("C-n");
-    await driver.logged("closed thread", offset, /action=closeSideChat/);
-    await driver.observe("new-thread", ({ panel }) => panel.includes(emptyHint));
-    driver.send("Escape");
-    const view = await driver.observe(
-      "side-chat-closed",
-      ({ panel, main }) => panel === "" && main.includes(heldUpdate),
-    );
-    for (const text of ["Fixture answer", "Explain which", "[hold]", "You: ", "to interrupt"])
-      assert(!view.main.includes(text), `main transcript shows "${text}"`);
-    assert(view.main.includes("Interrupt turn"), "main turn no longer running");
-    assert(!driver.log().includes("action=interruptTurn"), "Escape interrupted the main turn");
-  });
-
   await driver.step("Compact refuses while a turn runs", ["07-compact-busy"], async () => {
     assert(driver.screen().all.includes("Interrupt turn"), "no running turn before /compact");
     await command("/compact");
@@ -273,6 +174,10 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     assert(view.all.includes(primary) && !view.all.includes("Show archived"), "closed row hidden");
     driver.send("Escape");
     await driver.observe("close-picker-gone", ({ all }) => !all.includes(picker));
+    await driver.visible("closed", "Enter opens it again.");
+    driver.send("Enter");
+    await driver.logged("reopened", offset, /action=reopenSession/);
+    await driver.observe("open-again", ({all})=>!all.includes("Enter opens it again."));
   });
 
   await driver.step("Compact reports its result", ["06-compact-success"], async () => {
@@ -345,16 +250,10 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     await driver.observe("archived-picker-gone", ({ all }) => !all.includes(picker));
   });
 
-  await driver.step("Refused question keeps its draft", ["04-btw-error"], async () => {
-    await command("/btw");
-    await driver.observe("archived-side-chat", ({ panel }) => panel.includes(emptyHint));
-    await driver.type(archivedQuestion);
-    driver.send("Enter");
-    await driver.capture("04-btw-error", ({ panel }) => {
-      const failure = panel.indexOf("Error: This session is archived.");
-      return failure >= 0 && panel.indexOf(flatten(archivedQuestion), failure) > failure;
-    });
-    driver.send("Escape");
-    await driver.observe("error-side-chat-closed", ({ panel }) => panel === "");
+  await driver.step("An archived chat keeps the question", ["04-btw-error"], async () => {
+    const text="/btw archived?";
+    const offset=await command(text);
+    await driver.capture("04-btw-error",({all})=>all.includes(text) && all.includes("This session is archived."));
+    assert(!driver.log().slice(offset).includes("action=forkSession"));
   });
 }

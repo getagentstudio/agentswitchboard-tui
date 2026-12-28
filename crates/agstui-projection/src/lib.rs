@@ -9,8 +9,10 @@ mod retained_window;
 pub mod router_reason_words;
 mod sanitized_text;
 mod session_projection;
+mod tool_activity;
 mod tool_input;
 mod tool_projection;
+pub use tool_activity::ToolActivity;
 
 pub use projected_item::{
     HistoryScope, MessageIdentity, ProjectedBoundedText, ProjectedChangeKind, ProjectedFileChange,

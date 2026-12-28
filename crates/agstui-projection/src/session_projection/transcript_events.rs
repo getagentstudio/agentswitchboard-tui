@@ -13,7 +13,7 @@ impl SessionProjection {
         match event {
             TranscriptEvent::ApprovalsChanged => return Ok(ObservationDelta::ApprovalsChanged),
             TranscriptEvent::TurnBaseline { open_turn_id } => {
-                if self.running_turn_id == open_turn_id {
+                if self.running_turn_id == open_turn_id && self.unobserved_turn.is_none() {
                     return Ok(ObservationDelta::Ignored);
                 }
                 self.running_turn_id = open_turn_id;

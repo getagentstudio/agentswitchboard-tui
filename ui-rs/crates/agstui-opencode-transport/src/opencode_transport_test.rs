@@ -482,6 +482,9 @@ async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
                 serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
                 {
                     let reason = match outcome {
+                        SessionCommandOutcome::Refused {
+                            reason: CommandRefusalCause::NotAdmitted,
+                        } => "This Mac didn't admit the session.",
                         SessionCommandOutcome::OnRecord { .. } => "That turn has already ended.",
                         SessionCommandOutcome::Unknown { .. } => {
                             "It may have been sent. Look at the session before you send it again."

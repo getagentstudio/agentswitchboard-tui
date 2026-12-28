@@ -149,8 +149,12 @@ impl Attachment {
         }
         let opened_at_ms = self.opened_at_ms;
         let window = self.first_window.as_mut()?;
-        let (stable_id, previous) =
-            prior_message_row(window.messages.messages(), observation, opened_at_ms)?;
+        let (stable_id, previous) = prior_message_row(
+            &self.labels,
+            window.messages.messages(),
+            observation,
+            opened_at_ms,
+        )?;
         let Some(ObservationDelta::ItemApplied {
             usage_only: false,
             message_stable_id,

@@ -371,6 +371,7 @@ mod native_controls {
         transport.interrupt_turn(&target, &turn_id).await;
         assert_eq!(gateway.turn.lock().unwrap().as_ref(), Some(&turn_id));
         handle.state().finish_interrupt(&target, &turn_id);
+        gateway.finish_follow.notify_one();
         let ended = event(&mut events).await;
         assert_eq!(ended.tag(), "switchboard.observation.ended");
         host.deliver(&registry, &ended);

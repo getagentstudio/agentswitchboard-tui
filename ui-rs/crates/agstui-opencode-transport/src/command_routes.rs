@@ -66,6 +66,7 @@ impl SwitchboardTransport {
         result: &SessionCommandResult,
     ) {
         self.remember_files(target, result);
+        self.learn_chat_state(target, result);
         if recorded(result) {
             let mut state = self.lock();
             if state
@@ -298,6 +299,7 @@ impl SwitchboardTransport {
         let accepted = recorded(&result);
         if !accepted {
             let reason = match result.outcome {
+                SessionCommandOutcome::Refused { reason } => words::command_refused(reason).into(),
                 SessionCommandOutcome::NotTaken { reason } => words::not_taken(reason, &mac),
                 SessionCommandOutcome::Unknown { .. }
                 | SessionCommandOutcome::CannotTellYet
@@ -394,6 +396,7 @@ impl SwitchboardTransport {
         if result.command_id != command_id {
             return Err(refusal(502, "mismatched command id"));
         }
+        if matches!(result.outcome,SessionCommandOutcome::Unknown{cause:agentstudio_gateway_contract::session_command_wire::UnknownCommandCause::RouterUnavailable}){self.mark_router_down(&target);}
         self.remember_result(&target, &result);
         pending.finish(DriveEvent::CommandAnswered {
             target,

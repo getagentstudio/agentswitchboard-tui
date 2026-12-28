@@ -26,11 +26,16 @@ use std::{
 enum Arrival {
     Current,
     Lost,
+    Resumed,
+    Settled,
+    Empty,
+    Elsewhere,
     Decision,
     Pair,
     Delayed,
     FailedOnce,
     Joining,
+    LostRead,
     Manual,
     Unavailable,
 }
@@ -71,6 +76,14 @@ struct Peer {
 }
 const CHILD: &str = "ses_child";
 impl relay_server::Script for Peer {
+    fn baseline(&self) -> Option<Value> {
+        if self.prompts == 3 && matches!(self.arrival, Arrival::Lost | Arrival::Resumed) {
+            return Some(
+                json!({"kind":"turnBaseline","openTurnId":(self.arrival==Arrival::Resumed).then_some("three")}),
+            );
+        }
+        None
+    }
     fn take_hold(&mut self) -> bool {
         std::mem::take(&mut self.hold)
     }
@@ -93,6 +106,10 @@ impl relay_server::Script for Peer {
             json!({"endpointId":"claude-local","serviceId":"00000000-0000-0000-0000-000000000001"});
         let active = if self.created { CHILD } else { SESSION };
         Some(match name {
+            "session_read_page" if self.arrival == Arrival::Lost && self.prompts == 3 => {
+                let item = json!({"id":"m201","order":"201","firstSeenAtMs":12,"turn":"three","body":{"kind":"assistant","group":{"id":"g201","order":"201"},"body":{"kind":"message","text":{"text":"Answer during the restart","cut":false}}}});
+                json!({"kind":"ok","target":args["target"],"page":{"messages":[{"items":[item]}],"asOf":{"kind":"savedHistory","historyId":"book","event":"201"},"pinId":"new","older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}}})
+            }
             "session_list" => {
                 json!({"sessions":[{"sessionId":active,"machineId":"desktop","title":"Claude test","workspaceId":WORKSPACE,"endpoint":endpoint}]})
             }
@@ -116,11 +133,18 @@ impl relay_server::Script for Peer {
                 assert!(self.clock.proxy.send(Sent(self.prompts)).is_ok());
                 json!({"commandId":args["request"]["requestId"],"outcome":{"kind":"onRecord","receipt":self.prompts}})
             }
-            "approval_decide" if self.arrival == Arrival::Decision => {
+            "approval_decide" if matches!(self.arrival, Arrival::Decision | Arrival::Settled) => {
                 assert_eq!(args["target"]["sessionId"], active);
                 assert_eq!(args["requestId"], "r");
                 assert_eq!(args["answer"], json!({"kind":"approval","optionId":1}));
-                assert_eq!(self.after, 3);
+                assert_eq!(
+                    self.after,
+                    if self.arrival == Arrival::Decision {
+                        3
+                    } else {
+                        1
+                    }
+                );
                 assert!(self.clock.proxy.send(Decided).is_ok());
                 json!({"kind":"savedDecision"})
             }
@@ -141,11 +165,16 @@ impl relay_server::Script for Peer {
                 );
                 // Central stops answering once the known request is cached.
                 self.hold = hinted
-                    && ((self.arrival == Arrival::Joining && self.after == 1)
+                    && ((matches!(self.arrival, Arrival::Joining | Arrival::LostRead)
+                        && self.after == 1)
                         || (self.arrival == Arrival::Current && self.after > 1)
                         || (self.arrival == Arrival::Decision && self.after == 3));
                 let _ = self.clock.proxy.send(Listed(self.hold));
-                if hinted
+                if self.arrival == Arrival::Empty
+                    || (self.arrival == Arrival::Elsewhere && self.after > 1)
+                {
+                    json!({"status":"ready","items":[]})
+                } else if hinted
                     && (self.arrival == Arrival::Unavailable
                         || self.arrival == Arrival::FailedOnce && self.after == 1)
                 {
@@ -246,8 +275,10 @@ fn exercise(child: bool, arrival: Arrival) {
     let seen = done.clone();
     let answered = done.clone();
     app.on_message(move |cx, _: &Decided| {
-        answered.set(true);
-        cx.quit();
+        if arrival != Arrival::Settled {
+            answered.set(true);
+            cx.quit();
+        }
     });
     let result = run_with_stream(
         app,
@@ -276,7 +307,7 @@ fn exercise(child: bool, arrival: Arrival) {
                 let opened = raw.contains("Native transcript");
                 let running = raw.contains("Running");
                 let home = matches!(&*tui.route(), opencode_tui::Route::Home);
-                if phase >= 10 {
+                if phase >= 10 && !matches!(arrival,Arrival::Empty|Arrival::Settled|Arrival::Elsewhere) {
                     assert!(!raw.contains("No waiting requests"), "{raw}");
                     if arrival == Arrival::Current {
                         assert!(!raw.contains("Loading approvals") && !raw.contains("Refreshing approvals"), "{raw}");
@@ -309,20 +340,24 @@ fn exercise(child: bool, arrival: Arrival) {
                         send_turn(stream.as_mut().unwrap(), "three", "running");
                         &[]
                     }
-                    8 if arrival==Arrival::Lost && running=>{
+                    8 if matches!(arrival,Arrival::Lost|Arrival::Resumed) && running=>{
                         &["d","r","a","f","t"]
                     }
-                    9 if arrival==Arrival::Lost && raw.contains("draft")=>{
+                    9 if matches!(arrival,Arrival::Lost|Arrival::Resumed) && raw.contains("draft")=>{
                         stream.as_mut().unwrap().lose_link();
                         &[]
                     }
-                    10 if arrival==Arrival::Lost && raw.contains("Refresh · Reconnect") && raw.contains("Connection lost at")=>{
+                    10 if matches!(arrival,Arrival::Lost|Arrival::Resumed) && raw.contains("Refresh · Reconnect") && raw.contains("Connection lost at")=>{
                         assert!(raw.contains("What you see is from then. Trying again …"),"{raw}");
                         assert!(raw.contains("draft"),"{raw}");
                         for stale in ["Session failed","The live link","Ready","Running","Interrupt turn"]{
                             assert!(!raw.contains(stale),"{raw}");
                         }
                         println!("mid-turn loss {raw}");
+                        if arrival==Arrival::Lost{clock.clock.advance(Duration::from_secs(1));&[]}else{&["f8"]}
+                    }
+                    11 if matches!(arrival,Arrival::Lost|Arrival::Resumed) && !raw.contains("Connection lost") && raw.contains("draft")
+                        && (arrival==Arrival::Lost && ready && raw.contains("Answer during the restart") || arrival==Arrival::Resumed && running && raw.contains("Interrupt turn"))=>{
                         seen.set(true);
                         cx.quit();
                         return;
@@ -330,7 +365,7 @@ fn exercise(child: bool, arrival: Arrival) {
                     8 if running => {
                         assert!(!raw.contains("F7 Review requests"));
                         clock.hinted.store(true, Ordering::SeqCst);
-                        if matches!(arrival, Arrival::Manual | Arrival::Unavailable) {
+                        if matches!(arrival, Arrival::Manual | Arrival::Unavailable|Arrival::Empty) {
                             phase = 9;
                             &["f7"]
                         } else {
@@ -339,11 +374,20 @@ fn exercise(child: bool, arrival: Arrival) {
                             &[]
                         }
                     }
-                    9 if arrival == Arrival::Joining && stalled.get() => &["f7"],
-                    10 if arrival == Arrival::Joining && raw.contains("Refreshing approvals") => {
+                    9 if matches!(arrival,Arrival::Joining|Arrival::LostRead) && stalled.get() => &["f7"],
+                    10 if matches!(arrival,Arrival::Joining|Arrival::LostRead) && raw.contains("Refreshing approvals") => {
                         assert_eq!(clock.now_unix_ms(), 0);
-                        clock.clock.advance(Duration::from_secs(65));
+                        clock.clock.advance(Duration::from_secs(10));
                         &[]
+                    }
+                    11 if arrival==Arrival::LostRead && raw.contains("Trying again.")=>{
+                        assert_eq!(clock.now_unix_ms(),10_000);
+                        stream.as_mut().unwrap().lose_link();
+                        &[]
+                    }
+                    11 if arrival==Arrival::Joining && raw.contains("Trying again.") && raw.contains("10 seconds")=>{
+                        assert!(!raw.contains("Loading approvals"),"{raw}");
+                        clock.clock.advance(Duration::from_secs(55)); &[]
                     }
                     9 if raw.contains("F7 Review requests") => &["f7"],
                     10 if arrival == Arrival::Pair && raw.contains("Approval 1/2") => {
@@ -376,7 +420,16 @@ fn exercise(child: bool, arrival: Arrival) {
                         println!("Held repeat at decision {raw}");
                         &["a"]
                     }
-                    10 | 11 if !matches!(arrival, Arrival::Pair | Arrival::Decision)
+                    10 if arrival==Arrival::Empty && raw.contains("No waiting requests")=> &["z"],
+                    10 if arrival==Arrival::Settled && raw.contains("Read guide")=> &["a"],
+                    10 if arrival==Arrival::Elsewhere && raw.contains("Read guide")=>{
+                        stream.as_mut().unwrap().send(json!({"kind":"approvalsChanged"})); &[]
+                    }
+                    11 if matches!(arrival,Arrival::Settled|Arrival::Elsewhere) && !tui.dialogs.is_open()=> &["z"],
+                    11|12 if matches!(arrival,Arrival::Empty|Arrival::Settled|Arrival::Elsewhere) && !tui.dialogs.is_open() && tui.textarea.borrow().as_ref().is_some_and(|a|a.text()=="z")=>{
+                        seen.set(true);cx.quit();return
+                    }
+                    10..=12 if !matches!(arrival, Arrival::Pair | Arrival::Decision|Arrival::Settled|Arrival::Elsewhere|Arrival::Empty)
                         && raw.contains(expected) => {
                         println!("{arrival:?} child={child} {raw}");
                         seen.set(true);
@@ -415,10 +468,12 @@ fn exercise(child: bool, arrival: Arrival) {
     assert_eq!(
         peer.after,
         match arrival {
-            Arrival::Lost => 0,
+            Arrival::Lost | Arrival::Resumed => 0,
+            Arrival::Empty | Arrival::Settled => 1,
+            Arrival::Elsewhere => 2,
             Arrival::Pair => 4,
             Arrival::Decision => 3,
-            Arrival::Delayed | Arrival::FailedOnce | Arrival::Joining => 2,
+            Arrival::Delayed | Arrival::FailedOnce | Arrival::Joining | Arrival::LostRead => 2,
             Arrival::Current | Arrival::Manual | Arrival::Unavailable => 1,
         }
     );
@@ -466,4 +521,25 @@ fn both_requests_are_readable_after_two_hints_a_hundred_ms_apart() {
 #[test]
 fn a_lost_link_has_one_notice_and_keeps_the_draft_mid_turn() {
     exercise(true, Arrival::Lost);
+}
+
+#[test]
+fn f8_recovers_the_open_turn_and_its_controls() {
+    exercise(false, Arrival::Resumed)
+}
+#[test]
+fn empty_approval_dialog_forwards_the_first_character() {
+    exercise(false, Arrival::Empty)
+}
+#[test]
+fn last_decision_returns_typing_to_the_composer() {
+    exercise(false, Arrival::Settled)
+}
+#[test]
+fn an_external_decision_returns_typing_to_the_composer() {
+    exercise(false, Arrival::Elsewhere)
+}
+#[test]
+fn follow_closing_while_f7_waits_restarts_the_list_after_the_ten_second_notice() {
+    exercise(false, Arrival::LostRead)
 }

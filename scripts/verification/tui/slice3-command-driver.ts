@@ -16,10 +16,9 @@ import {
 
 export const commandStates = [
   "01-btw-empty",
-  "02-btw-pending",
-  "03-btw-answered",
+  "02-btw-fork",
+  "03-btw-prompt",
   "04-btw-error",
-  "05-btw-copy",
   "06-compact-success",
   "07-compact-busy",
   "08-fork-success",

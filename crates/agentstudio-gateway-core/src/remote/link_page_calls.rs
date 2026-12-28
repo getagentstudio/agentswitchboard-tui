@@ -114,6 +114,9 @@ pub(super) fn page_with_queue(
 /// hold are both denied.
 pub fn page_ending(end: PageEnd) -> SourceReadError {
     match end {
+        PageEnd::Failed {
+            reason: agentstudio_link_wire::PageFailureReason::RouterUnreachable,
+        } => SessionSourceError::RouterUnreachable.into(),
         PageEnd::Cancelled => SourceReadError::Cancelled,
         PageEnd::Refused {
             reason: PageRefusalReason::NotAdmitted | PageRefusalReason::UnknownSession,

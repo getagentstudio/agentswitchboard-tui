@@ -1,5 +1,5 @@
 // The UI stays focused while an independent fixture publisher changes the session.
-import { fixtureOf, numberedHistory } from "./closure-fixtures.ts";
+import { assistantItem, messageBody, fixtureOf, numberedHistory } from "./closure-fixtures.ts";
 import { callGatewayTool, fixtureSession, primarySession } from "./gateway-tool-client.ts";
 import { adopted, type Scenario } from "./journey-case-recorder.ts";
 import { checkLostFrame, primaryTitle, twoSessions } from "./stage1-journeys.ts";
@@ -27,6 +27,7 @@ const scripts = {
     [{ kind: "finishPrompt", createdSession: true }],
     [{ kind: "raiseApproval", request, createdSession: true, failFirst: true }],
   ],
+  "router-restart": [[running], [{kind:"routerAway"}], [ended, {...assistantItem(3, messageBody("Answer during the restart")), turn:"external"}, {kind:"routerBack"}]],
   "turn-from-outside": [[running], [ended]],
   "reconnect-during-turn": [[running], [{ kind: "disconnectFollow" }], [ended]],
   "compact-after-end": [[{ kind: "finishPrompt" }]],
@@ -34,6 +35,7 @@ const scripts = {
 const outcomes = {
   "approval-while-watching": "F7 appears without input and disappears after another client answers",
   "approval-after-new": "The third prompt after /new shows F7 even when the first approval read fails",
+  "router-restart": "The next page brings back an answer that ended during the Router outage, without a key",
   "turn-from-outside": "An outside turn offers interrupt only while it runs",
   "reconnect-during-turn": "A fresh follow restores the running turn and receives its end",
   "compact-after-end": "Compact succeeds immediately after Ready",
@@ -85,12 +87,16 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
           await rig.logged("request visible", offset, /fixture-approval-visible/);
           await screen.visible("arrived", "F7 Review requests");
           await rig.capture(screen, name + "-waiting", true);
+          screen.send("F7");
+          await screen.visible("open-request", "Read guide");
           const { body } = await callGatewayTool(rig.socket, "approval_decide", {
             target, requestId, operationId: Bun.randomUUIDv7(),
             answer: { kind: "approval", optionId: 1 },
           });
           adopted(body.includes("savedDecision"), "second client did not save the decision");
-          await screen.gone("decided-elsewhere", "F7 Review requests");
+          await screen.gone("decided-elsewhere", "F7 Review requests", "Read guide", "No waiting requests");
+          await screen.type("draft after approval");
+          await screen.visible("typing-again", "draft after approval");
           adopted(!screen.flat().includes("Requests not readable"), "approval read failed");
         } else if (kind === "compact-after-end") {
           await screen.type("One prompt");
@@ -106,7 +112,17 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
           await rig.publish();
           await screen.visible("external", "Running", "Interrupt turn");
           await rig.capture(screen, name + "-running", true);
-          if (kind === "reconnect-during-turn") {
+          if (kind === "router-restart") {
+            await rig.publish();
+            const loss = await screen.visible("router-down", "The Router on this Mac", "hasn't answered", "F8 Refresh");
+            adopted(!loss.includes("Ready"), "idle shown while the Router was away");
+            await rig.capture(screen, name + "-offline", true);
+            const offset = rig.gatewayLog().length;
+            await rig.publish();
+            await rig.logged("resubscribe", offset, /fixture-observe-open/);
+            await screen.visible("answered", "Answer during the restart", "Ready");
+            await screen.gone("restored", "hasn't answered", "Refresh · Reconnect");
+          } else if (kind === "reconnect-during-turn") {
             const offset = rig.gatewayLog().length;
             await rig.publish();
             const lost = await screen.visible("link-lost", "Connection lost at", "What you see is from then.", "Trying again …", "Refresh · Reconnect");
@@ -115,7 +131,7 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
             await screen.observe("resumed", (text) => text.includes("Running") &&
               text.includes("Interrupt turn") && !text.includes("Connection lost"));
           }
-          await rig.publish();
+          if (kind !== "router-restart") await rig.publish();
           await screen.gone("ended", "Running", "Interrupt turn");
           adopted(!rig.gatewayLog().includes("action=autoPrompt"), "the UI started the outside turn");
         }

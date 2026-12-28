@@ -32,7 +32,31 @@ pub(crate) fn unreported_model() -> Value {
     json!({"id":"unreported","providerID":"switchboard"})
 }
 
+#[cfg(test)]
 pub(crate) fn message_row(message: &ProjectedMessage, fallback_ms: u64) -> Option<Value> {
+    render_row(message, fallback_ms, None, false)
+}
+
+impl crate::answer_labels::AnswerLabels {
+    pub(crate) fn message_row(
+        &self,
+        message: &ProjectedMessage,
+        fallback_ms: u64,
+    ) -> Option<Value> {
+        let inactive = self.tools.inactive_label(message);
+        let compact = message
+            .turn_id
+            .as_ref()
+            .is_some_and(|id| self.compactions.contains(id));
+        render_row(message, fallback_ms, inactive, compact)
+    }
+}
+pub(crate) fn render_row(
+    message: &ProjectedMessage,
+    fallback_ms: u64,
+    inactive: Option<&'static str>,
+    compact: bool,
+) -> Option<Value> {
     let span = message.seen_at_ms;
     let created = shown_time(span.map(|s| s.earliest), fallback_ms);
     let answer = message.items.iter().any(|item| {
@@ -49,6 +73,8 @@ pub(crate) fn message_row(message: &ProjectedMessage, fallback_ms: u64) -> Optio
         let completed = shown_time(span.map(|s| s.latest), fallback_ms).max(created);
         let time = CallTime {
             created: epoch_ms(created),
+            inactive,
+            compact,
             completed: epoch_ms(completed),
         };
         return Some(json!({
@@ -115,7 +141,7 @@ pub(crate) fn transcript_rows(
     let mut rows = Vec::new();
     let mut open_answer: Option<(Value, bool)> = None;
     for (index, message) in window.iter().enumerate() {
-        let Some(mut row) = message_row(message, fallback_ms) else {
+        let Some(mut row) = labels.message_row(message, fallback_ms) else {
             continue;
         };
         labels.label(&mut row, message);

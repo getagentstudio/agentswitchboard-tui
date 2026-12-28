@@ -122,11 +122,21 @@ impl GatewayBackendPort for ScriptedGateway {
             sequence: 0,
         });
         let mut live = std::mem::take(&mut *self.live.lock().unwrap());
+        let history: Vec<_> = live
+            .drain(
+                ..live
+                    .iter()
+                    .take_while(|e| matches!(e, SessionObservation::History { .. }))
+                    .count(),
+            )
+            .map(Ok)
+            .collect();
         let release = self.release.clone();
         let live = stream::once(async move { release.notified().await })
             .flat_map(move |()| stream::iter(std::mem::take(&mut live).into_iter().map(Ok)));
         Box::pin(async move {
-            Ok(stream::iter([Ok(snapshot)])
+            Ok(stream::iter(history)
+                .chain(stream::iter([Ok(snapshot)]))
                 .chain(live)
                 .chain(stream::pending())
                 .boxed())

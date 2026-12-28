@@ -101,6 +101,7 @@ struct Choice {
 
 #[derive(Default)]
 struct ApprovalDialog {
+    presented: Option<DecisionKey>,
     scroll: Cursor,
     /// The last row of `shown` has been on the screen.
     read_to_end: bool,
@@ -113,13 +114,7 @@ struct ApprovalDialog {
     refusal: Option<String>,
 }
 
-fn pending_for<'a>(session: &'a ActiveSession, key: &DecisionKey) -> Option<&'a PendingDecision> {
-    session.pending.iter().find(|p| p.key == *key)
-}
-
-fn approval_input_paused(session: &ActiveSession, state: &crate::SwitchboardPluginState) -> bool {
-    session.approvals_fenced || state.interaction().reconnect.as_ref() == Some(&session.target)
-}
+use super::approval_visibility::{approval_input_paused, pending_for};
 
 impl ApprovalDialog {
     fn render(
@@ -130,6 +125,9 @@ impl ApprovalDialog {
     ) -> Node {
         let slot = active.and_then(|s| s.approvals.as_ref());
         let paused = active.is_some_and(|s| approval_input_paused(s, state_handle));
+        if active.is_some_and(|s| s.approvals_slow) {
+            return Node::column(grid.wrap("The requests can't be read now. Trying again. The list has taken more than 10 seconds.").iter().enumerate().map(|(i,line)|grid.row(format!("late-{i}"),line,true)).collect()).with_id(NAME);
+        }
         let refreshing = slot.is_some_and(|s| s.is_refreshing());
         let state = slot.map(|s| &s.state);
         // A list change must not put another request under an armed key.
@@ -219,6 +217,7 @@ impl ApprovalDialog {
                         .as_ref()
                         .is_none_or(|(old, offer)| old != &key || offer != item);
                     if changed {
+                        self.presented = Some(key.clone());
                         self.shown = Some((key.clone(), item.clone()));
                         self.scroll = Cursor::default();
                         self.read_to_end = false;
@@ -415,9 +414,10 @@ pub(super) fn open_approvals(host: &dyn opencode_plugin_abi::Host, handle: &Plug
     let state = handle.state();
     if let Some(active) = state.snapshot().active
         && !approval_input_paused(&active, state)
-        && active.approvals.as_ref().is_none_or(|slot| {
-            !slot.is_refreshing() && slot.fresh_items().is_none_or(<[_]>::is_empty)
-        })
+        && active
+            .approvals
+            .as_ref()
+            .is_none_or(|slot| slot.fresh_items().is_none_or(<[_]>::is_empty))
         && state.interaction().checking_approvals.as_ref() != Some(&active.target)
     {
         state.interaction().checking_approvals = Some(active.target.clone());
@@ -445,6 +445,25 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     );
     let dialog = Rc::new(RefCell::new(ApprovalDialog::default()));
     let renderer = dialog.clone();
+    let monitor = dialog.clone();
+    let observer = handle.clone();
+    setup.on_wake(move |host| {
+        let Some(active) = observer.state().snapshot().active else {
+            return;
+        };
+        let close =
+            monitor.borrow().presented.as_ref().is_some_and(|key| {
+                key.target == active.target && pending_for(&active, key).is_none()
+            }) && !approval_input_paused(&active, observer.state())
+                && active
+                    .approvals
+                    .as_ref()
+                    .and_then(|slot| slot.fresh_items())
+                    .is_some_and(<[_]>::is_empty);
+        if close {
+            crate::dialog_layout::close(host, NAME);
+        }
+    });
     let source = handle.clone();
     let keys = [
         NAVIGATION,
@@ -462,7 +481,12 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 Grid::dialog(view),
             )
         })
-        .layers(vec![layer(LayerScope::Surface, &keys)])
+        .layers(vec![{
+            let mut bindings = layer(LayerScope::Surface, &keys);
+            bindings.any = true;
+            bindings.paste = true;
+            bindings
+        }])
         .on(move |host, event| {
             let mut dialog = dialog.borrow_mut();
             let active = handle.state().snapshot().active;
@@ -484,6 +508,25 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 } else {
                     Handled::Pass
                 };
+            }
+            if active
+                .as_ref()
+                .and_then(|s| s.approvals.as_ref())
+                .and_then(|s| s.fresh_items())
+                .is_some_and(<[_]>::is_empty)
+                && let Some(text) = match event {
+                    Event::Key(k) => k
+                        .text
+                        .clone()
+                        .filter(|t| !t.is_empty() && !t.chars().any(char::is_control)),
+                    Event::Paste { text, .. } => Some(text.clone()),
+                    _ => None,
+                }
+            {
+                drop(dialog);
+                crate::dialog_layout::close(host, NAME);
+                host.edit_composer(opencode_plugin_abi::ComposerEdit::Insert { text });
+                return Handled::Consume;
             }
             let key = match event {
                 Event::Closed { .. } => {

@@ -1,0 +1,74 @@
+use super::{CommandRefusalCause, Life, Outcome, TrackedCommand};
+pub(super) fn label(lifecycle: &Life, compact: bool) -> &'static str {
+    let (full, short) = match lifecycle {
+        Life::Submitting => ("Sending…", "Sending"),
+        Life::UncertainTransport { .. } => ("Connection uncertain", "Uncertain"),
+        Life::Wire(outcome) => match outcome {
+            Outcome::Waiting => ("Queued", "Queued"),
+            Outcome::InFlight => ("Running", "Running"),
+            Outcome::Staging => ("Preparing…", "Prep"),
+            Outcome::CheckingStatus => ("Checking status…", "Checking"),
+            Outcome::Unknown { .. } => ("Status unknown", "Unknown"),
+            Outcome::CannotTellYet => ("Status pending", "Pending"),
+            Outcome::Unreachable => ("Offline", "Offline"),
+            Outcome::UnknownCommand => ("Command not found", "Unknown ID"),
+            Outcome::NotTaken { .. } => ("Not sent", "Not sent"),
+            Outcome::OnRecord { .. } => ("Ready", "Ready"),
+            Outcome::NotAdmitted => ("Session not admitted", "Not admitted"),
+            Outcome::Refused { reason } => (
+                match reason {
+                    CommandRefusalCause::NotAdmitted => "Refused: session not admitted",
+                    CommandRefusalCause::BadRequest => "Refused: invalid request",
+                    CommandRefusalCause::TicketRequired => "Refused: ticket required",
+                    CommandRefusalCause::NoRoom => "Refused: queue full",
+                    CommandRefusalCause::IdentityNotCurrent => {
+                        "Refused: identity no longer current"
+                    }
+                },
+                "Refused",
+            ),
+            Outcome::Cancelled => ("Cancelled", "Cancelled"),
+            Outcome::Read => ("Read", "Read"),
+        },
+    };
+    if compact { short } else { full }
+}
+
+pub(super) fn pollable(lifecycle: &Life) -> bool {
+    matches!(
+        lifecycle,
+        Life::UncertainTransport { .. }
+            | Life::Wire(Outcome::Unknown { .. } | Outcome::CannotTellYet | Outcome::Unreachable)
+    )
+}
+
+pub(super) fn pending(life: &Life) -> bool {
+    pollable(life)
+        || matches!(
+            life,
+            Life::Submitting
+                | Life::Wire(
+                    Outcome::Waiting
+                        | Outcome::InFlight
+                        | Outcome::Staging
+                        | Outcome::CheckingStatus
+                )
+        )
+}
+
+pub(super) fn command_label(command: &TrackedCommand, running: bool, compact: bool) -> String {
+    if matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. })) {
+        let ending = command
+            .router_reply
+            .as_ref()
+            .and_then(|value| value.get("ending"));
+        let kind = ending.and_then(|value| value.get("kind")?.as_str());
+        if running {
+            return "Running".into();
+        }
+        if kind == Some("queued") {
+            return "Queued".into();
+        }
+    }
+    label(&command.lifecycle, compact).into()
+}

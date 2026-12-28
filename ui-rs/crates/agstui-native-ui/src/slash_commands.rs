@@ -1,0 +1,86 @@
+//! An exact typed name takes precedence over the popup's first fuzzy result.
+use opencode_tui::Tui;
+use opentui::keymap::{Binding, Condition, Disposer, Layer};
+
+fn typed(tui: &Tui) -> Option<String> {
+    if tui.dialogs.is_open() || !matches!(tui.keymap.mode().as_str(), "autocomplete" | "base") {
+        return None;
+    }
+    let area = tui.textarea.borrow().as_ref()?.clone();
+    if !tui.app.focused().is_some_and(|focus| focus.is(&area)) {
+        return None;
+    }
+    let text = area.text();
+    let name = text.strip_prefix('/')?.split_whitespace().next()?;
+    (!name.is_empty() && !name.contains('/')).then(|| name.to_owned())
+}
+
+pub(super) fn bind(
+    tui: &Tui,
+    source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
+) -> Disposer {
+    let weak = tui.weak();
+    let submit = tui.weak();
+    tui.keymap.keymap().register_layer(
+        Layer::new()
+            .priority(4)
+            .enabled(Condition::when(move || {
+                weak.upgrade().is_some_and(|ui| typed(&ui).is_some())
+            }))
+            .binding(Binding::new("enter").run(move |_| {
+                let Some(ui) = submit.upgrade() else { return };
+                let Some(name) = typed(&ui) else { return };
+                let text = ui
+                    .textarea
+                    .borrow()
+                    .as_ref()
+                    .map(|area| area.text())
+                    .unwrap_or_default();
+                let bare = text.trim_end() == format!("/{name}");
+                if ui.keymap.mode() == "autocomplete" {
+                    ui.keymap.dispatch("prompt.autocomplete.hide", None);
+                }
+                if name == "btw"
+                    && source
+                        .with_driving_core(|c| c.active_focus().cloned())
+                        .is_some_and(|t| source.chat_archived(&t))
+                {
+                    ui.toasts
+                        .error("This session is archived. You can read it or copy it.");
+                    return;
+                }
+                if name == "btw" && bare {
+                    ui.toasts.error("Write your question after /btw.");
+                    return;
+                }
+                if let Some(cmd) = ui.keymap.commands().into_iter().find(|cmd| {
+                    cmd.slash
+                        .as_ref()
+                        .is_some_and(|s| s.name == name || s.aliases.contains(&name))
+                }) {
+                    if cmd.slash.is_some_and(|s| s.arguments) {
+                        ui.keymap.dispatch("prompt.submit", None);
+                    } else if bare {
+                        ui.keymap.dispatch("prompt.clear", None);
+                        ui.keymap.dispatch(&cmd.id, None);
+                    } else {
+                        ui.toasts.error(format!("/{name} takes no arguments."));
+                    }
+                    return;
+                }
+                let offered = match &*ui.route() {
+                    opencode_tui::Route::Session { id } => source
+                        .offers_slash(id.as_str(), &name)
+                        .unwrap_or_else(|| source.catalog_notice().is_none()),
+                    _ => false,
+                };
+                if offered {
+                    // A pending catalog owns the send until it can check the exact name.
+                    ui.keymap.dispatch("prompt.submit", None);
+                } else {
+                    ui.toasts
+                        .error(format!("No command or skill called /{name}."));
+                }
+            })),
+    )
+}

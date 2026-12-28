@@ -36,7 +36,7 @@ async fn created_session_uses_only_its_first_accepted_prompt() {
     t.show_home();
     let start=send(&t,"session",Some(json!({"id":"ses_local","agent":"Claude · Code","model":{"providerID":"claude","id":"a"}}))).await;
     assert_eq!(start.status, 200);
-    for text in ["Garden \u{202e}plans\nline two", "Later"] {
+    for text in ["\n  \nGarden \u{202e}plans\nline two", "Later"] {
         assert_eq!(
             send(&t, "session/ses_local/prompt", Some(json!({"text":text})))
                 .await

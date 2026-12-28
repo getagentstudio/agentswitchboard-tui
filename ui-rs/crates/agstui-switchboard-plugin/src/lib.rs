@@ -3,6 +3,8 @@
 //! retain their own handle after that scope ends.
 mod approval_dialog_surface;
 mod approval_notices;
+mod approval_visibility;
+mod connection_notice;
 mod dialog_layout;
 mod driving_status_surface;
 #[cfg(test)]
@@ -16,7 +18,6 @@ mod question_fields;
 mod search_dialog_surface;
 mod session_controls;
 mod session_picker_surface;
-mod side_chat_panel_surface;
 mod tool_request_lines;
 
 use opencode_plugin_abi::{Plugin, Setup};
@@ -59,7 +60,7 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
                     return Handled::Consume;
                 }
                 Some("f8") => {
-                    host.dispatch(side_chat_panel_surface::COMMAND, None);
+                    host.dispatch("switchboard.reconnect", None);
                     return Handled::Consume;
                 }
                 Some("ctrl+f" | "/") => search_dialog_surface::NAME,
@@ -79,7 +80,6 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
     }
     folder_dialog::register(setup, handle.clone());
     interrupt_gesture::register(setup, handle.clone());
-    side_chat_panel_surface::register(setup, handle.clone());
     session_controls::register(setup, handle);
     Ok(())
 }

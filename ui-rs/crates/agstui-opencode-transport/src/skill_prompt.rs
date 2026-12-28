@@ -43,7 +43,10 @@ pub(crate) fn prompt_text(
     let name = match (command, skills) {
         (None, []) => return Ok(body),
         (Some(name), [])
-            if caps.is_some_and(|c| c.commands.iter().any(|offered| offered.name == name)) =>
+            if caps.is_some_and(|c| {
+                c.commands.iter().any(|offered| offered.name == name)
+                    || c.skills.iter().any(|offered| offered.name == name)
+            }) =>
         {
             name
         }
@@ -77,3 +80,15 @@ pub(crate) fn prompt_text(
 #[cfg(test)]
 #[path = "skill_prompt_test.rs"]
 mod tests;
+
+impl crate::SwitchboardTransport {
+    pub fn offers_slash(&self, id: &str, name: &str) -> Option<bool> {
+        let state = self.lock();
+        state.selection.current.as_ref().map(|(target, caps)| {
+            state.focused.as_ref() == Some(target)
+                && target.session_id == id
+                && (caps.commands.iter().any(|cmd| cmd.name == name)
+                    || caps.skills.iter().any(|skill| skill.name == name))
+        })
+    }
+}

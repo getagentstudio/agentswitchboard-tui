@@ -24,6 +24,8 @@ use serde_json::{Map, Number, Value, json};
 /// The answer's times. The Router reports none for a single call.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct CallTime {
+    pub inactive: Option<&'static str>,
+    pub compact: bool,
     pub created: f64,
     pub completed: f64,
 }
@@ -100,7 +102,35 @@ pub(crate) fn tool_parts(call: &ProjectedToolCall, time: CallTime) -> Vec<Part> 
         && (matches!(call.action, Action::Shell { .. })
             || (drawn.input.is_empty()
                 && matches!(call.action, Action::NotReported | Action::Other { .. })));
-    let state = if waiting_shell {
+    if time.compact && drawn.name == UNNAMED_TOOL && matches!(call.state, State::Completed { .. }) {
+        drawn.name = "Compacted".into();
+    }
+    if waiting_shell && time.inactive.is_some() {
+        drawn.input.push(field(
+            "command",
+            std::mem::replace(&mut drawn.name, "shell".into()),
+        ));
+    }
+    let state = if let Some(label) = time.inactive
+        && matches!(call.state, State::Pending | State::Running { .. })
+    {
+        let content = match &call.state {
+            State::Running {
+                output_so_far: Some(output),
+            } => reported(output).map(|text| vec![text_content(text)]),
+            _ => None,
+        };
+        PartState::Error(SessionMessageToolStateError {
+            input: unique_names(drawn.input).into_iter().collect(),
+            content,
+            error: SessionStructuredError {
+                r#type: "tool.execution".into(),
+                message: label.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    } else if waiting_shell {
         let label = if let Action::Shell { command, .. } = &call.action {
             // A second opening of this very item carries the command.
             // Preserve spaces inside quotes and mark a shortened preview.

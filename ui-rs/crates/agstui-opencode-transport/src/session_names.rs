@@ -22,7 +22,7 @@ pub(crate) enum NameSource<'a> {
 }
 
 fn line(text: &str) -> Option<String> {
-    let safe = SanitizedText::sanitize(text.lines().next()?);
+    let safe = SanitizedText::sanitize(text.lines().find(|line| !line.trim().is_empty())?);
     let line = safe
         .as_str()
         .split_whitespace()

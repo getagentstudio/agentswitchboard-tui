@@ -227,6 +227,7 @@ struct TabCalls {
     hold_options: Option<ReplyGate>,
     hold_focus: Option<ReplyGate>,
     no_approvals: bool,
+    refuse_reopen: bool,
     actions: Vec<serde_json::Value>,
     focus: Vec<String>,
     observations: Vec<String>,
@@ -244,7 +245,8 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
     let result = match name {
         "session_capabilities" => json!({
             "agentProgram":"codex", "state":"loaded","current":{},
-            "models":[], "modes":[], "skills":[], "commands":[],
+            "models":[], "modes":[], "skills":[{"name":"echo-tag","description":"Repeat a tag"},{"name":"compact","description":"Compact"}],
+            "commands":[{"name":"auto-mode-setup","description":"Use echo"},{"name":"compact","description":"Compact"}],
             "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
             "can":{"changeSettings":{"no":"noCatalogue"},"attach":{"no":"agentCannot"},
                    "findFiles":{"no":"agentCannot"},"fork":{"yes":true},"compact":{"yes":true}}
@@ -261,10 +263,14 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             let action = &request["action"];
             calls.actions.push(action.clone());
             let ending = match action["kind"].as_str().unwrap() {
-                "sideChat" => {
-                    json!({"kind":"sideChatAnswered","sideChatId":"thread","answerMarkdown":"**First response**"})
+                "closeSession" => json!({"kind":"closed","eventNumber":1}),
+                "reopenSession" if calls.refuse_reopen => {
+                    json!({"kind":"refused","reason":"turnEnded"})
                 }
-                "closeSideChat" => json!({"kind":"sideChatClosed"}),
+                "reopenSession" => json!({"kind":"reopened","eventNumber":2}),
+                "forkSession" => json!({"kind":"forked","child":{"sessionId":SECOND}}),
+                "renameSession" => json!({"kind":"renamed","title":action["title"]}),
+                "autoPrompt" => json!({"kind":"received"}),
                 other => panic!("unexpected command {other}"),
             };
             json!({"commandId":request["requestId"],"outcome":{"kind":"onRecord","receipt":2},

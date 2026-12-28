@@ -79,6 +79,10 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                     screen.send_block = transport.send_block(&active.target.session_id);
                     active.catalog_notice = transport.catalog_notice();
                     active.lost_at_ms = lost_at_ms;
+                    active.router_unreachable = transport.router_unreachable();
+                    active.closed = transport.chat_closed(&active.target.session_id);
+                    active.archived = transport.chat_archived(&active.target);
+                    active.approvals_slow = transport.approvals_slow();
                 }
                 screen
             },
@@ -191,6 +195,7 @@ pub(crate) fn watch_session_route(
                 handle.clone(),
                 id.as_str().to_owned(),
                 None,
+                None,
             );
         }
     })
@@ -210,7 +215,7 @@ pub(crate) fn install(
         listener.state().refresh();
         // A settled focus can name the Mac the session lives on.
         if let Some(tui) = weak.upgrade() {
-            home.clear_lost_activity(&tui.data);
+            crate::chat_recovery::refresh(&tui, &home);
             if !tui.dialogs.is_open() && home.start_folder().is_some() {
                 crate::shell_assembly::home_location(&tui, &home);
             }
@@ -230,8 +235,17 @@ pub(crate) fn install(
         let handle = handle.clone();
         let clock = clock.clone();
         match action {
+            PluginAction::OpenQuestion {
+                parent,
+                child,
+                question,
+            } => {
+                if matches!(&*tui.route(),Route::Session{id} if id.as_str()==parent.session_id) {
+                    focus(&tui, transport, handle, child, None, Some(question));
+                }
+            }
             PluginAction::Focus(session) => {
-                focus(&tui, transport, handle, session.session_id, None)
+                focus(&tui, transport, handle, session.session_id, None, None)
             }
             PluginAction::Reconnect(target) => {
                 if transport.relay_is_closed() {
@@ -242,7 +256,7 @@ pub(crate) fn install(
                 }
                 transport.detach();
                 handle.state().finish_reconnect(&target);
-                focus(&tui, transport, handle, target.session_id, None);
+                focus(&tui, transport, handle, target.session_id, None, None);
             }
             PluginAction::Around { target, hit } => jump(
                 &tui,
@@ -379,6 +393,7 @@ fn focus(
     handle: PluginHandle,
     id: String,
     jump: Option<(SessionRef, SearchJump)>,
+    question: Option<String>,
 ) {
     let weak = tui.weak();
     let route = tui.route();
@@ -403,6 +418,9 @@ fn focus(
                 return;
             }
             let Some(id) = id else {
+                if let Some(question) = question {
+                    crate::fork_question::restore(&tui, &question);
+                }
                 tui.toasts.error("Session unavailable");
                 return;
             };
@@ -424,11 +442,23 @@ fn focus(
             let weak = tui.weak();
             tui.app.spawn(
                 async move {
-                    let _ = read.await;
-                    (next, handle)
+                    let loaded = read.await.is_ok();
+                    (next, handle, loaded)
                 },
-                move |_, (next, handle)| {
+                move |_, (next, handle, loaded)| {
                     handle.state().refresh();
+                    if let Some(question) = question
+                        && let Some(tui) = weak.upgrade()
+                    {
+                        crate::fork_question::send(
+                            &tui,
+                            next,
+                            session.as_str().to_owned(),
+                            question,
+                            loaded,
+                        );
+                        return;
+                    }
                     if let Some((target, hit)) = jump
                         && let Some(tui) = weak.upgrade()
                     {
@@ -455,6 +485,7 @@ fn jump(
             handle,
             target.session_id.clone(),
             Some((target, hit)),
+            None,
         );
     }
 }

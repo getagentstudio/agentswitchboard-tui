@@ -404,10 +404,16 @@ impl SwitchboardTransport {
                     lists.add_history(caps.agent_program, labels);
                 }
                 lists.skills=caps.skills.iter().map(|s|json!({"id":s.name,"name":s.name,"description":s.description,"path":format!("/{}",s.name),"content":""})).collect();
+                let mut names = std::collections::BTreeSet::from([
+                    "compact", "fork", "btw", "new", "clear", "close", "archive",
+                ]);
                 lists.commands = caps
                     .commands
                     .iter()
-                    .map(|c| json!({"name":c.name,"description":c.description}))
+                    .map(|c| (&c.name, &c.description))
+                    .chain(caps.skills.iter().map(|s| (&s.name, &s.description)))
+                    .filter(|(name, _)| names.insert(name.as_str()))
+                    .map(|(name, description)| json!({"name":name,"description":description}))
                     .collect();
                 return lists.response(path, directory);
             }

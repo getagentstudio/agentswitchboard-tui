@@ -1,5 +1,5 @@
 //! OpenCode step, text and content events for a projected answer.
-use crate::{SwitchboardTransport, answer_labels::AnswerLabels, transcript_rows::message_row};
+use crate::{SwitchboardTransport, answer_labels::AnswerLabels};
 use adapter_api::generated::{
     SessionMessageAssistantFinish, SessionStepEndedData, SessionTextEndedData,
     SessionTextStartedData, TokenUsageInfo,
@@ -173,7 +173,7 @@ impl SwitchboardTransport {
         streaming: bool,
         fallback_ms: u64,
     ) {
-        let Some(row) = message_row(message, fallback_ms) else {
+        let Some(row) = labels.message_row(message, fallback_ms) else {
             return;
         };
         if !streaming && previous == Some(&row) {
@@ -221,6 +221,44 @@ impl SwitchboardTransport {
                 "switchboard.transcript.updated",
                 json!({"sessionID":session,"message":row}),
             );
+        }
+    }
+}
+
+impl SwitchboardTransport {
+    pub(crate) fn update_tool_activity(&self, a: &mut crate::attached_session::Attachment) {
+        use agstui_projection::{ProjectedItem, ProjectedToolState as State, ToolActivity};
+        let current = if a.lost_at_ms.is_some() {
+            ToolActivity::Unknown
+        } else {
+            ToolActivity::observed(&a.projection)
+        };
+        if a.labels.tools == current {
+            return;
+        }
+        let previous = std::mem::replace(&mut a.labels.tools, current);
+        let mut seen = std::collections::HashSet::new();
+        let first = a.first_window.iter().flat_map(|w| w.messages.messages());
+        for message in a.projection.messages().iter().chain(first) {
+            if previous.inactive_label(message)==a.labels.tools.inactive_label(message) ||
+                !message.items.iter().any(|part|matches!(part,ProjectedItem::ToolCall(c) if matches!(c.state,State::Pending|State::Running{..}))) ||
+                !seen.insert(&message.stable_id){continue}
+            if let Some(row) = a.labels.message_row(message, a.opened_at_ms)
+                && let Some(content) = row.get("content").and_then(Value::as_array)
+            {
+                let old = crate::transcript_rows::render_row(
+                    message,
+                    a.opened_at_ms,
+                    previous.inactive_label(message),
+                    false,
+                );
+                self.emit_tool_changes(
+                    &a.target.session_id,
+                    &message.stable_id,
+                    content,
+                    old.as_ref(),
+                );
+            }
         }
     }
 }

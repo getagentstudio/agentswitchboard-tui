@@ -49,7 +49,7 @@ export const liveClaudeJourneys: readonly Scenario[] = (["120x36", "80x30", "48x
   return {
     name,
     outcomes: {
-      [name + ".pending"]: "The waiting call shows Bash and Terminal",
+      [name + ".pending"]: "The idle page shows Stopped before the observed turn starts",
       ...Object.fromEntries(calls.map((command, index) => [name + ".call-" + index, command + " shows its command and result"])),
       [name + ".ready"]: "The recorded answer ends with Ready",
     },
@@ -58,21 +58,27 @@ export const liveClaudeJourneys: readonly Scenario[] = (["120x36", "80x30", "48x
       const liveScript = recording.liveScript.flatMap((batch, index) =>
         index + 1 === calls.length
           ? [batch.slice(0, 1), [...batch.slice(1), { kind: "finishPrompt" }]]
-          : [batch.slice(0, 1), batch.slice(1, 3), batch.slice(3)],
+          : [batch.slice(0, 1), batch.slice(1, 3), [
+              ...(index === 0 ? [{kind:"turnChanged",state:"running",turnId:"turn-1"}] : []),
+              ...batch.slice(3),
+            ]],
       );
-      const file = rig.writeFixture("live-claude.json", { ...recording, liveScript });
+      const file = rig.writeFixture("live-claude.json", { ...recording, liveScript: [[{kind:"turnChanged",state:"running",turnId:"turn-0"}], ...liveScript] });
       await rig.startGateway(["--fixture-file", file, ...twoSessions]);
       const screen = await rig.openScreen("ui", grid);
       await screen.pickSession(primaryTitle);
-      const pending = await screen.visible("pending", "Terminal");
+      const pending = await screen.visible("pending", "Stopped");
       await rig.capture(screen, name + "-pending", true);
       await cases.check(name + ".pending", () => {
         checkClaudeFrame(pending);
-        adopted(flatten(pending).includes("Bash · Terminal"), "missing Bash · Terminal");
+        adopted(!flatten(pending).includes("Running"), "spinner after turn end");
       });
       await screen.type("Replay Claude");
       screen.send("Enter");
       await screen.visible("prompt-running", "Running");
+      await rig.publish();
+      await screen.visible("observed-bash", "Bash · Terminal");
+      await screen.gone("active-tool", "Stopped");
       for (const [index, command] of calls.entries()) {
         await rig.publish();
         const preview = await screen.observe("preview-" + index, (_, raw) => showsClaudePreview(raw, command));
@@ -91,6 +97,7 @@ export const liveClaudeJourneys: readonly Scenario[] = (["120x36", "80x30", "48x
             await rig.publish();
             const next = await screen.visible("pending-" + (index + 1), "Bash · Terminal");
             checkClaudeFrame(next);
+            adopted(!flatten(next).includes("Stopped"), "a running call looks stopped");
           }
           checkClaudeFrame(preview);
           checkClaudeResult(frame, command, index >= 2);

@@ -122,6 +122,11 @@ impl StartPeer {
                     json!({"agentProgram":"claude","endpoint":endpoint,"modes":[],
                     "models":[{"id":"sonnet","name":"Sonnet","efforts":[]},{"id":"opus","name":"Opus","efforts":[]},{"id":"previous","name":"Previous","efforts":[]}],"catalogue":"lastSeen"}),
                 ];
+                if self.order == Order::Explicit {
+                    agents[0]["modes"] =
+                        json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}]);
+                    agents[0]["models"][1]["efforts"] = json!(["low", "high"]);
+                }
                 if self.order == Order::CarryAgent {
                     agents[0]["modes"] =
                         json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}]);
@@ -222,7 +227,13 @@ fn choose_model(ui: &opencode_tui::Tui, order: Order) {
     } else if order == Order::Explicit {
         let mut choice = ui.local.current().unwrap();
         choice.model_id = "opus".into();
+        ui.local.set_agent("Claude · Code");
         ui.local.set(&choice, false);
+        ui.local.set_variant(Some("high"));
+        ui.local.set_agent("Claude · Plan");
+        let now = ui.local.selection().unwrap();
+        assert_eq!(now.model.model_id, "opus");
+        assert_eq!(now.variant.as_deref(), Some("high"));
     }
 }
 

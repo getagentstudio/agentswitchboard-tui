@@ -111,7 +111,7 @@ pub(super) fn block_disconnected(
     for name in [
         "session.compact",
         "session.fork",
-        "switchboard.fork",
+        "switchboard.btw",
         "switchboard.approvals",
     ] {
         let window = ui.weak();

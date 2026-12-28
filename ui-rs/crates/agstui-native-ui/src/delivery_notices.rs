@@ -9,7 +9,9 @@ fn unmapped_status(message: &str) -> bool {
         .rsplit_once("UnexpectedStatus: ")
         .map(|(_, code)| code)
         .unwrap_or(message);
-    matches!(code.parse::<u16>(), Ok(400..=599))
+    message.contains("UnexpectedStatus: ")
+        || message.starts_with('{')
+        || matches!(code.parse::<u16>(), Ok(400..=599))
         || message
             .split_once("declared error ")
             .is_some_and(|(_, code)| code.starts_with(|c: char| c.is_ascii_digit()))
@@ -40,7 +42,7 @@ pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
             || notice.duration != Some(lifetime)
         {
             if raw_error {
-                notice.message = agstui_opencode_transport::REQUEST_FAILED.into();
+                notice.message = agstui_opencode_transport::request_reason(&notice.message);
             }
             if let Some(reason) =
                 crate::selection_recovery::restore_refused(&tui, &files, &notice.message)
@@ -50,6 +52,8 @@ pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
             } else if notice.message == agstui_opencode_transport::UPLOAD_CANCELLED {
                 notice.variant = Default::default();
                 notice.title = Some("Cancelled".into());
+            } else if notice.message == agstui_opencode_transport::UNKNOWN_OUTCOME {
+                notice.title = Some("Not known yet".into());
             } else if send_failed
                 || file_refused
                 || (failed_start && notice.message == SwitchboardTransport::returned_start_notice())

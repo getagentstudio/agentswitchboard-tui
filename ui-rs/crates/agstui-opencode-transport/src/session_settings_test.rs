@@ -288,11 +288,11 @@ async fn an_unanswered_read_and_change_have_distinct_outcomes() {
         screen
             .selection
             .model
-            .observe("Claude · Code", "a", Some("a"), Some("a"));
+            .observe("Claude · Code", "a", Some("a"));
         screen
             .selection
             .model
-            .observe("Claude · Code", "b", Some("a"), Some("a"));
+            .observe("Claude · Code", "b", Some("a"));
     }
     let model = json!({"model":{"providerID":"claude","id":"b"}});
     let response = send(&t, "session/ses_demo/model", Some(model)).await;

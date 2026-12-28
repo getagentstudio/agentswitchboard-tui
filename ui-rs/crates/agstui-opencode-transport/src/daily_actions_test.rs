@@ -12,6 +12,15 @@ async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
             json!({"closed":true}),
         ),
         (
+            "reopenSession",
+            "POST",
+            "/reopen",
+            json!({}),
+            json!({"kind":"reopenSession"}),
+            json!({"kind":"reopened"}),
+            json!({"reopened":true}),
+        ),
+        (
             "archiveSession",
             "POST",
             "/archive",
@@ -45,7 +54,9 @@ async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
             (200, json!({"data":response}))
         );
         assert_eq!(b.commands.lock().unwrap()[0].request["action"], wire);
+        assert_eq!(t.chat_closed("ses_demo"), kind == "closeSession");
         if kind == "archiveSession" {
+            assert!(t.reopen_chat("ses_demo").await.is_err());
             assert_eq!(
                 action(&t, "POST", "/prompt", json!({"text":"no write"}))
                     .await

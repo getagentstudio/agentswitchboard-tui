@@ -348,3 +348,131 @@ async fn manual_review_joins_an_initial_read_and_timeout_is_not_an_empty_list() 
 
 #[path = "approval_overlap_test.rs"]
 mod approval_overlap;
+
+#[tokio::test]
+async fn every_transient_follow_end_rereads_the_page_but_revocation_erases_and_stops() {
+    use agstui_driving_core::BackendError;
+    use std::sync::atomic::Ordering;
+    for end in [
+        EndReason::Completed,
+        EndReason::Continue,
+        EndReason::StartAgain,
+        EndReason::Cancelled,
+        EndReason::Closed,
+        EndReason::Stop,
+        EndReason::NotAdmitted,
+        EndReason::Lost,
+    ]
+    .map(|r| Some(Ok(Event::Ended(r))))
+    .into_iter()
+    .chain([
+        None,
+        Some(Err(BackendError::TimedOut {
+            budget: METADATA_CALL_BUDGET,
+        })),
+        Some(Err(BackendError::Transport {
+            message: "unavailable".into(),
+        })),
+        Some(Err(BackendError::Transport {
+            message: crate::gateway_envelope::ROUTER_UNREACHABLE.into(),
+        })),
+    ]) {
+        let revoked = matches!(end, Some(Ok(Event::Ended(EndReason::NotAdmitted))));
+        let router = matches!(&end,Some(Err(err)) if crate::follow_recovery::router_down(err));
+        let (mut transport, backend) = setup();
+        let clock = Arc::new(ManualLinkClock::new());
+        transport.clock = clock.clone();
+        open(&transport).await;
+        let mut updates = transport.attached.subscribe();
+        updates.mark_changed();
+        *backend.observation.lock().unwrap() = Some(stream::iter(end).boxed());
+        let mut following = std::pin::pin!(transport.follow_sessions(updates));
+        assert!(futures_util::poll!(&mut following).is_pending());
+        assert_eq!(transport.router_unreachable(), router);
+        let before = backend.page_calls.load(Ordering::SeqCst);
+        *backend.observation.lock().unwrap() = Some(
+            stream::iter([Ok(Event::SnapshotEnd(Cursor {
+                epoch: 10,
+                sequence: 1,
+            }))])
+            .chain(stream::pending())
+            .boxed(),
+        );
+        clock.advance(Duration::from_secs(1));
+        assert!(futures_util::poll!(&mut following).is_pending());
+        assert_eq!(backend.observation.lock().unwrap().is_some(), revoked);
+        assert_eq!(transport.with_projection(|p| p.revoked()), Some(revoked));
+        assert_eq!(
+            backend.page_calls.load(Ordering::SeqCst),
+            before + usize::from(!revoked)
+        );
+        assert_eq!(transport.lost_at_ms(), None);
+        assert!(!transport.router_unreachable());
+    }
+}
+
+#[tokio::test]
+async fn status_after_router_loss_uses_the_original_id_and_never_resubmits() {
+    use crate::{
+        opencode_transport::tests::{send, setup_with_backend},
+        route_backend::Backend,
+    };
+    use agentstudio_gateway_contract::session_command_wire::{
+        SessionCommandOutcome as Outcome, SessionCommandResult, UnknownCommandCause,
+    };
+    for outcome in [
+        Outcome::OnRecord { receipt: 2 },
+        Outcome::NotAdmitted,
+        Outcome::CannotTellYet,
+    ] {
+        let (t, b) = setup_with_backend(Backend {
+            command_reply: Some((
+                Outcome::Unknown {
+                    cause: UnknownCommandCause::RouterUnavailable,
+                },
+                None,
+            )),
+            ..Default::default()
+        });
+        open(&t).await;
+        let target = t.lock().focused.clone().unwrap();
+        let gen_id = t.lock().generation;
+        assert_eq!(
+            send(&t, "session/ses_demo/prompt", Some(json!({"text":"once"})))
+                .await
+                .status,
+            409
+        );
+        assert!(t.router_unreachable());
+        let command_id = b.commands.lock().unwrap()[0].request["requestId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        *b.status_reply.lock().unwrap() = Some(SessionCommandResult {
+            command_id: command_id.clone(),
+            outcome: outcome.clone(),
+            returned_text: (outcome == Outcome::NotAdmitted).then(|| "once".into()),
+            router_reply: None,
+        });
+        t.apply_event(
+            gen_id,
+            Event::SnapshotEnd(Cursor {
+                epoch: 10,
+                sequence: 1,
+            }),
+        )
+        .unwrap();
+        t.reconcile_chat(gen_id, target).await;
+        assert!(b.status_reply.lock().unwrap().is_none());
+        assert_eq!(b.commands.lock().unwrap().len(), 1);
+        assert_eq!(
+            t.take_undelivered("ses_demo").as_deref(),
+            (outcome == Outcome::NotAdmitted).then_some("once")
+        );
+        assert!(t.take_undelivered("ses_demo").is_none());
+        assert_eq!(
+            t.lock().core.commands()[&command_id].lifecycle,
+            agstui_driving_core::CommandLifecycle::Wire(outcome)
+        );
+    }
+}

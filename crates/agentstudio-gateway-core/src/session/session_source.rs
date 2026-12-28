@@ -22,6 +22,8 @@ pub enum SessionSourceError {
     Denied,
     #[error("Session source is unavailable")]
     Unavailable,
+    #[error("Router unreachable")]
+    RouterUnreachable,
 }
 
 /// How a page read or search ended without an answer. Only these reads can be cancelled by

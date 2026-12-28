@@ -241,7 +241,7 @@ fn every_blocked_codex_action_explains_the_missing_log() {
         "variant.list",
         "session.compact",
         "session.fork",
-        "switchboard.fork",
+        "switchboard.btw",
         "f7",
         "image",
         "pdf",

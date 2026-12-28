@@ -20,6 +20,11 @@ pub enum PluginAction {
     RefreshApprovals(SessionRef, u64),
     RefreshChoices(Option<SessionRef>),
     Focus(ListedSession),
+    OpenQuestion {
+        parent: SessionRef,
+        child: String,
+        question: String,
+    },
     Decide {
         key: DecisionKey,
         answer: GatewayApprovalAnswer,
@@ -52,6 +57,10 @@ pub enum PluginAction {
 pub struct ActiveSession {
     pub target: SessionRef,
     pub approvals: Option<ApprovalSlot>,
+    pub closed: bool,
+    pub archived: bool,
+    pub approvals_slow: bool,
+    pub router_unreachable: bool,
     pub approvals_fenced: bool,
     pub pending: Vec<PendingDecision>,
     pub commands: Vec<TrackedCommand>,
@@ -112,6 +121,10 @@ impl ScreenSnapshot {
             .map(|target| ActiveSession {
                 target: target.clone(),
                 approvals: core.approvals(target).cloned(),
+                closed: false,
+                archived: false,
+                approvals_slow: false,
+                router_unreachable: false,
                 approvals_fenced: true,
                 pending: core
                     .pending_decisions()

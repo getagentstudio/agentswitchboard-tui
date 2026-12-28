@@ -32,7 +32,6 @@ impl SwitchboardTransport {
         provider: &str,
         agent: &str,
         model: &str,
-        durable: Option<&str>,
     ) -> Option<String> {
         let mut screen = self.lock();
         let target = screen.focused.clone()?;
@@ -45,7 +44,7 @@ impl SwitchboardTransport {
         if provider != program(caps.agent_program).0 || !caps.models.iter().any(|m| m.id == model) {
             return None;
         }
-        let show = selection.model.observe(agent, model, durable, current);
+        let show = selection.model.observe(agent, model, current);
         (show != model && caps.models.iter().any(|m| m.id == show)).then_some(show)
     }
 

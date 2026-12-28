@@ -14,6 +14,9 @@ pub const SESSION: &str = "00000000-0000-7000-8000-000000000222";
 pub trait Script {
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value>;
     fn take_hold(&mut self) -> bool;
+    fn baseline(&self) -> Option<Value> {
+        None
+    }
     fn watch_opened(&mut self, _id: u32, _relay: &UnixStream) {}
     fn queued(&self) -> bool {
         false
@@ -128,7 +131,10 @@ fn response(
             "events_observe" => {
                 assert!(wire.contains("agentstudio-waiting-details: 1\r\n"));
                 assert!(wire.contains("agentstudio-turn-events: 1\r\n"));
-                let head = if catalog.as_deref().is_some_and(Script::queued) {
+                let head = if let Some(event) = catalog.as_deref().and_then(Script::baseline) {
+                    let item = json!({"phase":"history","cursor":{"epoch":"9","sequence":"1"},"record":{"sequence":1,"event":event}});
+                    format!("event: item\ndata: {item}\n\n")
+                } else if catalog.as_deref().is_some_and(Script::queued) {
                     let item = json!({"phase":"history","cursor":{"epoch":"9","sequence":"1"},"record":{"sequence":1,"event":{"kind":"queueSnapshot","paused":null,"entries":[{"entryId":WORKSPACE,"state":"queued","version":1,"order":1,"preview":"attachment prompt"}]}}});
                     format!("event: item\ndata: {item}\n\n")
                 } else {

@@ -25,83 +25,12 @@ const COMMANDS: [(&str, &str); 5] = [
     (CHECK, "Check status"),
     (RESTORE, "Restore composer"),
     (LATEST, "Reload live tail"),
-    (RECONNECT, "Reconnect"),
+    (RECONNECT, "Reconnect (F8)"),
 ];
 
-fn label(lifecycle: &Life, compact: bool) -> &'static str {
-    let (full, short) = match lifecycle {
-        Life::Submitting => ("Sending…", "Sending"),
-        Life::UncertainTransport { .. } => ("Connection uncertain", "Uncertain"),
-        Life::Wire(outcome) => match outcome {
-            Outcome::Waiting => ("Queued", "Queued"),
-            Outcome::InFlight => ("Running", "Running"),
-            Outcome::Staging => ("Preparing…", "Prep"),
-            Outcome::CheckingStatus => ("Checking status…", "Checking"),
-            Outcome::Unknown { .. } => ("Status unknown", "Unknown"),
-            Outcome::CannotTellYet => ("Status pending", "Pending"),
-            Outcome::Unreachable => ("Offline", "Offline"),
-            Outcome::UnknownCommand => ("Command not found", "Unknown ID"),
-            Outcome::NotTaken { .. } => ("Not sent", "Not sent"),
-            Outcome::OnRecord { .. } => ("Ready", "Ready"),
-            Outcome::NotAdmitted => ("Session not admitted", "Not admitted"),
-            Outcome::Refused { reason } => (
-                match reason {
-                    CommandRefusalCause::NotAdmitted => "Refused: session not admitted",
-                    CommandRefusalCause::BadRequest => "Refused: invalid request",
-                    CommandRefusalCause::TicketRequired => "Refused: ticket required",
-                    CommandRefusalCause::NoRoom => "Refused: queue full",
-                    CommandRefusalCause::IdentityNotCurrent => {
-                        "Refused: identity no longer current"
-                    }
-                },
-                "Refused",
-            ),
-            Outcome::Cancelled => ("Cancelled", "Cancelled"),
-            Outcome::Read => ("Read", "Read"),
-        },
-    };
-    if compact { short } else { full }
-}
-
-fn pollable(lifecycle: &Life) -> bool {
-    matches!(
-        lifecycle,
-        Life::UncertainTransport { .. }
-            | Life::Wire(Outcome::Unknown { .. } | Outcome::CannotTellYet | Outcome::Unreachable)
-    )
-}
-
-fn pending(life: &Life) -> bool {
-    pollable(life)
-        || matches!(
-            life,
-            Life::Submitting
-                | Life::Wire(
-                    Outcome::Waiting
-                        | Outcome::InFlight
-                        | Outcome::Staging
-                        | Outcome::CheckingStatus
-                )
-        )
-}
-
-fn command_label(command: &TrackedCommand, running: bool, compact: bool) -> String {
-    if matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. })) {
-        let ending = command
-            .router_reply
-            .as_ref()
-            .and_then(|value| value.get("ending"));
-        let kind = ending.and_then(|value| value.get("kind")?.as_str());
-        if running {
-            return "Running".into();
-        }
-        if kind == Some("queued") {
-            return "Queued".into();
-        }
-    }
-    label(&command.lifecycle, compact).into()
-}
-
+#[path = "command_status.rs"]
+mod command_status;
+use command_status::{command_label, pending, pollable};
 fn recorded_pull_back(command: &TrackedCommand) -> Option<&str> {
     if command.kind != CommandKind::PullBack
         || !matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. }))
@@ -209,25 +138,7 @@ pub(crate) fn interrupt_turn(active: &ActiveSession) -> Option<&str> {
     (!busy).then_some(turn)
 }
 
-fn loss_rows(ms: u64, closed: bool) -> Vec<Node> {
-    use agstui_projection::router_reason_words;
-    let line = if closed {
-        router_reason_words::relay_lost(ms)
-    } else {
-        router_reason_words::lost(ms)
-    };
-    let mut rows = Vec::new();
-    let mut rest = line.as_str();
-    while let Some((first, second)) = rest.split_once(". ") {
-        rows.push(Node::text([Span::new(format!("{first}.")).bold()]));
-        rest = second;
-        if !closed {
-            break;
-        }
-    }
-    rows.push(Node::text([Span::new(rest).bold()]));
-    rows
-}
+use crate::connection_notice::{loss_rows, router_rows};
 
 struct Controls<'a> {
     active: &'a ActiveSession,
@@ -293,7 +204,24 @@ impl<'a> Controls<'a> {
     fn actions(&self) -> Render {
         let mut rows = Vec::new();
         if let Some(ms) = self.active.lost_at_ms {
-            rows.extend(loss_rows(ms, self.active.relay_closed));
+            rows.extend(if self.active.router_unreachable {
+                router_rows(
+                    ms,
+                    self.active
+                        .commands
+                        .iter()
+                        .filter(|c| c.kind == CommandKind::Prompt && pending(&c.lifecycle))
+                        .count(),
+                )
+            } else {
+                loss_rows(ms, self.active.relay_closed)
+            });
+        }
+        if self.active.closed && !self.active.archived {
+            rows.push(Node::text([Span::new(
+                "This chat is closed. Enter opens it again.",
+            )
+            .bold()]));
         }
         if let Some(label) = self.approval_label() {
             rows.push(
@@ -304,7 +232,7 @@ impl<'a> Controls<'a> {
         for (name, title) in COMMANDS {
             if self.enabled(name) {
                 let title = if name == RECONNECT {
-                    "Refresh · Reconnect"
+                    "F8 Refresh · Reconnect"
                 } else {
                     title
                 };
@@ -397,7 +325,9 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 .as_ref()
                 .and_then(|slot| slot.session_id.as_ref());
             let active = status.state().snapshot().active.filter(|a| {
-                a.lost_at_ms.is_none()
+                !a.closed
+                    && !a.archived
+                    && a.lost_at_ms.is_none()
                     && !a.turn_unresolved
                     && id.is_none_or(|id| *id == a.target.session_id)
             });
@@ -406,13 +336,25 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     .with_id("switchboard.status")
                     .visible(false);
             };
-            // Only the panel presents side-chat progress. Keep the command book intact.
+            // Refusals already reach the user through the route's notice.
+            if active
+                .commands
+                .last()
+                .is_some_and(|cmd| matches!(cmd.lifecycle, Life::Wire(Outcome::Refused { .. })))
+            {
+                return v2::Node::column(vec![])
+                    .with_id("switchboard.status")
+                    .visible(false);
+            }
             active
                 .commands
                 .retain(|c| !matches!(c.kind, CommandKind::SideChat | CommandKind::CloseSideChat));
             let Some(command) = active.commands.last() else {
                 if active.running_turn_id.is_some() {
                     return status_line("Running".into());
+                }
+                if !active.approvals_fenced {
+                    return status_line("Ready".into());
                 }
                 return v2::Node::column(vec![])
                     .with_id("switchboard.status")

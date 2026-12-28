@@ -31,11 +31,13 @@ pub(super) fn restore_refused(
 // Both the effort picker and model/agent changes notify this store.
 pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Disposer {
     let weak = tui.weak();
+    let home = std::cell::RefCell::new(None::<(String, opencode_tui::local::Selection)>);
+    let restoring = std::cell::Cell::new(false);
     tui.local.subscribe(move || {
-        let Some(tui) = weak.upgrade() else {
+        if restoring.get() {
             return;
-        };
-        let Route::Session { id } = &*tui.route() else {
+        }
+        let Some(tui) = weak.upgrade() else {
             return;
         };
         let Some(selected) = tui.local.selection() else {
@@ -44,18 +46,44 @@ pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Di
         let Some(agent) = tui.local.agent() else {
             return;
         };
-        let durable = tui.data.read(|state| {
-            state
-                .session(id)
-                .and_then(|s| s.model.as_ref())
-                .map(|m| m.id.clone())
-        });
+        let route = tui.route();
+        let Route::Session { id } = &*route else {
+            if matches!(&*route, Route::Home) {
+                let last = home.take();
+                if let Some((previous, choice)) = last
+                    && previous != agent.id.as_str()
+                    && choice.model.provider_id == selected.model.provider_id
+                    && tui.local.model_info(&choice.model).is_some()
+                {
+                    restoring.set(true);
+                    if selected.model != choice.model {
+                        tui.local.set(&choice.model, false);
+                    }
+                    if tui.local.selection().is_some_and(|now| {
+                        now.model == choice.model && now.variant != choice.variant
+                    }) && choice
+                        .variant
+                        .as_ref()
+                        .is_none_or(|v| tui.local.variants().contains(v))
+                    {
+                        tui.local.set_variant(choice.variant.as_deref());
+                    }
+                    restoring.set(false);
+                }
+                home.replace(
+                    tui.local
+                        .selection()
+                        .map(|current| (agent.id.to_string(), current)),
+                );
+            }
+            return;
+        };
+        home.take();
         if let Some(model) = transport.composer_model(
             id.as_str(),
             &selected.model.provider_id,
             agent.id.as_str(),
             &selected.model.model_id,
-            durable.as_deref(),
         ) {
             let mut next = selected.model;
             next.model_id = model;

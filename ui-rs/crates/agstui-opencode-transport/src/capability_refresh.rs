@@ -50,6 +50,14 @@ impl SwitchboardTransport {
             return;
         }
         screen.selection.choices_read = Default::default();
+        if reply
+            .as_ref()
+            .is_err_and(crate::follow_recovery::router_down)
+        {
+            drop(screen);
+            self.mark_router_down(&target);
+            return;
+        }
         let codex = screen.relay_lost.is_none() && screen.selection.reachable_codex(&target);
         let capabilities = match reply {
             Ok(Ok(capabilities)) => capabilities,

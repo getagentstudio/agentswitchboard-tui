@@ -169,6 +169,16 @@ async fn only_archive_ends_the_listed_session() {
             .as_deref(),
         Some("ended")
     );
+    let prompt = json!({"kind":"autoPrompt","parts":[{"kind":"text","text":"back"}]});
+    assert_eq!(
+        submit(&source, 4, prompt.clone()).await["reason"],
+        "sessionClosed"
+    );
+    assert_eq!(
+        submit(&source, 5, json!({"kind":"reopenSession"})).await["kind"],
+        "reopened"
+    );
+    assert_eq!(submit(&source, 6, prompt).await["kind"], "received");
     assert_eq!(
         submit(&source, 3, json!({"kind":"archiveSession"})).await["kind"],
         "archived"

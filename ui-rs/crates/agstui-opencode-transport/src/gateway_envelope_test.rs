@@ -64,3 +64,18 @@ fn unavailable_transcript_kind_survives_the_gateway_error_envelope() {
         );
     }
 }
+
+#[test]
+fn router_outage_is_distinct_from_a_missing_session_or_an_old_gateway() {
+    let error = json!({"mcpResult":"error","kind":"unavailable","message":"Router unreachable"});
+    let wire=json!({"jsonrpc":"2.0","id":"1","result":{"isError":true,"content":[{"type":"text","text":error.to_string()}],"structuredContent":error}}).to_string();
+    assert!(crate::follow_recovery::router_down(
+        &decode_result::<Value>(wire.as_bytes(), "1").unwrap_err()
+    ));
+    assert!(crate::follow_recovery::router_down(
+        &super::capability_reply(wire.as_bytes(), "1").unwrap_err()
+    ));
+    assert!(!crate::follow_recovery::router_down(
+        &decode_result::<Value>(wire.as_bytes(), "2").unwrap_err()
+    ));
+}

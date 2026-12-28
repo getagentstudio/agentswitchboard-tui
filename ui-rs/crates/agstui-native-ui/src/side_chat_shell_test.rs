@@ -1,7 +1,18 @@
 use super::{App, Arc, Cell, FIRST, Rc, Route, TabCalls, WATCHDOG, json, serve_tabs};
 
 #[test]
-fn fullscreen_side_chat_keeps_typing_across_a_live_main_event() {
+fn a_side_question_forks_once_and_sends_only_in_the_child() {
+    exercise(false, false)
+}
+#[test]
+fn enter_reopens_a_closed_chat_before_submitting_the_draft_once() {
+    exercise(true, false)
+}
+#[test]
+fn refused_reopen_keeps_the_draft_without_an_extra_prompt() {
+    exercise(true, true);
+}
+fn exercise(reopen: bool, refuse_reopen: bool) {
     use crate::shell_assembly::{ShutdownGuard, SwitchboardTransport, run_shell};
     use agentstudio_test_support::ManualLinkClock;
     use agstui_opencode_transport::{Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient};
@@ -16,6 +27,7 @@ fn fullscreen_side_chat_keeps_typing_across_a_live_main_event() {
     let (stream, relay) = tokio::io::duplex(65536);
     let calls = Arc::new(std::sync::Mutex::new(TabCalls {
         no_approvals: true,
+        refuse_reopen,
         ..Default::default()
     }));
     let server = runtime.spawn(serve_tabs(relay, calls.clone()));
@@ -63,77 +75,84 @@ fn fullscreen_side_chat_keeps_typing_across_a_live_main_event() {
                     app.dispatch(Event::Key(KeyEvent::new(KeyCode::Char(c), Modifiers::NONE)));
                 }
             };
-            let key = |app: &App, name: &str| app.dispatch(Event::Key(KeyEvent::from_shortcut(name).unwrap()));
+            let key = |app: &App, name: &str| {
+                app.dispatch(Event::Key(KeyEvent::from_shortcut(name).unwrap()))
+            };
             match phase {
-                0 if screen.contains("Transcript ses_one") => {
+                0 if reopen && screen.contains("Transcript ses_one") => {
+                    phase = 10;
+                    cx.app().defer(move |cx| {
+                        type_text(cx.app(), "/close");
+                        key(cx.app(), "enter");
+                    });
+                }
+                10 if screen.contains("Enter opens it again.") => {
+                    phase = 11;
+                    cx.app().defer(move |cx| {
+                        type_text(cx.app(), "continue here");
+                        key(cx.app(), "enter");
+                    });
+                }
+                11 if refuse_reopen && screen.contains("That turn has already ended.") => {
+                    assert_eq!(
+                        tui.textarea.borrow().as_ref().unwrap().text(),
+                        "continue here"
+                    );
+                    assert!(screen.contains("Enter opens it again."));
+                    assert!(!screen.contains("UnexpectedStatus"));
+                    finished.set(true);
+                    cx.quit();
+                }
+                11 if observed.lock().unwrap().actions.len() == 3
+                    && !screen.contains("Enter opens it again.") =>
+                {
+                    finished.set(true);
+                    cx.quit();
+                }
+                0 if screen.contains("Transcript ses_one") && tui.local.catalog_ready() => {
+                    phase = 20;
+                    cx.app().defer(move |cx| {
+                        type_text(cx.app(), "/echo");
+                    });
+                }
+                20 if screen.contains("/echo-tag") && screen.contains("Repeat a tag") => {
+                    phase = 21;
+                    cx.app().defer(move |cx| key(cx.app(), "enter"));
+                }
+                21 if screen.contains("No command or skill called /echo.") => {
+                    assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(), "/echo");
+                    assert!(observed.lock().unwrap().actions.is_empty());
+                    assert!(!screen.contains("auto-mode-setup"));
+                    let ui = tui.clone();
+                    cx.app().defer(move |_| {
+                        ui.keymap.dispatch("prompt.clear", None);
+                    });
                     phase = 1;
-                    let bindings: Vec<_> = tui.keymap.commands().into_iter()
+                    let bindings: Vec<_> = tui
+                        .keymap
+                        .commands()
+                        .into_iter()
                         .filter(|cmd| cmd.slash.as_ref().is_some_and(|slash| slash.name == "btw"))
-                        .map(|cmd| cmd.id).collect();
+                        .map(|cmd| cmd.id)
+                        .collect();
                     assert_eq!(bindings, ["switchboard.btw"]);
                     cx.app().defer(move |cx| {
                         type_text(cx.app(), "/btw");
                         key(cx.app(), "enter");
                     });
                 }
-                1 if screen.contains("Side chat") && screen.contains("[full]") => {
-                    phase = 2;
-                    cx.app().defer(move |cx| type_text(cx.app(), "concur"));
-                }
-                2 if screen.contains("concur") => {
-                    phase = 3;
-                    cx.app().defer(move |_| {
-                        let event: adapter_api::generated::V2Event = serde_json::from_value(json!({
-                            "id":"evt_live", "type":"session.inbox.enqueued", "created":20,
-                            "durable":{"aggregateID":FIRST, "seq":10, "version":1},
-                            "data":{"sessionID":FIRST, "inboxID":"main-live",
-                                "item":{"type":"user", "delivery":"steer", "payload":{"text":"next main message"}}}
-                        })).unwrap();
-                        tui.data.apply([event]);
-                    });
-                }
-                3 if tui.data.read(|s| s.message(&FIRST.into(), "main-live").is_some()) => {
-                    phase = 4;
-                    cx.app().defer(move |cx| type_text(cx.app(), "rency now"));
-                }
-                4 if screen.contains("concurrency now") => {
+                1 if screen.contains("Write your question after /btw.") => {
                     assert!(observed.lock().unwrap().actions.is_empty());
-                    phase = 5;
-                    cx.app().defer(move |cx| key(cx.app(), "enter"));
-                }
-                5 if screen.contains("First response") => {
-                    phase = 6;
-                    cx.app().defer(move |cx| key(cx.app(), "escape"));
-                }
-                6 if !screen.contains("Side chat") && screen.contains("next main message") => {
-                    assert!(!screen.contains("First response"));
-                    phase = 7;
+                    assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(), "/btw");
+                    phase = 2;
                     cx.app().defer(move |cx| {
-                        cx.app().resize(120, 36).unwrap();
-                        key(cx.app(), "f8");
-                    });
-                }
-                7 if screen.contains("[split]")
-                     && screen.contains("First response")
-                     && screen.contains("next main message") => {
-                    phase = 8;
-                    cx.app().defer(move |cx| key(cx.app(), "ctrl+n"));
-                }
-                8 if screen.contains("Ask about this session") && !screen.contains("First response") => {
-                    phase = 9;
-                    cx.app().defer(move |cx| key(cx.app(), "escape"));
-                }
-                9 if !screen.contains("Side chat") && screen.contains("next main message") => {
-                    phase = 10;
-                    cx.app().defer(move |cx| {
-                        cx.app().resize(48, 24).unwrap();
-                        type_text(cx.app(), "/btw quick question");
+                        type_text(cx.app(), " quick question");
                         key(cx.app(), "enter");
                     });
                 }
-                10 if screen.contains("[full]")
-                    && screen.contains("quick question")
-                    && screen.contains("First response") => {
+                2 if screen.contains("Transcript ses_two")
+                    && observed.lock().unwrap().actions.len() == 3 =>
+                {
                     finished.set(true);
                     cx.quit();
                 }
@@ -155,12 +174,30 @@ fn fullscreen_side_chat_keeps_typing_across_a_live_main_event() {
     server.abort();
     assert!(done.get(), "lost side-chat input");
     assert!(!copied.get());
+    let calls = calls.lock().unwrap();
+    if refuse_reopen {
+        assert_eq!(
+            calls.actions,
+            vec![
+                json!({"kind":"closeSession"}),
+                json!({"kind":"reopenSession"})
+            ]
+        );
+        return;
+    }
+    assert_eq!(calls.actions.len(), 3);
+    if reopen {
+        assert_eq!(calls.actions[0]["kind"], "closeSession");
+        assert_eq!(calls.actions[1]["kind"], "reopenSession");
+        assert_eq!(calls.actions[2]["kind"], "autoPrompt");
+        assert!(calls.actions[2].to_string().contains("continue here"));
+        return;
+    }
+    assert_eq!(calls.actions[0], json!({"kind":"forkSession"}));
     assert_eq!(
-        calls.lock().unwrap().actions,
-        [
-            json!({"kind":"sideChat","question":"concurrency now"}),
-            json!({"kind":"closeSideChat","sideChatId":"thread"}),
-            json!({"kind":"sideChat","question":"quick question"})
-        ]
+        calls.actions[1],
+        json!({"kind":"renameSession","title":"btw: quick question"})
     );
+    assert_eq!(calls.actions[2]["kind"], "autoPrompt");
+    assert!(calls.actions[2].to_string().contains("quick question"));
 }

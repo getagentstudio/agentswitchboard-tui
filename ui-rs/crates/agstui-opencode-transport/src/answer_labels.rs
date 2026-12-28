@@ -8,6 +8,8 @@ use std::collections::HashMap;
 pub(crate) struct AnswerLabels {
     pub agent: &'static str,
     turns: HashMap<String, Option<StartingModel>>,
+    pub tools: agstui_projection::ToolActivity,
+    pub compactions: std::collections::HashSet<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -40,6 +42,8 @@ impl AnswerLabels {
         Self {
             agent,
             turns: HashMap::new(),
+            tools: Default::default(),
+            compactions: Default::default(),
         }
     }
 

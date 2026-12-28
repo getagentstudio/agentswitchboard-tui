@@ -4,6 +4,24 @@ use agentstudio_test_support::ManualLinkClock;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+fn open_turn(id: &str) -> agentstudio_gateway_contract::observation_records::SessionObservation {
+    use agentstudio_gateway_contract::observation_records::{
+        Cursor, OrderedRecord, SessionObservation, TranscriptEvent,
+    };
+    SessionObservation::History {
+        cursor: Cursor {
+            epoch: 1,
+            sequence: 0,
+        },
+        record: OrderedRecord {
+            sequence: 0,
+            event: TranscriptEvent::TurnBaseline {
+                open_turn_id: Some(id.into()),
+            },
+        },
+    }
+}
+
 const RECORDING: &str = include_str!("../../../../../scripts/verification/tui/live-claude.json");
 
 // The echoed shell command contains both markers, but not on their own rows.
@@ -35,6 +53,7 @@ fn bash_waits_then_shows_the_recorded_command_and_result() {
                     .chain(std::iter::once(json!({"items":[pending]})))
                     .collect(),
                 live: vec![
+                    open_turn(pending["turn"].as_str().unwrap()),
                     live_item(1, &json!({"items":[batch[0]]})),
                     live_item(2, &json!({"items":[batch[1]]})),
                 ]
@@ -51,7 +70,7 @@ fn bash_waits_then_shows_the_recorded_command_and_result() {
                     ..Default::default()
                 },
                 move |text| {
-                    if !released && text.contains("Bash · Terminal") {
+                    if !released && text.contains("Bash · Terminal") && !text.contains("Stopped") {
                         println!("{width} pending: {text}");
                         released = true;
                         release.notify_one();
@@ -108,6 +127,7 @@ fn a_call_first_seen_live_appears_once_and_replaces_its_spinner() {
             .map(|turn| json!({"items":[turn["item"]]}))
             .collect(),
         live: vec![
+            open_turn("turn-0"),
             live_item(
                 1,
                 &json!({"items":[data["turns"].as_array().unwrap().last().unwrap()["item"]]}),

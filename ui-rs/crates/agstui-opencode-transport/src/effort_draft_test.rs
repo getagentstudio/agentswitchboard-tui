@@ -44,7 +44,7 @@ async fn sequence(case: TestCase, reach: &mut ReachTracker, counts: &mut [usize;
     let mut picked = None;
     let mut shown = variant(reported);
     let observe = |model, agent, value| {
-        transport.composer_model("ses_demo", "claude", agent, model, Some("a"));
+        transport.composer_model("ses_demo", "claude", agent, model);
         transport.draft_variant("ses_demo", "claude", model, agent, &efforts, value)
     };
     assert_eq!(observe(model, agent, shown).as_deref(), shown);

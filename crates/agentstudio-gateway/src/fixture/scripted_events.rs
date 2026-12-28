@@ -65,7 +65,16 @@ impl FixtureSessionSource {
                 self.approvals_changed(&target)?;
                 eprintln!("fixture-approval-hint session={}", target.session_id);
             }
-            Some("disconnectFollow") => {
+            Some("routerBack") => {
+                self.router_offline
+                    .store(false, std::sync::atomic::Ordering::Release);
+                eprintln!("fixture-router-back");
+            }
+            Some("routerAway" | "disconnectFollow") => {
+                if header.kind == Some("routerAway") {
+                    self.router_offline
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
                 self.live
                     .send(super::FixtureUpdate::LinkLost)
                     .map_err(|_| SessionSourceError::Unavailable)?;

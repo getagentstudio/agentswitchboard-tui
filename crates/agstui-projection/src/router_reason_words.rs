@@ -8,6 +8,46 @@ use switchboard_session_payloads::{
 };
 
 pub const REQUEST_FAILED: &str = "The request could not be completed. Try again.";
+/// Preserve a route's text across the host's declared and unexpected HTTP errors.
+pub fn request_reason(message: &str) -> String {
+    let text = message.trim();
+    let Some(start) = text.find('{') else {
+        return if text.is_empty()
+            || text.contains("UnexpectedStatus:")
+            || text.contains("declared error ")
+            || matches!(text.parse::<u16>(), Ok(400..=599))
+        {
+            REQUEST_FAILED.into()
+        } else {
+            SanitizedText::sanitize(text).as_str().into()
+        };
+    };
+    let Some(raw) = text.get(start..) else {
+        return REQUEST_FAILED.into();
+    };
+    let Some(Ok(value)) = serde_json::Deserializer::from_str(raw)
+        .into_iter::<serde_json::Value>()
+        .next()
+    else {
+        return REQUEST_FAILED.into();
+    };
+    [
+        "/error/message",
+        "/error",
+        "/message",
+        "/data/message",
+        "/data/error",
+    ]
+    .into_iter()
+    .filter_map(|key| value.pointer(key)?.as_str())
+    .map(str::trim)
+    .find(|s| !s.is_empty() && !s.starts_with(['{', '[']))
+    .map_or_else(
+        || REQUEST_FAILED.into(),
+        |s| SanitizedText::sanitize(s).as_str().to_owned(),
+    )
+}
+
 pub const UNKNOWN_OUTCOME: &str =
     "It may have been sent. Look at the session before you send it again.";
 pub const RESTART_GATEWAY: &str = "Restart Switchboard on this Mac to use this.";
@@ -211,7 +251,7 @@ pub fn older(mac: &str) -> String {
 pub fn setting(reason: SettingReason, value: &str) -> String {
     match reason {
         SettingReason::NotOpen => command(CommandRefusalCode::SessionClosed).into(),
-        SettingReason::NeedsApproval => "Full access needs an approval in Switchboard.".into(),
+        SettingReason::NeedsApproval => "Bypass needs an approval in Switchboard.".into(),
         SettingReason::NotOffered => {
             "This agent no longer offers that. The list is up to date now.".into()
         }
@@ -292,6 +332,19 @@ pub fn files(reason: switchboard_session_payloads::session_client::FileRefusal) 
 pub const BEING_DELIVERED: &str = "This prompt is being sent right now.";
 pub const ALREADY_PLACED: &str = "This prompt was already sent.";
 pub const MESSAGE_TOO_LARGE: &str = "This message is too large to show here.";
+pub fn command_refused(
+    cause: agentstudio_gateway_contract::session_command_wire::CommandRefusalCause,
+) -> &'static str {
+    use agentstudio_gateway_contract::session_command_wire::CommandRefusalCause as Cause;
+    match cause {
+        Cause::NotAdmitted => "This Mac didn't admit the session.",
+        Cause::BadRequest => "The Mac couldn't read the request.",
+        Cause::TicketRequired => "This session needs a ticket.",
+        Cause::NoRoom => "The queue is full.",
+        Cause::IdentityNotCurrent => "This session's identity is no longer current.",
+    }
+}
+
 pub fn not_taken(
     reason: agentstudio_gateway_contract::session_command_wire::CommandNotTakenReason,
     mac: &str,

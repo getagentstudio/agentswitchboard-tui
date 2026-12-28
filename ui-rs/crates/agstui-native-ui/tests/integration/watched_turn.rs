@@ -201,7 +201,7 @@ fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
                     let output=raw.lines().any(|line|line.trim().trim_start_matches('┃').trim()=="STEP7-ALLOW-OK");
                     let keys:&[&str]=match phase {
                         0 if raw.contains("Claude test")=>&["enter"],
-                        1 if raw.contains("Bash · Terminal") && stream.borrow().is_some()=>&["g","o","enter"],
+                        1 if raw.contains("Stopped") && stream.borrow().is_some()=>&["g","o","enter"],
                         2 if submitted.load(Ordering::SeqCst) && raw.contains("Ready")=>{
                             let mut guard=stream.borrow_mut();
                             let follow=guard.as_mut().unwrap();
@@ -218,11 +218,15 @@ fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
                             let follow=guard.as_mut().unwrap();
                             waiting.store(false,Ordering::SeqCst);
                             follow.send(json!({"kind":"approvalsChanged"}));
-                            follow.send(json!({"kind":"sessionItem","item":data["liveScript"][0][1]}));
                             follow.send(json!({"kind":"turnActivity","activity":"ended","turnId":"turn-0"}));
                             &[]
                         }
-                        4 if raw.contains("Ready") && output && !raw.contains("F7 Review requests")=>{
+                        4 if raw.contains("Stopped") && raw.contains("Ready")=>{
+                            assert!(!output && !raw.contains("Running"),"{raw}");
+                            stream.borrow_mut().as_mut().unwrap().send(json!({"kind":"sessionItem","item":data["liveScript"][0][1]}));
+                            &[]
+                        }
+                        5 if !raw.contains("Stopped") && raw.contains("Ready") && output && !raw.contains("F7 Review requests")=>{
                             assert!(!raw.contains("Running") && !raw.contains("Unsupported"),"{raw}");
                             println!("{width} after end: {raw}");
                             let tui = window.upgrade().unwrap();

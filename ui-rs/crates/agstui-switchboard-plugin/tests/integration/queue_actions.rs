@@ -40,6 +40,10 @@ fn queued_session(paused: Option<QueuePauseReason>) -> ActiveSession {
         catalog_notice: None,
         relay_closed: false,
         lost_at_ms: None,
+        closed: false,
+        archived: false,
+        approvals_slow: false,
+        router_unreachable: false,
         unreadable_waiting: None,
         waiting_prompts: vec![
             serde_json::from_value(json!({

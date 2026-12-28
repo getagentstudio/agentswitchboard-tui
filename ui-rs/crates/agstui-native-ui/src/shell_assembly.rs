@@ -118,34 +118,6 @@ fn bind_form_navigation(tui: &Tui) -> Disposer {
     )
 }
 
-// Argument-taking completions normally append a space. Submit the exact bare
-// command through OpenCode's normal slash parser on that first Enter instead.
-fn bind_bare_side_chat(tui: &Tui) -> Disposer {
-    let weak = tui.weak();
-    let submit = weak.clone();
-    tui.keymap.keymap().register_layer(
-        Layer::new()
-            .priority(1)
-            .enabled(Condition::when(move || {
-                weak.upgrade().is_some_and(|tui| {
-                    !tui.dialogs.is_open()
-                        && matches!(&*tui.route(), Route::Session { .. })
-                        && tui.keymap.mode() == "autocomplete"
-                        && tui.textarea.borrow().as_ref().is_some_and(|field| {
-                            tui.app.focused().is_some_and(|focus| focus.is(field))
-                                && field.text() == "/btw"
-                        })
-                })
-            }))
-            .binding(Binding::new("enter").run(move |_| {
-                if let Some(tui) = submit.upgrade() {
-                    tui.keymap.dispatch("prompt.autocomplete.hide", None);
-                    tui.keymap.dispatch("prompt.submit", None);
-                }
-            })),
-    )
-}
-
 // The inline editor consumes Ctrl+C as clear or dismiss. The first press
 // remains its own. Catch a second consecutive press before form key routing.
 fn install_form_exit(app: &App) -> Rc<std::cell::OnceCell<std::rc::Weak<Tui>>> {
@@ -326,7 +298,8 @@ fn run_with_adapter(
             },
         );
         let _form_navigation = bind_form_navigation(&tui);
-        let _bare_side_chat = bind_bare_side_chat(&tui);
+        let _reopen = crate::reopen_chat::bind(&tui, transport.clone());
+        let _slash_commands = crate::slash_commands::bind(&tui, transport.clone());
         let _home_submit = crate::home_submit::install(&tui, transport.clone(), handle.clone());
         let _home_pickers =
             crate::catalog_loading::home_pickers(&tui, transport.clone(), handle.clone());

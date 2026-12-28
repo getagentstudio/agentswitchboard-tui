@@ -48,6 +48,7 @@ enum QueueAction {
 enum Expected {
     Compacted(Option<String>),
     Closed,
+    Reopened,
     Archived,
     Answered(Option<String>),
     ChatClosed,
@@ -210,13 +211,17 @@ fn parse_action(
             };
             Ok((action, Expected::Answered(input.side_chat_id)))
         }
-        ActionRoute::Close | ActionRoute::Archive | ActionRoute::CloseSideChat(_) => {
+        ActionRoute::Close
+        | ActionRoute::Reopen
+        | ActionRoute::Archive
+        | ActionRoute::CloseSideChat(_) => {
             let fields: serde_json::Map<String, Value> =
                 serde_json::from_slice(body).map_err(|_| invalid())?;
             if !fields.is_empty() {
                 return Err(invalid());
             }
             match route {
+                ActionRoute::Reopen => Ok((json!({"kind":"reopenSession"}), Expected::Reopened)),
                 ActionRoute::Close => Ok((json!({"kind":"closeSession"}), Expected::Closed)),
                 ActionRoute::Archive => Ok((json!({"kind":"archiveSession"}), Expected::Archived)),
                 ActionRoute::CloseSideChat(thread) => {
@@ -377,6 +382,12 @@ impl SwitchboardTransport {
                 ),
                 _ => error,
             })?;
+        if let SessionCommandOutcome::Refused { reason } = result.outcome {
+            return Err(action_refusal(
+                route,
+                agstui_projection::router_reason_words::command_refused(reason),
+            ));
+        }
         if let SessionCommandOutcome::NotTaken { reason } = &result.outcome {
             let message = agstui_projection::router_reason_words::not_taken(*reason, &mac);
             return Err(action_refusal(route, &message));
@@ -433,6 +444,14 @@ impl SwitchboardTransport {
                     .and_then(Value::as_str)
                     .filter(|id| !id.is_empty())
                     .ok_or_else(unconfirmed)?;
+                if let Some(a) = self
+                    .lock()
+                    .attachment
+                    .as_mut()
+                    .filter(|a| a.target == target)
+                {
+                    a.labels.compactions.insert(turn.into());
+                }
                 let inbox = proposed.unwrap_or_else(|| format!("msg_{command_id}"));
                 self.emit(
                     "session.inbox.delivered",
@@ -446,11 +465,15 @@ impl SwitchboardTransport {
                     }}),
                 ))
             }
+            Some("reopened") if matches!(expected, Expected::Reopened) => {
+                Ok(json_response(200, json!({"data":{"reopened":true}})))
+            }
             Some("closed") if matches!(expected, Expected::Closed) => {
                 Ok(json_response(200, json!({"data":{"closed":true}})))
             }
             Some("archived") if matches!(expected, Expected::Archived) => {
-                self.lock().archived.insert(target);
+                self.update_screen(|state| state.archived.insert(target));
+                self.attached.send_replace(None);
                 Ok(json_response(200, json!({"data":{"archived":true}})))
             }
             Some("sideChatClosed") if matches!(expected, Expected::ChatClosed) => {
@@ -547,43 +570,6 @@ impl SwitchboardTransport {
     }
 }
 
-fn queue_reply(expected: Expected, command_id: &str, ending: &Value) -> Reply {
-    let unconfirmed = || refusal(409, agstui_projection::router_reason_words::UNKNOWN_OUTCOME);
-    let change = ending.pointer("/change/kind").and_then(Value::as_str);
-    match (expected, change) {
-        (Expected::Queue(QueueAction::SendNow), Some("released"))
-        | (Expected::Queue(QueueAction::Delete), Some("deleted"))
-        | (Expected::Queue(QueueAction::Resume), Some("resumed")) => {
-            Ok(json_response(204, Value::Null))
-        }
-        (Expected::Queue(QueueAction::PullBack), Some("pulledBack")) => {
-            let parts = ending
-                .pointer("/change/parts")
-                .and_then(Value::as_array)
-                .filter(|p| !p.is_empty())
-                .ok_or_else(unconfirmed)?;
-            let mut text = String::new();
-            for part in parts {
-                if part.get("kind").and_then(Value::as_str) == Some("attachment")
-                    && serde_json::from_value::<crate::prompt_files::ReturnedFile>(part.clone())
-                        .is_ok()
-                {
-                    continue;
-                }
-                if part.get("kind").and_then(Value::as_str) != Some("text") {
-                    return Err(conflict("Full prompt body required"));
-                }
-                text.push_str(
-                    part.get("text")
-                        .and_then(Value::as_str)
-                        .ok_or_else(unconfirmed)?,
-                );
-            }
-            Ok(json_response(
-                200,
-                json!({"data":{"command_id":command_id, "text":SanitizedText::sanitize(&text).as_str()}}),
-            ))
-        }
-        _ => Err(unconfirmed()),
-    }
-}
+#[path = "queue_reply.rs"]
+mod queue_reply;
+use queue_reply::queue_reply;

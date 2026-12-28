@@ -3,7 +3,6 @@ use crate::{
     approval_reads::{ApprovalBaseline, ApprovalTrigger},
     assistant_content::{LivePart, live_part},
     execution_record::ExecutionSignal,
-    transcript_rows::message_row,
 };
 use adapter_api::transport::Response;
 use agentstudio_gateway_contract::{
@@ -50,6 +49,7 @@ struct BodyKind {
 }
 
 pub(crate) fn prior_message_row(
+    labels: &crate::answer_labels::AnswerLabels,
     messages: &[ProjectedMessage],
     observation: &Event,
     fallback_ms: u64,
@@ -89,7 +89,7 @@ pub(crate) fn prior_message_row(
     })?;
     Some((
         message.stable_id.clone(),
-        message_row(message, fallback_ms)?,
+        labels.message_row(message, fallback_ms)?,
     ))
 }
 
@@ -146,37 +146,28 @@ impl SwitchboardTransport {
             let mut next = updates.borrow_and_update().clone();
             let mut pause = 1;
             while let Some((generation, target)) = next.take() {
-                if self.relay_is_closed() {
+                let Some(retrying) = self.may_follow(generation, &target) else {
                     break;
-                }
-                let result = tokio::select! {
+                };
+                tokio::select! {
                     _ = updates.changed() => {
                         next = updates.borrow_and_update().clone();
                         pause = 1;
                         continue;
                     }
-                    result = self.observe_session(generation, target.clone()) => result,
+                    _ = async {
+                        let page_missing=retrying && self.recover_page(generation,&target).await.is_err();
+                        self.observe_session(generation, target.clone(),page_missing).await
+                    } => {},
                 };
-                let lost = {
-                    let state = self.lock();
-                    let Some(active) = &state.attachment else {
-                        break;
-                    };
-                    if state.relay_lost.is_some()
-                        || state.generation != generation
-                        || active.target != target
-                        || active.projection.revoked()
-                    {
-                        break;
-                    }
-                    active.lost_at_ms.is_some()
+                let Some(lost) = self.may_follow(generation, &target) else {
+                    break;
                 };
                 if !lost {
-                    if result.is_ok() {
-                        break;
-                    }
                     self.apply_event(generation, Event::Ended(EndReason::Lost))?;
-                    pause = 1;
+                }
+                if !retrying || !lost {
+                    pause = 1
                 }
                 let deadline = self.clock.now().after(Duration::from_secs(pause));
                 tokio::select! {
@@ -193,14 +184,27 @@ impl SwitchboardTransport {
         }
         Ok(())
     }
-    async fn observe_session(&self, generation: u64, target: SessionRef) -> Result<(), String> {
+    async fn observe_session(
+        &self,
+        generation: u64,
+        target: SessionRef,
+        page_missing: bool,
+    ) -> Result<(), String> {
         let mut stream = run_with_budget(
             self.clock.as_ref(),
             METADATA_CALL_BUDGET,
-            self.backend.observe(target),
+            self.backend.observe(target.clone()),
         )
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            if crate::follow_recovery::router_down(&e) {
+                self.note_router_loss(generation);
+            }
+            e.to_string()
+        })?;
+        if page_missing {
+            return Err("Waiting for the newest page".into());
+        }
         // The subscription owns this reader. Switching sessions or losing
         // the stream drops its in-flight request along with the follow.
         let wake = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -211,7 +215,13 @@ impl SwitchboardTransport {
             () = &mut reader => None,
             item = stream.next() => item,
         } {
-            match item.map_err(|e| e.to_string())? {
+            match item.map_err(|e| {
+                if crate::follow_recovery::router_down(&e) {
+                    self.note_router_loss(generation);
+                }
+                e.to_string()
+            })? {
+                gap @ Event::Gap { .. } => return self.apply_event(generation, gap),
                 Event::Result { epoch, records, .. } => {
                     for record in records {
                         self.apply_event(
@@ -225,14 +235,24 @@ impl SwitchboardTransport {
                             },
                         )?;
                     }
-                    self.apply_event(generation, Event::Ended(EndReason::Completed))?;
+                    return self.apply_event(generation, Event::Ended(EndReason::Completed));
                 }
-                Event::Ended(EndReason::Lost) => {
-                    self.apply_event(generation, Event::Ended(EndReason::Lost))?;
-                    break;
+                Event::Ended(reason) => {
+                    if !matches!(reason, EndReason::Lost | EndReason::NotAdmitted) {
+                        self.apply_event(generation, Event::Ended(EndReason::Lost))?;
+                    }
+                    return self.apply_event(generation, Event::Ended(reason));
                 }
                 Event::SnapshotEnd(cursor) => {
+                    let recovered = self.may_follow(generation, &target) == Some(true);
                     self.apply_event(generation, Event::SnapshotEnd(cursor))?;
+                    if recovered {
+                        let owner = self.clone();
+                        let chat = target.clone();
+                        tokio::spawn(async move {
+                            owner.reconcile_chat(generation, chat).await;
+                        });
+                    }
                     let mut state = self.lock();
                     if state.generation == generation
                         && let Some(a) = state.attachment.as_mut()
@@ -262,6 +282,7 @@ impl SwitchboardTransport {
         if matches!(observation, Event::Ended(EndReason::Lost)) {
             a.lost_at_ms.get_or_insert_with(|| self.clock.now_unix_ms());
         } else if matches!(observation, Event::SnapshotEnd(_)) && a.lost_at_ms.take().is_some() {
+            a.router_unreachable = false;
             a.unavailable_reason = None;
             self.emit(
                 "switchboard.observation.restored",
@@ -279,7 +300,8 @@ impl SwitchboardTransport {
             a.queue_approval_refresh();
         }
         let projection = &mut a.projection;
-        let prior_row = prior_message_row(projection.messages(), &observation, fallback_ms);
+        let prior_row =
+            prior_message_row(&a.labels, projection.messages(), &observation, fallback_ms);
         let prior_parts = if matches!(observation, Event::LivePiece { .. }) {
             projection
                 .live_parts()
@@ -302,6 +324,18 @@ impl SwitchboardTransport {
             a.forget_first_page();
         }
         a.release_settled_page();
+        let projection = &a.projection;
+        if !projection.revoked()
+            && matches!(
+                delta,
+                ObservationDelta::RunningTurnChanged { .. }
+                    | ObservationDelta::SnapshotEnded { .. }
+                    | ObservationDelta::StreamEnded { .. }
+                    | ObservationDelta::NeedsFreshCut { .. }
+            )
+        {
+            self.update_tool_activity(a);
+        }
         let projection = &a.projection;
         let signal = if baseline && projection.running_turn_id().is_none() {
             ExecutionSignal::Unchanged

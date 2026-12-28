@@ -21,7 +21,7 @@ use agentstudio_gateway_contract::observation_records::{
 };
 use agstui_driving_core::{BackendError, GatewayBackendPort, ObservationStream};
 
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use serde_json::json;
 use std::sync::{
     Mutex,
@@ -33,6 +33,7 @@ pub struct Gateway {
     pub decisions: Mutex<Vec<ApprovalDecideArguments>>,
     pub sent: Mutex<Vec<String>>,
     pub submitted_actions: Mutex<Vec<serde_json::Value>>,
+    pub finish_follow: std::sync::Arc<tokio::sync::Notify>,
     pub turn: Mutex<Option<String>>,
     pub pages: AtomicUsize,
     pub empty_next_list: std::sync::atomic::AtomicBool,
@@ -120,10 +121,13 @@ impl GatewayBackendPort for Gateway {
                     },
                 },
             };
-            let events: ObservationStream = Box::pin(stream::iter([
-                Ok(turn),
-                Ok(SessionObservation::Ended(EndReason::Continue)),
-            ]));
+            let finish = self.finish_follow.clone();
+            let events: ObservationStream = stream::iter([Ok(turn)])
+                .chain(stream::once(async move {
+                    finish.notified().await;
+                    Ok(SessionObservation::Ended(EndReason::Continue))
+                }))
+                .boxed();
             Ok(events)
         })
     }

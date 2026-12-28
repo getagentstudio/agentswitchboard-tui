@@ -346,20 +346,14 @@ export const refusedActions: Scenario = {
       screen.send("Down", "Enter");
       await rig.logged("archived", offset, /action=archiveSession/);
       await screen.visible("archived", "Session archived");
-      await screen.type("/btw");
-      await screen.visible("btw-command", "/btw");
-      screen.send("Enter");
-      await screen.visible("side-chat", "Ask about this session without interrupting its turn.");
-      const question = "Is this archived?";
+      const question = "/btw Is this archived?";
       await screen.type(question);
       const asked = rig.gatewayLog().length;
       screen.send("Enter");
-      await screen.visible("read-only", "Error: This session is archived.", question);
+      await screen.visible("read-only", "This session is archived.", question);
       const sent = rig.gatewayLog().slice(asked);
       adopted(!/tool=session_command|action=sideChat/.test(sent), "the question was sent");
       await rig.capture(screen, "archived-read-only");
-      screen.send("Escape");
-      await screen.gone("side-chat-closed", "Error: This session is archived.");
     });
     await screen.exitCleanly();
   },

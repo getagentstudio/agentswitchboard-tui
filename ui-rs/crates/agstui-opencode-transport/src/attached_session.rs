@@ -28,10 +28,13 @@ pub(crate) struct Attachment {
     pub walks: u64,
     /// The window holds a search hit's page that no request has carried to the store yet.
     pub jump_published: bool,
+    pub replace_history: bool,
     pub started_live_messages: std::collections::HashSet<String>,
     pub unavailable_reason: Option<String>,
     /// When this attachment opened: the time shown for saved rows that report none.
     pub opened_at_ms: u64,
+    pub approval_slow: bool,
+    pub router_unreachable: bool,
     pub lost_at_ms: Option<u64>,
     /// One queued wake behind any in-flight read. Installed at the follow cut.
     pub approval_wake: Option<std::sync::Arc<tokio::sync::Notify>>,
@@ -66,9 +69,12 @@ impl Attachment {
             first_window: None,
             walks: 0,
             jump_published: false,
+            replace_history: false,
             started_live_messages: Default::default(),
             unavailable_reason: None,
             opened_at_ms,
+            approval_slow: false,
+            router_unreachable: false,
             lost_at_ms: None,
             approval_wake: None,
             pending_approval_read: None,

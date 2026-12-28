@@ -6,13 +6,7 @@ pub(crate) struct ModelDraft {
     picked: Option<String>,
 }
 impl ModelDraft {
-    pub fn observe(
-        &mut self,
-        agent: &str,
-        model: &str,
-        durable: Option<&str>,
-        reported: Option<&str>,
-    ) -> String {
+    pub fn observe(&mut self, agent: &str, model: &str, reported: Option<&str>) -> String {
         if self
             .shown
             .as_ref()
@@ -20,12 +14,13 @@ impl ModelDraft {
         {
             if Some(model) == reported {
                 self.picked = None;
-            } else if Some(model) != durable {
+            } else {
                 self.picked = Some(model.to_owned());
             }
         }
         let display = self.picked.as_deref().or(reported).unwrap_or(model);
-        self.shown = Some((agent.into(), display.into()));
+        // A requested display can be absent from the local catalog until its next sync.
+        self.shown = Some((agent.into(), model.into()));
         display.into()
     }
 
@@ -35,3 +30,7 @@ impl ModelDraft {
             .filter(|pick| pick != "default" && Some(pick.as_str()) != current)
     }
 }
+
+#[cfg(test)]
+#[path = "model_draft_test.rs"]
+mod tests;

@@ -35,6 +35,8 @@ struct Content {
     text: String,
 }
 
+pub(crate) const ROUTER_UNREACHABLE: &str = "Router unreachable";
+
 pub(crate) fn decode_result<R: DeserializeOwned>(wire: &[u8], id: &str) -> Result<R, BackendError> {
     let (error, raw) = checked_content(wire, id)?;
     if error {
@@ -42,6 +44,12 @@ pub(crate) fn decode_result<R: DeserializeOwned>(wire: &[u8], id: &str) -> Resul
         return Err(transport(
             match failure.get("kind").and_then(Value::as_str) {
                 Some("notFound") => "session not found",
+                Some("unavailable")
+                    if failure.get("message").and_then(Value::as_str)
+                        == Some(ROUTER_UNREACHABLE) =>
+                {
+                    ROUTER_UNREACHABLE
+                }
                 Some("unavailable") => "session unavailable",
                 _ => "gateway refused the request",
             },
@@ -64,6 +72,11 @@ pub(crate) fn capability_reply(
     if value.get("mcpResult").and_then(Value::as_str) == Some("error") {
         match value.get("kind").and_then(Value::as_str) {
             Some("notFound") => return Ok(Err("refused".into())),
+            Some("unavailable")
+                if value.get("message").and_then(Value::as_str) == Some(ROUTER_UNREACHABLE) =>
+            {
+                return Err(transport(ROUTER_UNREACHABLE));
+            }
             Some("unavailable") => return Ok(Err("unavailable".into())),
             _ => {}
         }

@@ -266,8 +266,8 @@ test("live-claude distinguishes the approval preview, shell result and final idl
 
 test("the signed watched-turn set covers each transition on all three grids", () => {
   const names = selectScenarios(["watched-turn"]).map(({ name }) => name);
-  expect(names).toHaveLength(15);
-  for (const scenario of ["approval-while-watching", "approval-after-new", "turn-from-outside", "reconnect-during-turn", "compact-after-end"]) {
+  expect(names).toHaveLength(18);
+  for (const scenario of ["approval-while-watching", "approval-after-new", "turn-from-outside", "router-restart", "reconnect-during-turn", "compact-after-end"]) {
     for (const grid of ["120x36", "80x30", "48x24"]) expect(names).toContain(scenario + "-" + grid);
   }
 });

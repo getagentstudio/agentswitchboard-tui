@@ -2,7 +2,7 @@
 //!
 //! Saved items that arrive during a fresh cut join the new window when it publishes. The
 //! store learns of them from the page it asked for, except when that page is an older one.
-use crate::{SwitchboardTransport, attached_session::Attachment, transcript_rows::message_row};
+use crate::{SwitchboardTransport, attached_session::Attachment};
 use agentstudio_gateway_contract::session_read_wire::DecimalPosition;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -29,7 +29,9 @@ impl ShownMessages {
             rows: messages
                 .iter()
                 .filter_map(|message| {
-                    let row = message_row(message, attachment.opened_at_ms)?;
+                    let row = attachment
+                        .labels
+                        .message_row(message, attachment.opened_at_ms)?;
                     Some((message.stable_id.clone(), row))
                 })
                 .collect(),

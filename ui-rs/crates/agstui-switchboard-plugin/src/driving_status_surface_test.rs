@@ -1,4 +1,4 @@
-use super::{CHECK, LATEST, RECONNECT, RESTORE, STOP, label, recoverable};
+use super::{CHECK, LATEST, RECONNECT, RESTORE, STOP, command_status::label, recoverable};
 use crate::{
     PluginAction, ScreenSnapshot,
     fixture::{Fixture, active},
@@ -168,6 +168,7 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
         assert_eq!(label(&life, false), wide);
         assert_eq!(label(&life, true), narrow);
         let mut session = active();
+        let notified = matches!(life, Life::Wire(Outcome::Refused { .. }));
         session.commands.push(command(life));
         let fixture = Fixture::new(ScreenSnapshot {
             active: Some(session),
@@ -177,7 +178,13 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
             let view = fixture.view("switchboard.status", grid);
             assert_eq!(
                 crate::fixture::text(&view),
-                if grid.0 <= 48 { narrow } else { wide }
+                if notified {
+                    ""
+                } else if grid.0 <= 48 {
+                    narrow
+                } else {
+                    wide
+                }
             );
         }
         fixture.command(CHECK);
@@ -478,7 +485,7 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
     assert!(labels().is_empty());
     update(failed("timeout"), false);
     fixture.handle.state().interaction().reconnect = Some(active().target);
-    assert_eq!(labels(), ["Refresh · Reconnect"]);
+    assert_eq!(labels(), ["F8 Refresh · Reconnect"]);
     fixture.handle.state().finish_reconnect(&active().target);
     assert_eq!(labels(), ["F7 Requests not readable"]);
     update(

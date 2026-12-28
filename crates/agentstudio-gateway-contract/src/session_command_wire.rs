@@ -32,6 +32,7 @@ pub fn is_long_session_command(request: &Map<String, Value>) -> bool {
             "compactSession"
                 | "forkSession"
                 | "closeSession"
+                | "reopenSession"
                 | "archiveSession"
                 | "sideChat"
                 | "closeSideChat"

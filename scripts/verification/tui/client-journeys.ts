@@ -224,12 +224,17 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
           await screen.visible("reason","is older");
         } else if (state === "agent-command" || state === "agent-skill") {
           if (state === "agent-skill") {
-            await screen.type("@code-review");
-            await screen.visible("skill","code-review","skill");
+            await screen.type("/echo");
             screen.send("Enter");
+            await screen.visible("unknown", "No command or skill called /echo.", "/echo");
+            adopted(!rig.gatewayLog().slice(offset).includes("action=autoPrompt"), "an unknown slash command was sent");
+            screen.send("BSpace","BSpace","BSpace","BSpace","BSpace");
+            await screen.type("/code-review");
+            await screen.visible("skill", "/code-review");
             await submit(" review this");
           } else await submit("/review-diff review this");
           await rig.logged("slash prompt",offset,/action=autoPrompt/);
+          adopted((rig.gatewayLog().slice(offset).match(/action=autoPrompt/g) ?? []).length === 1, "slash sent more than once");
           await screen.visible("slash",state === "agent-skill"?"/code-review review this":"/review-diff review this");
           // The running spinner never settles. Capture the asserted live frame.
           await rig.capture(screen,state,true);

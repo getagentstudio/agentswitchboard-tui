@@ -37,6 +37,8 @@ pub(crate) struct Screen {
     pub focused: Option<SessionRef>,
     pub executions: HashMap<String, SessionExecution>,
     pub names: crate::session_names::SessionNames,
+    pub undelivered: std::collections::VecDeque<(SessionRef, String)>,
+    pub closed: std::collections::HashSet<SessionRef>,
     pub archived: std::collections::HashSet<SessionRef>,
     pub(crate) focus_sequence: u64,
     pub(crate) pending_focus: Option<(String, u64)>,
