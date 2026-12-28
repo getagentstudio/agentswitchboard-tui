@@ -21,7 +21,7 @@ impl From<&SessionPosition> for HistoryScope {
     }
 }
 
-#[derive(Default, Debug, Eq, PartialEq)]
+#[derive(Clone, Default, Debug, Eq, PartialEq)]
 pub(crate) struct RetainedWindow {
     pub messages: Vec<ProjectedMessage>,
     places: BTreeMap<String, ItemPlace>,

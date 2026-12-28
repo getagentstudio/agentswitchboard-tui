@@ -164,6 +164,12 @@ fn open_window(choice: Choice, reopen: bool) {
                             | Choice::PickAgain
                             | Choice::Effort => {
                                 assert_eq!(tui.local.variant().as_deref(), Some("high"));
+                                if choice == Choice::Default {
+                                    for next in ["xhigh", "max", "low", "medium", "high"] {
+                                        tui.keymap.dispatch("variant.cycle", None);
+                                        assert_eq!(tui.local.variant().as_deref(), Some(next));
+                                    }
+                                }
                                 tui.keymap.dispatch("variant.list", None);
                             }
                             Choice::Unlisted

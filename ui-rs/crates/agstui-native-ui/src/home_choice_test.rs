@@ -155,7 +155,26 @@ fn history(count: usize, folder: bool, returns: bool) {
                                 .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
                         });
                     }
-                    7 if screen.contains("Transcript ses_two") => {
+                    7 if !returns && screen.contains("Opus isn't offered now") => {
+                        assert!(
+                            calls
+                                .lock()
+                                .unwrap()
+                                .home
+                                .as_ref()
+                                .unwrap()
+                                .creates
+                                .is_empty()
+                        );
+                        assert_eq!(ui.textarea.borrow().as_ref().unwrap().text(), "go");
+                        phase = 8;
+                        cx.app().defer(|cx| {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
+                        });
+                    }
+                    7 | 8 if screen.contains("Transcript ses_two") => {
+                        assert_eq!(phase, if returns { 7 } else { 8 });
                         let calls = calls.lock().unwrap();
                         let peer = calls.home.as_ref().unwrap();
                         assert_eq!(peer.creates.len(), 1);

@@ -12,6 +12,8 @@ use hegel::{Hegel, generators as draw};
 use std::sync::{Arc, atomic::Ordering::SeqCst};
 use tokio::sync::{Notify, mpsc};
 
+#[path = "follow_clock_test.rs"]
+mod follow_clock;
 fn follow(running: bool) -> (mpsc::UnboundedSender<Event>, ObservationStream) {
     let (tx, rx) = mpsc::unbounded_channel();
     let cursor = Cursor {
@@ -79,9 +81,9 @@ const BRANCHES: [&str; 18] = [
     "unsupported",
 ];
 
-async fn history(actions: &[usize], mut mark: impl FnMut(usize)) {
+async fn history(actions: &[usize], unsupported: bool, mut mark: impl FnMut(usize)) {
     let (mut source, b) = setup();
-    let clock = Arc::new(ManualLinkClock::new());
+    let clock = Arc::new(follow_clock::FollowClock::default());
     source.clock = clock.clone();
     open(&source).await;
     let target = source.lock().focused.clone().unwrap();
@@ -99,6 +101,9 @@ async fn history(actions: &[usize], mut mark: impl FnMut(usize)) {
         ($phase:expr) => {{
             assert!(poll!(&mut task).is_pending());
             assert_eq!(phase(&source), $phase, "{actions:?}");
+            if $phase == Phase::Lost {
+                clock.assert_lost(false);
+            }
         }};
     }
     expect_phase!(Phase::Live);
@@ -243,7 +248,6 @@ async fn history(actions: &[usize], mut mark: impl FnMut(usize)) {
         expect_phase!(Phase::Lost);
         model = Phase::Lost;
     }
-    let unsupported = actions.last() == Some(&11);
     b.approval_replies
         .lock()
         .unwrap()
@@ -294,7 +298,8 @@ fn recovery_histories_converge_when_the_server_becomes_quiet() {
         let actions = (0..24)
             .map(|_| case.draw(draw::integers::<usize>().max_value(11)))
             .collect::<Vec<_>>();
-        runtime.block_on(history(&actions, |i| {
+        let unsupported = case.draw(draw::booleans());
+        runtime.block_on(history(&actions, unsupported, |i| {
             reach.mark(BRANCHES[i]);
             counts[i] += 1;
         }));
@@ -310,7 +315,7 @@ fn recovery_histories_converge_when_the_server_becomes_quiet() {
 async fn every_return_step_times_out_and_retries_without_a_key() {
     for step in ["dial", "snapshot", "page", "approvals", "unavailable"] {
         let (mut source, b) = setup();
-        let clock = Arc::new(ManualLinkClock::new());
+        let clock = Arc::new(follow_clock::FollowClock::default());
         source.clock = clock.clone();
         open(&source).await;
         let target = source.lock().focused.clone().unwrap();
@@ -321,6 +326,7 @@ async fn every_return_step_times_out_and_retries_without_a_key() {
         let task = source.follow_sessions(updates);
         tokio::pin!(task);
         assert!(poll!(&mut task).is_pending());
+        clock.assert_lost(false);
         let (before, first) = if step == "snapshot" {
             let (tx, rx) = mpsc::unbounded_channel();
             let quiet: ObservationStream = stream::unfold(rx, |mut rx| async move {
@@ -352,6 +358,9 @@ async fn every_return_step_times_out_and_retries_without_a_key() {
                 Phase::Returning
             };
             assert_eq!(phase(&source), expected, "{step}");
+            if step == "dial" {
+                clock.assert_lost(true);
+            }
             let budget = if step == "approvals" {
                 Duration::from_secs(5)
             } else {
@@ -386,6 +395,7 @@ async fn every_return_step_times_out_and_retries_without_a_key() {
             continue;
         }
         assert_eq!(phase(&source), Phase::Lost, "{step}");
+        clock.assert_lost(false);
         b.hold_page.store(false, SeqCst);
         b.hold_dial.store(false, SeqCst);
         let (_after, healthy) = follow(false);

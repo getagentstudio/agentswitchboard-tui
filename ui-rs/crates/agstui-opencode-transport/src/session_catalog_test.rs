@@ -9,6 +9,30 @@ use serde_json::json;
 const HOME_MAC: &str = "m";
 const OTHER_MAC: &str = "01a2a0dd-0000-7000-8000-0000000000b2";
 
+#[tokio::test]
+async fn a_late_catalog_read_cannot_mask_a_missing_home_mac() {
+    let (transport, _) = setup_with_backend(Backend {
+        directory: Some(
+            serde_json::from_value(json!({"sessions":[],"machines":[],"workspaces":[]})).unwrap(),
+        ),
+        ..Default::default()
+    });
+    assert!(transport.refresh_sessions().await);
+    assert_eq!(
+        transport.prompt_loss_reason(None).as_deref(),
+        Some(crate::DISCONNECTED)
+    );
+    get(&transport, "agent").await;
+    assert_eq!(
+        transport.catalog_notice().as_deref(),
+        Some(crate::READ_FAILED)
+    );
+    assert_eq!(
+        transport.prompt_loss_reason(None).as_deref(),
+        Some(crate::DISCONNECTED)
+    );
+}
+
 fn elsewhere(session: &str) -> ListedSession {
     serde_json::from_value(json!({
         "sessionId":session, "machineId":OTHER_MAC, "title":"Elsewhere",

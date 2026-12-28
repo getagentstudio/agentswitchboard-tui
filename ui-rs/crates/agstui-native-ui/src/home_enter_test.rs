@@ -509,9 +509,8 @@ fn carry_case(missing: bool, odd: bool) {
                 let ui = weak.upgrade().unwrap();
                 if scheduled
                     || ui.textarea.borrow().is_none()
-                    || (odd
-                        && (!frame.text().contains("Transcript ses_one")
-                            || !ui.local.catalog_ready()))
+                    || !frame.text().contains("Transcript ses_one")
+                    || (odd && !ui.local.catalog_ready())
                 {
                     return;
                 }
