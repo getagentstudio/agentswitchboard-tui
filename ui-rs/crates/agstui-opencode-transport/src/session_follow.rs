@@ -131,7 +131,7 @@ impl SwitchboardTransport {
                         && let Some(a) = state.attachment.as_mut()
                     {
                         a.pending_approval_read = None;
-                        a.approval_wake = Some(wake.clone());
+                        a.approval_wake = Some(std::sync::Arc::downgrade(&wake));
                         if !a.projection.approvals_fenced() {
                             a.queue_approval_refresh();
                         }

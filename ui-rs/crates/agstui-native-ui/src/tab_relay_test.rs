@@ -5,6 +5,7 @@ pub(super) async fn serve_tabs(
 ) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut follow = None;
+    let mut late_directory = None;
     let mut requests = std::collections::HashMap::<u32, Vec<u8>>::new();
     while let Ok(id) = relay.read_u32_le().await {
         let op = relay.read_u8().await.unwrap();
@@ -58,6 +59,18 @@ pub(super) async fn serve_tabs(
         }
         if reply.contains("text/event-stream") {
             follow = Some(id);
+        }
+        if let Some(outage) = calls.lock().unwrap().outage.as_mut() {
+            if outage.hold_list {
+                outage.hold_list = false;
+                late_directory = Some(frame);
+                continue;
+            }
+            if rpc["params"]["name"] == "session_command_submit"
+                && let Some(late) = late_directory.take()
+            {
+                frame.extend(late);
+            }
         }
         let update = {
             let mut peer = calls.lock().unwrap();

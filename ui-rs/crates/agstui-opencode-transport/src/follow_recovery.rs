@@ -30,6 +30,7 @@ impl SwitchboardTransport {
             ChatConnection,
             u64,
             Option<&agstui_projection::ChatState>,
+            Option<&SessionRef>,
         ) -> R,
     ) -> R {
         let state = self.lock();
@@ -42,6 +43,7 @@ impl SwitchboardTransport {
                 .focused
                 .as_ref()
                 .and_then(|target| state.chats.get(target)),
+            state.focused.as_ref(),
         )
     }
     pub fn router_unreachable(&self) -> bool {
@@ -210,7 +212,7 @@ impl SwitchboardTransport {
             a.replace_history = true;
         }
         a.replayed_end = replayed_end;
-        a.approval_wake = Some(wake.clone());
+        a.approval_wake = Some(std::sync::Arc::downgrade(wake));
         a.pending_approval_read = None;
         self.update_tool_activity(a, ChatConnection::Live);
         let running = a.projection.running_turn_id().is_some();

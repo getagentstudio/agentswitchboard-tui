@@ -153,13 +153,13 @@ impl SwitchboardTransport {
                 let deadline = self.clock.now().after(Duration::from_secs(pause));
                 tokio::select! {
                     biased;
-                    ()=wake.notified()=>{},
+                    ()=wake.notified()=>false,
                     ()=self.clock.sleep_until(deadline)=>{
                         if !self.requests_unreadable(){continue;}
                         pause=(pause*2).min(30);
+                        true
                     }
                 }
-                false
             } else if let Some((_, index)) = &retry
                 && let Some(seconds) = PAUSES.get(*index)
             {
@@ -186,7 +186,12 @@ impl SwitchboardTransport {
                     return;
                 };
                 let _ = wake.notified().now_or_never();
-                if let Some(ApprovalTrigger::Hint(before)) = active.pending_approval_read.take() {
+                let trigger = active.pending_approval_read.take();
+                // A failed manual read wakes this loop only to arm its backoff.
+                if !timer && trigger.is_none() {
+                    continue;
+                }
+                if let Some(ApprovalTrigger::Hint(before)) = trigger {
                     // During a repeat, either request could explain the next change.
                     let baseline = if retry.is_some() {
                         ApprovalBaseline::NotKnown
@@ -256,16 +261,27 @@ impl SwitchboardTransport {
     }
 
     async fn join_approval_read(&self, target: &SessionRef, seen: u64) {
-        let revision = {
+        let (revision, follow) = {
             let state = self.lock();
             if state.focused.as_ref() != Some(target) {
                 return;
             }
-            state.focus_revision.clone()
+            (
+                state.focus_revision.clone(),
+                state
+                    .attachment
+                    .as_ref()
+                    .and_then(|a| a.approval_wake.clone()),
+            )
         };
         // A read that began between opening the dialog and dispatching
         // this action also answers the person who pressed F7.
         let _refresh = self.approval_refresh.lock().await;
+        // The event stream owns the read. If it closed while this task
+        // waited, its cancellation must not dispatch another request.
+        if follow.is_some_and(|wake| wake.upgrade().is_none()) {
+            return;
+        }
         if self
             .lock()
             .core
@@ -383,6 +399,14 @@ impl SwitchboardTransport {
                     generation: current,
                 }) = state.core.approvals(&target).map(|s| &s.state)
                 else {
+                    if matches!(kind, ApprovalRead::List | ApprovalRead::Forms)
+                        && let Some(wake) = state
+                            .attachment
+                            .as_ref()
+                            .and_then(|a| a.approval_wake.as_ref()?.upgrade())
+                    {
+                        wake.notify_one();
+                    }
                     return Err(refusal(502, "approvals unavailable"));
                 };
                 if *current != generation {

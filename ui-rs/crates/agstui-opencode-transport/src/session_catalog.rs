@@ -9,6 +9,27 @@ use agentstudio_gateway_contract::{
 use agstui_driving_core::SessionListViewState;
 
 impl Screen {
+    // A directory refresh is discovery. Only the row that actually supplied
+    // this accepted focus can stand in for it during a failed or incomplete read.
+    pub(crate) fn accepted_row(&self, id: &str) -> Option<&ListedSession> {
+        let target = self
+            .focused
+            .as_ref()
+            .filter(|target| target.session_id == id)?;
+        if self.is_archived(target)
+            || self
+                .attachment
+                .as_ref()
+                .is_some_and(|a| a.target != *target || a.projection.revoked())
+        {
+            return None;
+        }
+        self.selection
+            .last
+            .as_ref()
+            .filter(|row| row.session_id == id && row.endpoint.as_ref() == Some(&target.endpoint))
+    }
+
     pub(crate) fn listed_info(&self, session: &ListedSession) -> serde_json::Value {
         let mut info = crate::opencode_transport::session_info(
             session,
@@ -23,6 +44,11 @@ impl Screen {
             && target.session_id == session.session_id
             && session.endpoint.as_ref() == Some(&target.endpoint)
         {
+            if let Some(title) = self.known(target)
+                && let Some(field) = info.get_mut("title")
+            {
+                *field = title.into();
+            }
             self.selection.describe(target, &mut info);
         }
         info
@@ -177,8 +203,7 @@ impl SwitchboardTransport {
         self.notify_change();
     }
 
-    // Loading temporarily hides the rows. Only a settled list can tell us
-    // that the destination is gone. A closed relay is conclusive on its own.
+    // Home depends on the directory. An accepted chat depends on its attachment.
     pub fn prompt_loss_reason(&self, session: Option<&str>) -> Option<String> {
         let connection = self.connection();
         if connection.relay_closed() || (session.is_some() && !connection.live()) {
@@ -189,6 +214,11 @@ impl SwitchboardTransport {
         }
         let missing = {
             let state = self.lock();
+            if let Some(id) = session
+                && state.accepted_row(id).is_some()
+            {
+                return None;
+            }
             match state.core.session_list() {
                 SessionListViewState::Loaded { sessions, .. } => match session {
                     Some(id) => !sessions.iter().any(|row| {
@@ -270,27 +300,27 @@ impl SwitchboardTransport {
         }
     }
 
-    // A list refresh hides all rows while Loading. Resolve the focused
-    // session after that refresh, just as a foreground metadata read does.
+    // Only a change of focus can supersede the accepted row.
     pub async fn settled_focused_info(
         &self,
         id: &str,
     ) -> Option<adapter_api::generated::SessionInfo> {
-        let _navigation = self.session_navigation.lock().await;
+        self.wait_for_focus(id).await;
         self.focused_info(id)
     }
 
     /// The authoritative selection and location before the session composer mounts.
     pub fn focused_info(&self, id: &str) -> Option<adapter_api::generated::SessionInfo> {
-        let (target, session) = self.listed(id).ok()?;
-        if self.lock().focused.as_ref() != Some(&target) {
-            return None;
-        }
-        serde_json::from_value(self.listed_info(&session)).ok()
+        let state = self.lock();
+        let row = state.accepted_row(id)?;
+        serde_json::from_value(state.listed_info(row)).ok()
     }
     /// The Mac that holds the focused session or its only matching listing.
     pub fn session_machine(&self, id: &str) -> Option<String> {
         let state = self.lock();
+        if let Some(row) = state.accepted_row(id) {
+            return Some(row.machine_id.clone());
+        }
         let SessionListViewState::Loaded { sessions, .. } = state.core.session_list() else {
             return None;
         };

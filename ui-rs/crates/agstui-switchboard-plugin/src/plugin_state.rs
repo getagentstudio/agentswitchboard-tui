@@ -157,41 +157,49 @@ impl ScreenSnapshot {
         filters: SessionListArguments,
         machine_filter: Option<String>,
     ) -> Self {
-        let active = core
+        let accepted = core
             .active_focus()
-            .filter(|_| matches!(core.focus_result(), Some(Ok(result)) if result.accepted))
-            .map(|target| ActiveSession {
-                target: target.clone(),
-                approvals: core.approvals(target).cloned(),
-                closed: false,
-                archived: false,
-                approvals_slow: false,
+            .filter(|_| matches!(core.focus_result(),Some(Ok(result)) if result.accepted));
+        Self::from_accepted_focus(core, filters, machine_filter, accepted)
+    }
+    pub fn from_accepted_focus(
+        core: &DrivingCore,
+        filters: SessionListArguments,
+        machine_filter: Option<String>,
+        accepted: Option<&SessionRef>,
+    ) -> Self {
+        let active = accepted.map(|target| ActiveSession {
+            target: target.clone(),
+            approvals: core.approvals(target).cloned(),
+            closed: false,
+            archived: false,
+            approvals_slow: false,
 
-                connection: Default::default(),
-                live_revision: 0,
-                transcript_ready: false,
-                pending: core
-                    .pending_decisions()
-                    .values()
-                    .filter(|p| p.key.target == *target)
-                    .cloned()
-                    .collect(),
-                commands: core
-                    .commands()
-                    .values()
-                    .filter(|c| c.target == *target)
-                    .cloned()
-                    .collect(),
-                catalog_notice: None,
+            connection: Default::default(),
+            live_revision: 0,
+            transcript_ready: false,
+            pending: core
+                .pending_decisions()
+                .values()
+                .filter(|p| p.key.target == *target)
+                .cloned()
+                .collect(),
+            commands: core
+                .commands()
+                .values()
+                .filter(|c| c.target == *target)
+                .cloned()
+                .collect(),
+            catalog_notice: None,
 
-                unreadable_waiting: None,
-                waiting_prompts: vec![],
-                queue_paused: None,
-                turn_unresolved: false,
-                running_turn_id: None,
-                newer_trimmed: false,
-                newest_too_large: false,
-            });
+            unreadable_waiting: None,
+            waiting_prompts: vec![],
+            queue_paused: None,
+            turn_unresolved: false,
+            running_turn_id: None,
+            newer_trimmed: false,
+            newest_too_large: false,
+        });
         Self {
             background: Default::default(),
             fork_parent: None,
