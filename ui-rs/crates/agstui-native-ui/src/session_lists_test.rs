@@ -13,7 +13,9 @@ enum Send {
 }
 
 fn delayed(initial: u8, send: Send) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let runtime = app.runtime();
     let (stream, relay) = tokio::io::duplex(65536);
     let calls = Arc::new(Mutex::new(TabCalls {

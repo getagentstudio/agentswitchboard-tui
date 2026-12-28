@@ -25,13 +25,15 @@ fn target() -> Value {
     json!({"sessionId": relay_server::SESSION,"endpoint":{"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"}})
 }
 pub(super) struct Peer {
+    proxy: opentui::app::AppProxy,
     choice: Choice,
     pub(super) settings: usize,
     pub(super) prompts: usize,
 }
 impl Peer {
-    pub(super) fn new(choice: Choice) -> Self {
+    pub(super) fn new(choice: Choice, proxy: opentui::app::AppProxy) -> Self {
         Self {
+            proxy,
             choice,
             settings: 0,
             prompts: 0,
@@ -127,6 +129,11 @@ impl relay_server::Script for Peer {
             "session_command_submit" => {
                 self.prompts += 1;
                 assert_eq!(args["request"]["action"]["parts"][0]["text"], "go");
+                assert!(
+                    self.proxy
+                        .send(relay_server::PromptSeen(self.prompts))
+                        .is_ok()
+                );
                 Some(
                     json!({"commandId":args["request"]["requestId"],"outcome":{"kind":"onRecord","receipt":1}}),
                 )

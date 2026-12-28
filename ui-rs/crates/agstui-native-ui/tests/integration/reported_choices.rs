@@ -97,6 +97,11 @@ impl relay_server::Script for Peer {
                     args["request"]["action"]["parts"][0]["text"],
                     self.prompts.to_string()
                 );
+                assert!(
+                    self.proxy
+                        .send(relay_server::PromptSeen(self.prompts))
+                        .is_ok()
+                );
                 json!({"commandId":args["request"]["requestId"],"outcome":{"kind":"onRecord","receipt":self.prompts}})
             }
             _ => return None,
@@ -106,7 +111,10 @@ impl relay_server::Script for Peer {
 
 #[test]
 fn newer_reports_reach_the_composer_without_overriding_a_pick() {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
+    let sent = relay_server::prompt_count(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
     let changed = Arc::new(AtomicBool::new(false));
     let mut peer = Peer {
@@ -171,11 +179,11 @@ fn newer_reports_reach_the_composer_without_overriding_a_pick() {
                     }
                     4 if raw.contains("Search agents") => &["m","a","n","u","a","l","enter"],
                     5 if raw.contains("Claude · Manual") && !open => &["1","enter"],
-                    6 if ready && raw.contains("Claude · Manual · Haiku") => {
+                    6 if sent.get()==1 && ready && raw.contains("Claude · Manual · Haiku") => {
                         println!("updated {raw}");
                         &["2","enter"]
                     }
-                    7 if ready && tui.textarea.borrow().as_ref().is_some_and(|a|a.text().is_empty()) => {
+                    7 if sent.get()==2 && ready && tui.textarea.borrow().as_ref().is_some_and(|a|a.text().is_empty()) => {
                         follow.send(json!({"kind":"turnActivity","activity":"running","turnId":"two"}));
                         &[]
                     }
@@ -206,7 +214,7 @@ fn newer_reports_reach_the_composer_without_overriding_a_pick() {
                         &[]
                     }
                     13 if ready => &["3","enter"],
-                    14 if reported.as_deref()==Some("opus") && ready => {
+                    14 if sent.get()==3 && reported.as_deref()==Some("opus") && ready => {
                         seen.set(true);
                         cx.quit();
                         return;

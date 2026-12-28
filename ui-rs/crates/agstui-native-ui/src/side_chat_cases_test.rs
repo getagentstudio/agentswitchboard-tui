@@ -149,3 +149,8 @@ pub(super) fn assert_calls(calls: &TabCalls, case: Case, reopen: bool, refuse_re
     assert_eq!(calls.actions[2]["kind"], "autoPrompt");
     assert!(calls.actions[2].to_string().contains("quick question"));
 }
+
+#[test]
+fn reopening_waits_for_the_return_page_before_replaying_enter() {
+    exercise(Case::ReopenPage);
+}

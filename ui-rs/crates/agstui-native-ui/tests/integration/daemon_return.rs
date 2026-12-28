@@ -115,7 +115,9 @@ impl relay_server::Script for Peer {
     }
 }
 fn exercise(turn: Turn, seconds: u64) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
     let timer = Arc::new(Outage {
         clock: ManualLinkClock::new(),

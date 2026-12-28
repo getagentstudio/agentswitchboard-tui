@@ -77,15 +77,17 @@ impl relay_server::Script for Peer {
 }
 #[test]
 fn reconnect_never_draws_two_histories_in_a_native_frame() {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let proxy = app.proxy();
     let (ui, relay) = UnixStream::pair().unwrap();
     let server = std::thread::spawn(move || {
         let mut peer = Peer {
-            proxy,
+            proxy: proxy.clone(),
             pages: 0,
             watches: 0,
-            choices: super::selection_relay::Peer::new(super::selection_relay::Choice::Open),
+            choices: super::selection_relay::Peer::new(super::selection_relay::Choice::Open, proxy),
         };
         relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
         peer

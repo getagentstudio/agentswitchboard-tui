@@ -21,6 +21,7 @@ struct State {
     released: bool,
     frames: Vec<Vec<u8>>,
     writer: Option<UnixStream>,
+    held_tool: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -63,12 +64,12 @@ impl ListGate {
     }
     pub fn reply(&self, relay: &mut UnixStream, name: &str, frame: Option<Vec<u8>>) -> bool {
         let mut state = self.state.lock().unwrap();
-        if name == self.name {
+        if name == state.held_tool.unwrap_or(self.name) {
             if !state.arrived {
                 state.arrived = true;
                 let _ = self.proxy.send(ListArrived);
             }
-            if self.order == Order::KeysFirst && !state.released {
+            if (state.held_tool.is_some() || self.order == Order::KeysFirst) && !state.released {
                 if let Some(bytes) = frame {
                     state.writer = Some(relay.try_clone().unwrap());
                     state.frames.push(bytes);
@@ -77,6 +78,13 @@ impl ListGate {
             }
         }
         frame.is_none_or(|data| relay.write_all(&data).is_ok())
+    }
+    pub fn hold_next(&self, tool: &'static str) {
+        let mut state = self.state.lock().unwrap();
+        assert!(state.released && state.frames.is_empty());
+        state.held_tool = Some(tool);
+        state.arrived = false;
+        state.released = false;
     }
     pub fn release(&self) {
         let mut state = self.state.lock().unwrap();

@@ -67,6 +67,7 @@ dependencies = [
  "agstui-driving-core",
  "agstui-opencode-transport",
  "agstui-switchboard-plugin",
+ "base64 0.23.1",
  "futures-timer",
  "futures-util",
  "hegeltest",

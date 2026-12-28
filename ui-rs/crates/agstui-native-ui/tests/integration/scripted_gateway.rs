@@ -222,7 +222,9 @@ pub fn run_at_size(
     options: opentui::app::HeadlessOptions,
     mut step: impl FnMut(&str) -> bool + 'static,
 ) -> String {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(options).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let runtime = app.runtime();
     let transport = Arc::new(
         SwitchboardTransport::new(

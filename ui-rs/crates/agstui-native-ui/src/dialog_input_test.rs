@@ -14,18 +14,26 @@ fn shell(
         Arc<ManualLinkClock>,
     ),
 ) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(opentui::app::HeadlessOptions {
         width: 120,
         height: 36,
         ..Default::default()
     })
     .unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let runtime = app.runtime();
     let (stream, relay) = tokio::io::duplex(65536);
     let calls = Arc::new(Mutex::new(calls));
     let peer = runtime.spawn(serve_tabs(relay, calls.clone()));
     let (mux, driver) = Fd3MuxClient::new(stream);
-    let clock = Arc::new(ManualLinkClock::new());
+    let clock = calls
+        .lock()
+        .unwrap()
+        .activity
+        .as_ref()
+        .map(|script| script.clock.clone())
+        .unwrap_or_default();
     let client = Arc::new(
         SwitchboardTransport::new(
             Arc::new(Fd3GatewayBackend::new(Arc::new(Fd3HttpClient::new(mux)))),
@@ -192,7 +200,10 @@ fn background_wait_has_a_distinct_sign_and_ctrl_c_exits_after_picker_close() {
     let finished = sent.clone();
     shell(
         TabCalls {
-            samples: Some(4),
+            activity: Some(super::background_tabs::ActivityScript::new(
+                Arc::default(),
+                super::background_tabs::Timeline::InitiallyUnknown,
+            )),
             no_approvals: true,
             ..Default::default()
         },
@@ -210,7 +221,7 @@ fn background_wait_has_a_distinct_sign_and_ctrl_c_exits_after_picker_close() {
                     }
                     1 if shown.contains("Transcript ses_two")
                         && tabs.contains("– ses_one")
-                        && calls.lock().unwrap().samples == Some(5) =>
+                        && calls.lock().unwrap().activity.as_ref().unwrap().reads > 0 =>
                     {
                         assert!(!tabs.contains('?'), "{tabs}");
                         clock.advance(std::time::Duration::from_secs(4));
@@ -243,7 +254,9 @@ fn background_wait_has_a_distinct_sign_and_ctrl_c_exits_after_picker_close() {
 #[test]
 fn escape_and_ctrl_c_need_a_picker_close_between_them() {
     use opentui::input::{Input, Parser};
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let mut parser = Parser::standalone().unwrap();
     let mut events = vec![];
     parser.feed(b"\x1b\x03", app.now(), &mut events).unwrap();

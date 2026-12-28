@@ -16,7 +16,9 @@ enum Case {
     Refused,
 }
 fn exercise_navigation(case: Case) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let runtime = app.runtime();
     let (stream, relay) = tokio::io::duplex(65536);
     let (started, seen) = oneshot::channel();

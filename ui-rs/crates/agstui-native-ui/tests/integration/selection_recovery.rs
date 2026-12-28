@@ -14,14 +14,18 @@ fn exercise(choice: Choice) {
 }
 
 fn open_window(choice: Choice, reopen: bool) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let gate = (choice == Choice::Late).then(|| {
         super::list_order::ListGate::new(&app, super::list_order::Order::KeysFirst, false, None)
     });
+    let sent = relay_server::prompt_count(&app);
+    let proxy = app.proxy();
     let server_gate = gate.clone();
     let (ui, relay) = UnixStream::pair().unwrap();
     let server = std::thread::spawn(move || {
-        let mut peer = Peer::new(choice);
+        let mut peer = Peer::new(choice, proxy);
         relay_server::serve_ordered(
             relay,
             Arc::default(),
@@ -128,7 +132,7 @@ fn open_window(choice: Choice, reopen: bool) {
                         phase = 9;
                         &["g", "o", "enter"]
                     }
-                    10 if ready && screen.contains("Ready") => {
+                    10 if sent.get() == 1 && ready && screen.contains("Ready") => {
                         phase = 2;
                         cx.app().defer(move |_| {
                             tui.keymap.dispatch("variant.list", None);
@@ -237,7 +241,8 @@ fn open_window(choice: Choice, reopen: bool) {
                             | Choice::Open
                             | Choice::Late
                             | Choice::Unlisted
-                    ) && screen.contains("Ready") =>
+                    ) && sent.get() == 1
+                        && screen.contains("Ready") =>
                     {
                         assert_eq!(
                             screen.contains("high"),
@@ -276,7 +281,8 @@ fn open_window(choice: Choice, reopen: bool) {
                         phase = 7;
                         &["g", "o", "enter"]
                     }
-                    8 if choice == Choice::Unsupported
+                    8 if sent.get() == 1
+                        && choice == Choice::Unsupported
                         && screen.contains("Ready")
                         && screen.contains("Claude · Code · Opus Claude · medium") =>
                     {
@@ -332,7 +338,12 @@ fn open_window(choice: Choice, reopen: bool) {
                         }
                         &["enter"]
                     }
-                    9 if !screen.contains("Not changed") && screen.contains("Ready") => &[],
+                    9 if sent.get() == 1 + usize::from(choice == Choice::SecondDraft)
+                        && !screen.contains("Not changed")
+                        && screen.contains("Ready") =>
+                    {
+                        &[]
+                    }
                     _ => return,
                 };
                 phase += 1;

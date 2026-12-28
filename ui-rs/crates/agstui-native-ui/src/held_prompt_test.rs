@@ -34,6 +34,7 @@ enum Case {
 
 fn run(case: Case) {
     let narrow = matches!(case, Case::Escape48 | Case::SessionEscape);
+    crate::shell_schedule::one_worker!();
     let app = App::headless(opentui::app::HeadlessOptions {
         width: if narrow {
             48
@@ -52,6 +53,7 @@ fn run(case: Case) {
         ..Default::default()
     })
     .unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let runtime = app.runtime();
     let (stream, relay) = tokio::io::duplex(65536);
     let calls = Arc::new(Mutex::new(TabCalls {

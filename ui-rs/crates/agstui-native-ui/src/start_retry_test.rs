@@ -13,7 +13,9 @@ enum Scenario {
 }
 
 fn exercise_retry(case: Scenario) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let runtime = app.runtime();
     let (stream, relay) = tokio::io::duplex(65536);
     let (creating, created) = oneshot::channel();

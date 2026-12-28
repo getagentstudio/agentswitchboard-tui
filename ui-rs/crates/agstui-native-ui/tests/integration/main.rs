@@ -1,10 +1,14 @@
 // Clippy uses test context for the relay fixture's assertion helpers.
 #![cfg(test)]
+#[path = "../support/shell_schedule.rs"]
+mod shell_schedule;
 
 #[test]
 #[ignore = "release-only, requires the pinned video-disabled archive"]
 fn decoder_reports_unavailable() {
+    crate::shell_schedule::one_worker!();
     let app = opentui::app::App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let video = opentui::widget::VideoView::new(&app);
     assert!(video.open("unavailable.mp4").is_err());
     assert_eq!(
@@ -60,7 +64,9 @@ mod native_shell {
     fn already_decided_refreshes_the_native_question_without_local_reply_events() {
         use adapter_api::generated::{EventKind, V2Event};
         use relay_server::SESSION;
+        crate::shell_schedule::one_worker!();
         let app = App::headless(Default::default()).unwrap();
+        crate::shell_schedule::schedule_ui(&app);
         let (ui, relay) = UnixStream::pair().unwrap();
         let server = std::thread::spawn(move || relay_server::serve(relay, Arc::default(), false));
         let replies = Rc::new(Cell::new(0));
@@ -149,6 +155,7 @@ mod native_shell {
         use opentui::widget::Container;
         use relay_server::SESSION;
 
+        crate::shell_schedule::one_worker!();
         let (ui, relay) = UnixStream::pair().unwrap();
         let server = std::thread::spawn(move || relay_server::serve(relay, Arc::default(), false));
         let options = CliOptions {
@@ -157,7 +164,7 @@ mod native_shell {
             workspace: Some(WORKSPACE.parse().unwrap()),
         };
         let result = run_with_stream(
-            App::headless(Default::default()).unwrap(),
+            crate::shell_schedule::default_app(),
             ui,
             options,
             Arc::new(ManualLinkClock::new()),
@@ -213,7 +220,9 @@ mod native_shell {
     }
 
     fn choose_before_start(queue: bool) {
+        crate::shell_schedule::one_worker!();
         let app = App::headless(Default::default()).unwrap();
+        crate::shell_schedule::schedule_ui(&app);
         let (ui, relay) = UnixStream::pair().unwrap();
         let server = std::thread::spawn(move || relay_server::serve_empty(relay));
         let finished = Rc::new(Cell::new(false));
@@ -286,7 +295,9 @@ mod native_shell {
     }
 
     fn exercise_shell(error: bool) {
+        crate::shell_schedule::one_worker!();
         let app = App::headless(Default::default()).unwrap();
+        crate::shell_schedule::schedule_ui(&app);
         let (ui, relay) = UnixStream::pair().unwrap();
         let end = relay.try_clone().unwrap();
         let ready = Arc::new(AtomicBool::new(false));
@@ -503,12 +514,15 @@ mod native_shell {
 
     #[test]
     fn stalling_relay_cannot_enter_the_shell() {
+        crate::shell_schedule::one_worker!();
+        let runtime = tokio::runtime::Handle::current();
         let (ui, mut peer) = UnixStream::pair().unwrap();
         let clock = Arc::new(ManualLinkClock::new());
         let (tx, rx) = std::sync::mpsc::channel();
         let client = std::thread::spawn(move || {
+            let _entered = runtime.enter();
             run_with_stream(
-                App::headless(Default::default()).unwrap(),
+                crate::shell_schedule::default_app(),
                 ui,
                 Default::default(),
                 clock,
@@ -535,6 +549,7 @@ mod native_shell {
     #[test]
     fn stalled_list_timeout_allows_shell_on_a_live_relay() {
         use std::io::Read;
+        crate::shell_schedule::one_worker!();
         let (ui, mut peer) = UnixStream::pair().unwrap();
         let clock = Arc::new(ManualLinkClock::new());
         let advance = clock.clone();
@@ -548,7 +563,7 @@ mod native_shell {
         });
         let mut mounted = false;
         let result = run_with_stream(
-            App::headless(Default::default()).unwrap(),
+            crate::shell_schedule::default_app(),
             ui,
             Default::default(),
             clock,

@@ -43,12 +43,14 @@ impl relay_server::Script for MissingLog {
 }
 
 fn exercise(width: u16, height: u16, missing: Option<&'static str>) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(opentui::app::HeadlessOptions {
         width,
         height,
         ..Default::default()
     })
     .unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
     let mut scene = Scenario {
         catalog: Catalog::Codex,
@@ -224,7 +226,9 @@ fn missing_codex_log_at_each_width() {
 
 #[test]
 fn every_blocked_codex_action_explains_the_missing_log() {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
     let server = std::thread::spawn(move || {
         let mut peer = MissingLog {
@@ -328,7 +332,9 @@ fn every_blocked_codex_action_explains_the_missing_log() {
 
 #[test]
 fn home_explains_codex_without_offering_a_start_and_translates_host_errors() {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
     let mut scene = Scenario {
         catalog: Catalog::Create,
@@ -458,7 +464,9 @@ impl relay_server::Script for Unavailable {
 #[test]
 fn codex_outage_keeps_the_draft_and_retries_even_if_the_directory_said_reachable() {
     for ending in ["unavailable", "gateway"] {
+        crate::shell_schedule::one_worker!();
         let app = App::headless(Default::default()).unwrap();
+        crate::shell_schedule::schedule_ui(&app);
         let (ui, relay) = UnixStream::pair().unwrap();
         let proxy = app.proxy();
         let server = std::thread::spawn(move || {

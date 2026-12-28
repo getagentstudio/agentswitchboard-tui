@@ -88,13 +88,9 @@ fn pty_routes() -> Memory {
 fn observe_mounted_shell(exercise: impl FnOnce(&App, &Tui) -> String) -> String {
     // App::run tears down an app-owned runtime before the listener can join.
     // Let the shell borrow the test's runtime through the final accept check.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let _entered = runtime.enter();
-    let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::one_worker!();
+    let runtime = tokio::runtime::Handle::current();
+    let app = crate::shell_schedule::default_app();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let transport = Arc::new(LoopbackTransport {
@@ -226,7 +222,7 @@ struct TabCalls {
     question_reads: Option<usize>,
     question_fields: Option<serde_json::Value>,
     answers: Vec<serde_json::Value>,
-    samples: Option<usize>,
+    activity: Option<background_tabs::ActivityScript>,
     fork_unknown: bool,
     child_hidden: bool,
     home: Option<home_lists::StartPeer>,
@@ -235,6 +231,7 @@ struct TabCalls {
     action_targets: Vec<String>,
     hold_options: Option<ReplyGate>,
     hold_focus: Option<ReplyGate>,
+    hold_reopen_page: Option<ReplyGate>,
     no_approvals: bool,
     refuse_reopen: bool,
     closed: bool,
@@ -273,15 +270,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
                     json!({"rows":[{"target":args["targets"][0],"activity":{"state":"idle"}}]}),
                 );
             }
-            let count = calls.samples.as_mut().unwrap();
-            let state = match *count {
-                0 => json!({"state":"running","turnId":"t","waiting":0}),
-                1 => json!({"state":"idle"}),
-                2 | 5 => json!({"state":"running","turnId":"next","waiting":1}),
-                4 => json!({"state":"unknown"}),
-                _ => json!({"state":"running","turnId":"next","waiting":0}),
-            };
-            *count += 1;
+            let state = calls.activity.as_mut().unwrap().sample();
             assert_eq!(args["targets"][0]["sessionId"], FIRST);
             json!({"rows":[{"target":args["targets"][0],"activity":state}]})
         }
@@ -291,7 +280,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
                 "endpoint":{"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"}
             }));
             let mut list = json!({"partial":false,"sessions":sessions});
-            if calls.samples.is_some() {
+            if calls.activity.is_some() {
                 list["machines"] = json!([{"machineId":"desktop","endpoints":[sessions[0]["endpoint"]],"thisMac":true,"reachable":true}]);
             }
             if calls.child_hidden {
@@ -427,7 +416,9 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
     use agstui_opencode_transport::{Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient};
     use opentui::input::{Event, KeyEvent};
 
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let runtime = app.runtime();
     let (stream, relay) = tokio::io::duplex(65536);
     let calls = Arc::new(std::sync::Mutex::new(TabCalls::default()));

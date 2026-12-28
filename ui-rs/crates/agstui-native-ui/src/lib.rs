@@ -16,6 +16,9 @@ mod reopen_chat;
 mod resume_report;
 mod selection_recovery;
 mod shell_assembly;
+#[cfg(test)]
+#[path = "../tests/support/shell_schedule.rs"]
+mod shell_schedule;
 mod shutdown_guard;
 mod slash_commands;
 mod tab_indicators;

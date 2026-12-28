@@ -19,7 +19,9 @@ fn expired_file_shows_the_removal_key_at_48_columns_without_advancing_time() {
 }
 
 fn take_back(case: Case, options: opentui::app::HeadlessOptions) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(options).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
     let server = std::thread::spawn(move || {
         let mut peer = Peer::new(case);

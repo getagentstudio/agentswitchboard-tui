@@ -7,6 +7,7 @@ enum Case {
     Typing,
     ForkEdit,
     ReopenEdit,
+    ReopenPage,
     Erased,
     Activity,
     LostFork,
@@ -30,6 +31,7 @@ fn exercise(case: Case) {
     let reopen = matches!(
         case,
         Case::ReopenEdit
+            | Case::ReopenPage
             | Case::Reopen
             | Case::Refused
             | Case::Menu
@@ -37,24 +39,35 @@ fn exercise(case: Case) {
             | Case::Skill
     );
     let refuse_reopen = case == Case::Refused;
+    let (page_started, page_received) = tokio::sync::oneshot::channel();
+    let (page_resume, page_wait) = tokio::sync::oneshot::channel();
     let (started, received) = tokio::sync::oneshot::channel();
     let (answer, waiting) = tokio::sync::oneshot::channel();
     use crate::shell_assembly::{ShutdownGuard, SwitchboardTransport, run_shell};
     use agentstudio_test_support::ManualLinkClock;
     use agstui_opencode_transport::{Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient};
     use opentui::input::{Event, KeyCode, KeyEvent, Modifiers};
+    crate::shell_schedule::one_worker!();
     let app = App::headless(opentui::app::HeadlessOptions {
         width: 76,
         height: 30,
         ..Default::default()
     })
     .unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let runtime = app.runtime();
     let (stream, relay) = tokio::io::duplex(65536);
+    let clock = Arc::new(ManualLinkClock::new());
     let calls = Arc::new(std::sync::Mutex::new(TabCalls {
-        samples: (case == Case::Activity).then_some(0),
+        activity: (case == Case::Activity).then(|| {
+            super::background_tabs::ActivityScript::new(
+                clock.clone(),
+                super::background_tabs::Timeline::Turn,
+            )
+        }),
         fork_unknown: case == Case::LostFork,
         child_hidden: case == Case::Hidden,
+        hold_reopen_page: (case == Case::ReopenPage).then_some((page_started, page_wait)),
         no_approvals: true,
         external_close: case == Case::Elsewhere,
         lost_question: (case == Case::Uncertain).then(String::new),
@@ -69,7 +82,6 @@ fn exercise(case: Case) {
     let server = runtime.spawn(serve_tabs(relay, calls.clone()));
     let (mux, driver) = Fd3MuxClient::new(stream);
 
-    let clock = Arc::new(ManualLinkClock::new());
     let transport = Arc::new(
         SwitchboardTransport::new(
             Arc::new(Fd3GatewayBackend::new(Arc::new(Fd3HttpClient::new(mux)))),
@@ -143,6 +155,16 @@ fn exercise(case: Case) {
                 answer.send(()).unwrap();
             });
         }
+        let reading = Rc::new(Cell::new(false));
+        if case == Case::ReopenPage {
+            let gate = reading.clone();
+            tui.app.spawn(page_received, move |cx, result| {
+                result.unwrap();
+                gate.set(true);
+                cx.app().request_redraw();
+            });
+        }
+        let mut release = Some(page_resume);
         let mut phase = 0;
         tui.app.on_headless_frame(move |cx, frame| {
             let tui = weak.upgrade().unwrap();
@@ -155,7 +177,14 @@ fn exercise(case: Case) {
             let key = |app: &App, name: &str| {
                 app.dispatch(Event::Key(KeyEvent::from_shortcut(name).unwrap()))
             };
+            if case==Case::ReopenPage && reading.get() && let Some(resume)=release.take(){
+                assert_eq!(observed.lock().unwrap().actions.len(),2);
+                assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(),"continue here");
+                eprintln!("return page held, prompt still in editor");
+                cx.app().defer(move |_|resume.send(()).unwrap());
+            }
             if case == Case::Activity {
+                eprintln!("activity phase={phase} samples={:?} busy={} unread={} attention={} notice={} transcript={}", observed.lock().unwrap().activity,tui.tabs.status(&tui,FIRST).runs(),tui.tabs.status(&tui,FIRST).unread.is_some(),tui.tabs.status(&tui,FIRST).attention.is_some(),screen.contains("needs you · F6"), screen.contains("Transcript ses_two"));
                 if super::background_tabs::advance(cx.app(), tui, &screen, &mut phase, &timer) {
                     finished.set(true);
                     cx.quit();

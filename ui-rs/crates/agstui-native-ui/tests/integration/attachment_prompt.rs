@@ -15,6 +15,7 @@ use std::{cell::Cell, os::unix::net::UnixStream, rc::Rc, sync::Arc, time::Durati
 enum Case {
     Home,
     HomeRetry,
+    Large,
     HomeClear,
     Send,
     Queue,
@@ -33,6 +34,13 @@ enum Case {
     CutOff,
 }
 const SCREENSHOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const LARGE_BYTES: usize = 256 * 1024;
+static LARGE_IMAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut raw = STANDARD.decode(SCREENSHOT).unwrap();
+    raw.resize(LARGE_BYTES, 0);
+    STANDARD.encode(raw)
+});
 const CHIP: &str = "[Image 1] describe";
 struct Peer {
     case: Case,
@@ -44,7 +52,7 @@ struct Peer {
     submits: usize,
     cancels: usize,
     hold: bool,
-    cancel_seen: Option<opentui::app::AppProxy>,
+    events: Option<opentui::app::AppProxy>,
 }
 impl Peer {
     fn new(case: Case) -> Self {
@@ -58,196 +66,40 @@ impl Peer {
             submits: 0,
             cancels: 0,
             hold: false,
-            cancel_seen: None,
+            events: None,
         }
     }
 }
-fn stage(session: &str, id: &Value, received: usize) -> Value {
-    json!({"kind":"staging","stageId":id,"address":{"machineId":WORKSPACE,"sessionId":session,"attachmentGeneration":1},"receivedBytes":received,"expiresAtMs":600000})
-}
-fn stored(id: &Value, bytes: usize) -> Value {
-    json!({"kind":"attachmentStored","attachmentId":id,"bytes":bytes,"expiresAtMs":600000})
-}
-impl relay_server::Script for Peer {
-    fn queued(&self) -> bool {
-        matches!(self.case, Case::TakeBack | Case::ExpiredReturn)
-    }
-    fn take_hold(&mut self) -> bool {
-        std::mem::take(&mut self.hold)
-    }
-    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
-        let session = if self.creates == 2 {
-            "ses_second"
-        } else if self.creates > 0 {
-            "ses_child"
-        } else {
-            SESSION
-        };
-        let encoded = if self.creates > 0 { SCREENSHOT } else { "YWJj" };
-        let endpoint =
-            json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"});
-        match name {
-            "session_list" if self.case == Case::Home && self.creates == 0 => Some(
-                json!({"sessions":[{"sessionId":SESSION,"machineId":"desktop","title":"Native test","workspaceId":WORKSPACE,"endpoint":endpoint}],
-                "machines":[{"machineId":"desktop","thisMac":false,"reachable":true,"endpoints":[endpoint]}],
-                "workspaces":[{"workspaceId":WORKSPACE}]}),
-            ),
-            "session_list" if self.creates > 0 => Some(
-                json!({"sessions":[{"sessionId":SESSION,"machineId":"desktop","title":"Native test","workspaceId":WORKSPACE,"endpoint":endpoint},{"sessionId":session,"machineId":"desktop","title":"Created session","workspaceId":WORKSPACE,"endpoint":endpoint}]}),
-            ),
-            "session_start_options"
-                if matches!(self.case, Case::Home | Case::HomeRetry | Case::HomeClear) =>
-            {
-                Some(
-                    json!({"agents":[{"agentProgram":"claude","endpoint":endpoint,"modes":[],"models":[],"catalogue":"none"}],"folders":["/demo"],"foldersTruncated":false}),
-                )
-            }
-            "session_focus" if self.creates > 0 => {
-                self.returned_to_previous |= args["target"]["sessionId"] == SESSION;
-                None
-            }
-            "session_create" => {
-                self.creates += 1;
-                let created = if self.creates == 2 {
-                    "ses_second"
-                } else {
-                    "ses_child"
-                };
-                Some(
-                    json!({"status":"created","target":{"endpoint":endpoint,"sessionId":created},"centralSessionId":args["operationId"],"providerEndpoint":endpoint}),
-                )
-            }
-            "session_approvals_list" => Some(json!({"status":"ready","items":[]})),
-            "session_capabilities" if self.case == Case::Older => {
-                Some(json!({"kind":"olderRouter"}))
-            }
-            "session_capabilities" => {
-                let attach = if self.case == Case::Refuse {
-                    json!({"no":"agentCannot"})
-                } else {
-                    json!({"no":"notLoaded"})
-                };
-                let limit = if self.case == Case::TooLarge {
-                    2
-                } else {
-                    10 * 1024 * 1024
-                };
-                let (agent, types) = if self.case == Case::Two {
-                    ("antigravity", json!(["image/png", "application/pdf"]))
-                } else {
-                    ("claude", json!(["image/png"]))
-                };
-                Some(
-                    json!({"agentProgram":agent,"state":"notLoaded","workingDirectory":"/demo","current":{},
-                    "models":[],"modes":[],"skills":[],"commands":[],
-                    "attachments":{"mediaTypes":types,"maxBytes":limit,"maxCount":32,"measured":true},
-                    "can":{"changeSettings":{"yes":true},"attach":attach,"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}}),
-                )
-            }
-            "session_attachment_begin" => {
-                let id = &args["requestId"];
-                let index = self.begins.len();
-                assert_eq!(args["target"]["sessionId"], session);
-                self.begins.push(id.as_str()?.to_owned());
-                assert_eq!(
-                    args["name"],
-                    if index == 1 && self.case == Case::Two {
-                        "paper.pdf"
-                    } else {
-                        "one.png"
-                    }
-                );
-                assert_eq!(args["encodedLen"], encoded.len());
-                assert!(args["sha256Hex"] == opencode_util::hash::sha256_hex(encoded.as_bytes()));
-                if self.case == Case::Lost && index > 0 {
-                    assert_eq!(self.begins[0], self.begins[1]);
-                    return Some(stored(id, 3));
-                }
-                Some(stage(session, id, 0))
-            }
-            "session_attachment_append" => {
-                self.appends += 1;
-                self.hold = matches!(self.case, Case::Escape | Case::CtrlC);
-                if self.case == Case::CutOff {
-                    return Some(
-                        json!({"kind":"cancelled","address":{"machineId":WORKSPACE,"sessionId":SESSION,"attachmentGeneration":1},"stageId":args["stageId"]}),
-                    );
-                }
-                assert!(args["piece"] == encoded);
-                Some(stage(session, &args["stageId"], encoded.len()))
-            }
-            "session_attachment_finalize" => {
-                if matches!(self.case, Case::HomeRetry | Case::HomeClear) && self.appends == 1 {
-                    return Some(json!({"kind":"refused"}));
-                }
-                self.stored.push(args["stageId"].as_str()?.into());
-                if self.case == Case::Lost {
-                    return Some(json!({"kind":"unavailable","reason":"storeUnavailable"}));
-                }
-                Some(stored(
-                    &args["stageId"],
-                    if self.creates > 0 { 70 } else { 3 },
-                ))
-            }
-            "session_attachment_cancel" => {
-                self.cancels += 1;
-                if let Some(proxy) = &self.cancel_seen {
-                    let _ = proxy.send(CancelSeen);
-                }
-                Some(
-                    json!({"kind":"cancelled","address":{"machineId":WORKSPACE,"sessionId":SESSION,"attachmentGeneration":1},"stageId":args["stageId"]}),
-                )
-            }
-            "session_command_submit" if self.queued() => {
-                self.submits += 1;
-                let request = &args["request"];
-                assert_eq!(request["action"]["kind"], "pullBackQueued");
-                let mut file = json!({"kind":"attachment","attachmentId":WORKSPACE,"name":"one.png","mediaType":"image/png","bytes":3});
-                if self.case == Case::ExpiredReturn {
-                    file["expiresAtMs"] = json!(0);
-                }
-                Some(
-                    json!({"commandId":request["requestId"],"outcome":{"kind":"onRecord","receipt":1},
-                    "routerReply":{"kind":"answered","ending":{"kind":"queueChanged","change":{"kind":"pulledBack","parts":[
-                        {"kind":"text","text":"recovered text"},file
-                    ]}}}}),
-                )
-            }
-            "session_command_submit" => {
-                self.submits += 1;
-                let request = &args["request"];
-                assert_eq!(args["target"]["sessionId"], session);
-                assert_eq!(
-                    request["action"]["kind"],
-                    if self.case == Case::Queue {
-                        "queuePrompt"
-                    } else {
-                        "autoPrompt"
-                    }
-                );
-                let parts = request["action"]["parts"].as_array()?;
-                assert_eq!(parts.len(), self.stored.len() + 1);
-                if self.case == Case::HomeClear {
-                    assert_eq!(session, "ses_second");
-                    assert_eq!(parts[0]["text"], "fresh");
-                } else {
-                    assert!(parts[0]["text"].as_str()?.contains("describe"));
-                }
-                for (file, id) in parts.iter().skip(1).zip(&self.stored) {
-                    assert_eq!(file, &json!({"kind":"attachment","attachmentId":id}));
-                }
-                Some(
-                    json!({"commandId":request["requestId"],"outcome":{"kind":"onRecord","receipt":1}}),
-                )
-            }
-            _ => None,
-        }
-    }
-}
+#[path = "attachment_peer.rs"]
+mod attachment_peer;
 
 struct CancelSeen;
 fn run(case: Case, order: Order) {
+    exercise(case, order, None);
+}
+
+#[test]
+fn retry_receipt_after_the_provisional_tab_paints() {
+    exercise(
+        Case::HomeRetry,
+        Order::KeysFirst,
+        Some("session_command_submit"),
+    );
+}
+
+#[test]
+fn retry_after_the_first_tab_paints_before_refusal() {
+    exercise(
+        Case::HomeRetry,
+        Order::KeysFirst,
+        Some("session_attachment_finalize"),
+    );
+}
+
+fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     // Register first so the cancel is queued before the editor's deferred restore.
     let armed = Rc::new(Cell::new(false));
     let cancel = armed.clone();
@@ -269,6 +121,7 @@ fn run(case: Case, order: Order) {
     let gate = ListGate::new(&app, order, home, None);
     let peer_gate = gate.clone();
     let cancel_proxy = app.proxy();
+    let sent = relay_server::prompt_count(&app);
     let received = Rc::new(Cell::new(false));
     let witness = received.clone();
     app.on_message(move |cx, _: &CancelSeen| {
@@ -277,7 +130,7 @@ fn run(case: Case, order: Order) {
     });
     let server = std::thread::spawn(move || {
         let mut peer = Peer::new(case);
-        peer.cancel_seen = Some(cancel_proxy);
+        peer.events = Some(cancel_proxy);
         relay_server::serve_ordered(
             relay,
             Arc::default(),
@@ -290,7 +143,11 @@ fn run(case: Case, order: Order) {
     });
     let done = Rc::new(Cell::new(false));
     let seen = done.clone();
-    let sending = home || matches!(case, Case::Send | Case::Two | Case::Lost | Case::Queue);
+    let sending = home
+        || matches!(
+            case,
+            Case::Large | Case::Send | Case::Two | Case::Lost | Case::Queue
+        );
     let result = run_with_stream(
         app,
         ui,
@@ -302,8 +159,13 @@ fn run(case: Case, order: Order) {
         Arc::new(ManualLinkClock::new()),
         None,
         |tui| {
-            let screenshot = format!("data:image/png;base64,{SCREENSHOT}");
-            let uri = if home {
+            let image = if case == Case::Large {
+                LARGE_IMAGE.as_str()
+            } else {
+                SCREENSHOT
+            };
+            let screenshot = format!("data:image/png;base64,{image}");
+            let uri = if home || case == Case::Large {
                 screenshot.as_str()
             } else if case == Case::WrongType {
                 "data:text/plain;base64,YWJj"
@@ -349,6 +211,7 @@ fn run(case: Case, order: Order) {
                     .unwrap_or_default();
                 let cancelled = matches!(case, Case::Escape | Case::CtrlC | Case::ImmediateEscape | Case::ImmediateCtrlC);
                 let title = if cancelled { "Cancelled" } else { "Not sent" };
+                if case==Case::HomeRetry {eprintln!("retry phase={phase} home={} child={} draft_empty={} transcript={} ready_note={}", matches!(&*tui.route(),opencode_tui::Route::Home),matches!(&*tui.route(),opencode_tui::Route::Session{id} if id.as_str()=="ses_child"), draft.is_empty(),screen.contains("Native transcript"),screen.contains("Chat ready")); }
                 if phase == 1 && !home {
                     let expected = if case == Case::Older {
                         "Codex · The agent's own choice"
@@ -362,6 +225,11 @@ fn run(case: Case, order: Order) {
                     {
                         return;
                     }
+                }
+                let late_refusal=held_tool==Some("session_attachment_finalize");
+                if ((late_refusal && phase==2) || (held_tool==Some("session_command_submit") && phase==3)) && gate.arrived() &&
+                    matches!(&*tui.route(),opencode_tui::Route::Session{id} if id.as_str()!="ses_child") {
+                    gate.release();
                 }
                 let key = match phase {
                     0 if case == Case::Home && screen.contains("Native test") => {
@@ -387,6 +255,7 @@ fn run(case: Case, order: Order) {
                         let cursor = tui.textarea.borrow().as_ref().unwrap().cursor_offset();
                         assert_eq!(cursor as usize, text.len());
                         assert!(matches!(&*tui.route(), opencode_tui::Route::Home));
+                        if held_tool==Some("session_command_submit") {gate.hold_next("session_command_submit");}
                         if case == Case::HomeClear { "ctrl+c" } else { "enter" }
                     }
                     3 if case == Case::HomeClear && draft.is_empty()
@@ -427,7 +296,7 @@ fn run(case: Case, order: Order) {
                             "ctrl+c"
                         }
                     }
-                    2 if !home && sending && draft.is_empty() && screen.contains("Ready") => {
+                    2 if !home && sending && sent.get()==1 && draft.is_empty() && screen.contains("Ready") => {
                         seen.set(true);
                         cx.quit();
                         return;
@@ -467,6 +336,7 @@ fn run(case: Case, order: Order) {
                     cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
                     if first_send {
                         release.release();
+                        if late_refusal {release.hold_next("session_attachment_finalize");}
                     }
                 });
             });
@@ -497,7 +367,7 @@ fn run(case: Case, order: Order) {
     if sending {
         assert_eq!(
             peer.appends,
-            if matches!(case, Case::Two | Case::HomeRetry) {
+            if matches!(case, Case::Two | Case::HomeRetry | Case::Large) {
                 2
             } else {
                 1
@@ -513,6 +383,56 @@ fn run(case: Case, order: Order) {
         peer.begins.len(),
         peer.appends
     );
+}
+
+// Isolate the upload path for the runner's duration report, with no rendering
+// and no timing threshold. The peer checks the digest and the actual bytes.
+#[test]
+fn quarter_mib_encode_hash_and_send_over_fd3() {
+    use adapter_api::transport::{Request, Transport};
+    use agstui_opencode_transport::{
+        Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient, SwitchboardTransport,
+    };
+    crate::shell_schedule::one_worker!();
+    let runtime = tokio::runtime::Handle::current();
+    let (ui, relay) = UnixStream::pair().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut peer = Peer::new(Case::Large);
+        relay_server::serve_ordered(relay, Arc::default(), false, None, Some(&mut peer), None);
+        peer
+    });
+    ui.set_nonblocking(true).unwrap();
+    let (mux, driver) = Fd3MuxClient::new(tokio::net::UnixStream::from_std(ui).unwrap());
+    let driver = runtime.spawn(driver);
+    runtime.block_on(async {
+        let backend=Fd3GatewayBackend::new(Arc::new(Fd3HttpClient::new(mux)));
+        let transport=SwitchboardTransport::new(Arc::new(backend), Arc::new(ManualLinkClock::new()),
+            Arc::new(||uuid::Uuid::now_v7().to_string()),Default::default()).unwrap()
+            .with_workspace_filter(Some(WORKSPACE.into()))
+            .with_attachment_digest(opencode_util::hash::sha256_hex);
+        assert!(transport.refresh_sessions().await);
+        assert!(transport.open_session(SESSION).await);
+        transport.load_focused_choices(SESSION).await;
+        let file=json!({"uri":format!("data:image/png;base64,{}",LARGE_IMAGE.as_str()),"name":"one.png"});
+        let request=Request{url:format!("http://switchboard.invalid/api/session/{SESSION}/prompt").parse().unwrap(),
+            method:"POST",headers:vec![],body:Some(json!({"text":"describe","files":[file]}).to_string().into())};
+        assert_eq!(transport.send(request).await.unwrap().status,200);
+    });
+    driver.abort();
+    let peer = server.join().unwrap();
+    assert_eq!(
+        (
+            peer.begins.len(),
+            peer.appends,
+            peer.stored.len(),
+            peer.submits
+        ),
+        (1, 2, 1, 1)
+    );
+}
+#[test]
+fn quarter_mib_image_crosses_the_composer_and_relay() {
+    run(Case::Large, Order::ListsFirst);
 }
 
 // Keep the original test paths for keys first. Exercise the same cases

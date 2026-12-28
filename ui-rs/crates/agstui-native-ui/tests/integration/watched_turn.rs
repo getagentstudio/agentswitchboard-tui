@@ -149,12 +149,14 @@ fn check_selected_output(tui: &opencode_tui::Tui, screen: &str) {
 #[test]
 fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
     for (width, height) in [(120, 36), (80, 30), (48, 24)] {
+        crate::shell_schedule::one_worker!();
         let app = App::headless(HeadlessOptions {
             width,
             height,
             ..Default::default()
         })
         .unwrap();
+        crate::shell_schedule::schedule_ui(&app);
         let (ui, relay) = UnixStream::pair().unwrap();
         let waiting = Arc::new(AtomicBool::new(false));
         let submitted = Arc::new(AtomicBool::new(false));

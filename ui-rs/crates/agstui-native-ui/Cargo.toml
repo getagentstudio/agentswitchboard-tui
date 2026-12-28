@@ -35,7 +35,11 @@ rustix.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["thread"] }
+
 [dev-dependencies]
+base64.workspace = true
 futures-util.workspace = true
 log.workspace = true
 hegel.workspace = true

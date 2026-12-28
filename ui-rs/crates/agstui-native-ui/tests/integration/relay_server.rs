@@ -11,6 +11,19 @@ use std::{
 pub const WORKSPACE: &str = "00000000-0000-7000-8000-000000000123";
 pub const SESSION: &str = "00000000-0000-7000-8000-000000000222";
 
+pub(super) struct PromptSeen(pub usize);
+
+/// A ready frame may precede the write. Only the peer advances this count.
+pub(super) fn prompt_count(app: &opentui::app::App) -> std::rc::Rc<std::cell::Cell<usize>> {
+    let count = std::rc::Rc::new(std::cell::Cell::new(0));
+    let receipt = count.clone();
+    app.on_message(move |cx, seen: &PromptSeen| {
+        receipt.set(seen.0);
+        cx.app().request_redraw();
+    });
+    count
+}
+
 pub trait Script {
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value>;
     fn take_hold(&mut self) -> bool;
@@ -194,6 +207,7 @@ pub fn serve_ordered(
     let mut head = [0; 9];
     let mut requests = std::collections::HashMap::<u32, Vec<u8>>::new();
     while relay.read_exact(&mut head).is_ok() {
+        crate::shell_schedule::handoff();
         let [a, b, c, d, op, e, f, g, h] = head;
         let id = u32::from_le_bytes([a, b, c, d]);
         let mut data = vec![0; usize::try_from(u32::from_le_bytes([e, f, g, h])).unwrap()];
@@ -233,9 +247,13 @@ pub fn serve_ordered(
         let request = requests.remove(&id).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut server, _) = listener.accept().unwrap();
-        client.write_all(&request).unwrap();
+        // A full attachment append can exceed this socket's send buffer.
+        // Read each block before asking the same thread to write more.
         let mut buf = vec![0; request.len()];
-        server.read_exact(&mut buf).unwrap();
+        for (input, output) in request.chunks(16384).zip(buf.chunks_mut(16384)) {
+            client.write_all(input).unwrap();
+            server.read_exact(output).unwrap();
+        }
         let reply = response(
             &buf,
             error,
@@ -250,6 +268,7 @@ pub fn serve_ordered(
             .1;
         let rpc: Value = serde_json::from_str(request_name).unwrap();
         let name = rpc["params"]["name"].as_str().unwrap();
+        crate::shell_schedule::handoff();
         if catalog.as_deref_mut().is_some_and(|s| s.take_hold()) {
             if let Some(gate) = &gate {
                 gate.reply(&mut relay, name, None);

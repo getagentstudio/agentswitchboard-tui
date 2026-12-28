@@ -21,3 +21,49 @@ async fn starting_codex_is_distinct_from_opening_an_existing_chat() {
     );
     assert!(backend.starts.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn pending_start_notices_belong_to_one_subscription_and_the_same_focus() {
+    use crate::{
+        opencode_transport::tests::{event, open, send, setup_with_backend},
+        route_backend::Backend,
+    };
+    for leave in [false, true] {
+        let (client, peer) = setup_with_backend(Backend {
+            create_child: true,
+            ..crate::session_settings::tests::driver()
+        });
+        open(&client).await;
+        client.show_home();
+        let create = json!({"id":"ses_local","agent":"Claude · Code","model":{"providerID":"claude","id":"a"}});
+        assert_eq!(send(&client, "session", Some(create)).await.status, 200);
+        let first = send(
+            &client,
+            "session/ses_local/prompt",
+            Some(json!({"text":"first"})),
+        )
+        .await;
+        assert_eq!(first.status, 200);
+        assert!(matches!(
+            client.lock().selection.provisional,
+            Some(ProvisionalTab::AwaitingEvents(_))
+        ));
+        if leave {
+            client.show_home();
+            assert!(client.lock().selection.provisional.is_none());
+        }
+        let mut stream = send(&client, "event", None).await;
+        event(&mut stream, "server.connected").await;
+        if !leave {
+            let created = event(&mut stream, "session.created").await;
+            assert_eq!(created["data"]["sessionID"], "ses_1");
+            let ready = event(&mut stream, "switchboard.start.ready").await;
+            assert_eq!(ready["data"]["alias"], "ses_local");
+            assert_eq!(ready["data"]["sessionID"], "ses_1");
+        }
+        assert!(client.subscribe_start().1.is_none());
+        assert!(client.lock().selection.provisional.is_none());
+        assert_eq!(peer.commands.lock().unwrap().len(), 1);
+        assert_eq!(peer.starts.lock().unwrap().len(), 1);
+    }
+}

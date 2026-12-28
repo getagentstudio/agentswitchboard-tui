@@ -284,6 +284,7 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
     if !controls.enabled(name) {
         return Handled::Pass;
     }
+    state.begin_action();
     match name {
         STOP => {
             let Some(turn) = controls.turn else {
@@ -326,6 +327,12 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
     }
     update_commands(host, state);
     Handled::Consume
+}
+
+// A status paint can precede the host's queued command-enable effect.
+// Use the same live guards as the command even during that interval.
+pub(crate) fn reconnect_from_key(host: &dyn Host, state: &SwitchboardPluginState) {
+    let _ = activate(host, state, RECONNECT);
 }
 
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
@@ -521,7 +528,6 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     for (name, title) in COMMANDS {
         let handler = handle.clone();
         setup.command(Command::new(name).title(title).palette(), move |host, _| {
-            handler.state().begin_action();
             activate(host, handler.state(), name)
         });
     }

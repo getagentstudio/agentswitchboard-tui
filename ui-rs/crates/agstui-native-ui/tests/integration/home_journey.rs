@@ -23,7 +23,9 @@ fn exercise_prompt(
         _ => "The Mac didn't answer",
     };
     use std::{cell::Cell, rc::Rc};
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
     let clock = Arc::new(ManualLinkClock::new());
     let gate = ListGate::new(&app, order, true, None);

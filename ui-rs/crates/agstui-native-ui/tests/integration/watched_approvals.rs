@@ -218,7 +218,9 @@ fn send_turn(follow: &mut Follow, turn: &str, activity: &str) {
 }
 
 fn exercise(child: bool, arrival: Arrival) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let clock = Arc::new(TestClock {
         clock: ManualLinkClock::new(),
         proxy: app.proxy(),

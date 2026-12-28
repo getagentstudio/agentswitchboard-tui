@@ -77,3 +77,37 @@ fn nested_and_parallel_scopes_restore_their_own_instance() {
         }
     });
 }
+
+#[test]
+fn f8_uses_the_displayed_loss_before_the_command_palette_wakes() {
+    use crate::{
+        PluginAction,
+        fixture::{Fixture, active},
+    };
+    use opencode_plugin_abi::interact::Handled;
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(active()),
+        ..Default::default()
+    });
+    // The command was disabled at setup. A render can see loss before
+    // the separate command-enable effect has reached the host.
+    let key = serde_json::from_value(serde_json::json!({"type":"key","key":"f8"})).unwrap();
+    let press =
+        || (fixture.registry.layers()[0].1)(Registered::new("host", None).setup().host(), &key);
+    assert_eq!(press(), Handled::Consume);
+    assert!(fixture.actions.try_recv().is_err());
+    let mut chat = active();
+    chat.connection
+        .lose(1, agstui_driving_core::LossCause::Link);
+    fixture.screen.lock().unwrap().active = Some(chat.clone());
+    assert_eq!(press(), Handled::Consume);
+    assert!(
+        matches!(fixture.actions.try_recv(),Ok(PluginAction::Reconnect(target)) if target==chat.target)
+    );
+    assert!(fixture.actions.try_recv().is_err());
+    chat.connection
+        .lose(2, agstui_driving_core::LossCause::Relay);
+    fixture.screen.lock().unwrap().active = Some(chat);
+    assert_eq!(press(), Handled::Consume);
+    assert!(fixture.actions.try_recv().is_err());
+}

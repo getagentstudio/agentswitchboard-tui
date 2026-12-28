@@ -22,6 +22,9 @@ pub(super) async fn serve_tabs(
             continue;
         };
         requests.remove(&id);
+        for _ in 0..crate::shell_schedule::turns() {
+            tokio::task::yield_now().await;
+        }
         let (reply, paused) = {
             let mut calls = calls.lock().unwrap();
             let reply = tab_response(&rpc, &mut calls);
@@ -36,6 +39,7 @@ pub(super) async fn serve_tabs(
                 Some("session_create") => calls.hold_create.take(),
                 Some("session_start_options") => calls.hold_options.take(),
                 Some("session_focus") => calls.hold_focus.take(),
+                Some("session_read_page") if calls.reopened => calls.hold_reopen_page.take(),
                 _ => None,
             };
             (reply, paused)
@@ -86,6 +90,9 @@ pub(super) async fn serve_tabs(
                 frame.extend(stream.to_le_bytes());
                 frame.extend([3, 0, 0, 0, 0]);
             }
+        }
+        for _ in 0..crate::shell_schedule::turns() {
+            tokio::task::yield_now().await;
         }
         if relay.write_all(&frame).await.is_err() {
             break;

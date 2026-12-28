@@ -117,6 +117,10 @@ impl SwitchboardTransport {
             && let Some((alias, target)) = state.selection.alias.take()
         {
             state.selection.finish_start_for(&target);
+            state
+                .selection
+                .provisional
+                .take_if(|tab| matches!(tab, ProvisionalTab::AwaitingEvents(_)));
             drop(state);
             self.emit("session.deleted", json!({"sessionID":alias}));
             return true;
@@ -206,7 +210,9 @@ impl SwitchboardTransport {
         // Creation succeeded, but its first prompt requires foreground focus.
         // Publish the real row without start.ready. The host restores the draft.
         if let Some(target) = returned {
-            self.publish_created(&target);
+            if let Some(created) = self.created_notice(&self.lock(), &target) {
+                let _ = self.events.send(created);
+            }
             result = Err(denied(&Self::returned_start_notice()));
         }
         self.focus_changed.notify_waiters();
@@ -373,41 +379,75 @@ impl SwitchboardTransport {
         words::refusal("sessionStateChanged")
     }
 
-    fn publish_created(
+    fn created_notice(
         &self,
+        state: &crate::opencode_transport::Screen,
         target: &agentstudio_gateway_contract::session_contract::SessionRef,
-    ) -> bool {
-        let Ok((_, row)) = self.listed(&target.session_id) else {
-            return false;
-        };
-        let info = self.listed_info(&row);
-        self.emit("session.created",json!({"sessionID":target.session_id,"projectID":"switchboard","location":info.get("location"),"slug":target.session_id,"title":info.get("title"),"agent":info.get("agent"),"model":info.get("model"),"version":"1"}));
-        true
+    ) -> Option<bytes::Bytes> {
+        let (listed, row) = self.listed_on(state, &target.session_id).ok()?;
+        if listed != *target {
+            return None;
+        }
+        let info = state.listed_info(&row);
+        Some(self.event("session.created",json!({
+            "sessionID":target.session_id,"projectID":"switchboard","location":info.get("location"),
+            "slug":target.session_id,"title":info.get("title"),"agent":info.get("agent"),
+            "model":info.get("model"),"version":"1"
+        })))
     }
+
     pub(crate) fn announce_created(&self, alias: &str) {
-        // A prompt submitted by the real id has no provisional tab to navigate.
         if self.complete_navigation(alias) {
             return;
         }
-        let target = {
-            let state = self.lock();
-            let Some((_, target)) = state
-                .selection
-                .alias
-                .as_ref()
-                .filter(|(local, _)| local == alias)
-            else {
-                return;
-            };
-            target.clone()
-        };
-        if !self.publish_created(&target) {
+        let mut state = self.lock();
+        let Some((_, target)) = state
+            .selection
+            .alias
+            .as_ref()
+            .filter(|(local, _)| local == alias)
+        else {
             return;
-        }
-        self.emit(
+        };
+        let Some(created) = self.created_notice(&state, target) else {
+            return;
+        };
+        let ready = self.event(
             "switchboard.start.ready",
             json!({"alias":alias,"sessionID":target.session_id}),
         );
+        // The event request can start after the prompt succeeds. Serialize the
+        // publication of both notifications with subscribe_start below.
+        if self.events.send(created.clone()).is_err() || self.events.send(ready.clone()).is_err() {
+            state.selection.provisional = Some(ProvisionalTab::AwaitingEvents([created, ready]));
+        }
+    }
+
+    pub(crate) fn subscribe_start(
+        &self,
+    ) -> (
+        tokio::sync::broadcast::Receiver<bytes::Bytes>,
+        Option<[bytes::Bytes; 2]>,
+    ) {
+        let mut state = self.lock();
+        let receiver = self.events.subscribe();
+        let waiting = state
+            .selection
+            .provisional
+            .take_if(|tab| matches!(tab, ProvisionalTab::AwaitingEvents(_)));
+        let notices = match waiting {
+            Some(ProvisionalTab::AwaitingEvents(events))
+                if state
+                    .selection
+                    .alias
+                    .as_ref()
+                    .is_some_and(|(_, target)| state.focused.as_ref() == Some(target)) =>
+            {
+                Some(events)
+            }
+            _ => None,
+        };
+        (receiver, notices)
     }
 }
 

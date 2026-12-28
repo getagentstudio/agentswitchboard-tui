@@ -77,6 +77,8 @@ pub(crate) enum ProvisionalTab {
     // Home returned while the POST was still in flight.
     Returning(String),
     Failed(String),
+    // Only the first, already accepted prompt's UI notices. Never retain a command.
+    AwaitingEvents([bytes::Bytes; 2]),
 }
 
 #[derive(Default)]
@@ -213,13 +215,13 @@ impl ClientSelection {
             Some(ProvisionalTab::Starting(id) | ProvisionalTab::Returning(id)) => {
                 Some(ProvisionalTab::Returning(id))
             }
-            Some(ProvisionalTab::Failed(_)) | None => None,
+            Some(ProvisionalTab::Failed(_) | ProvisionalTab::AwaitingEvents(_)) | None => None,
         };
     }
     pub fn pending_start(&self) -> Option<&str> {
         match &self.provisional {
             Some(ProvisionalTab::Starting(id) | ProvisionalTab::Returning(id)) => Some(id),
-            Some(ProvisionalTab::Failed(_)) | None => None,
+            Some(ProvisionalTab::Failed(_) | ProvisionalTab::AwaitingEvents(_)) | None => None,
         }
     }
     pub fn finish_start_for(&mut self, target: &SessionRef) {

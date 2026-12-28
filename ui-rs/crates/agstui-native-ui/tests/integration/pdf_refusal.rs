@@ -71,14 +71,19 @@ impl relay_server::Script for PdfPeer {
 }
 
 fn exercise(local: bool, path_known: bool) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
+    let sent = relay_server::prompt_count(&app);
+    let proxy = app.proxy();
     let server = std::thread::spawn(move || {
         let mut peer = PdfPeer {
             pasting: None,
             local,
             files: Peer::new(Case::Send),
         };
+        peer.files.events = Some(proxy);
         relay_server::serve_ordered(relay, Arc::default(), false, None, Some(&mut peer), None);
         peer.files
     });
@@ -139,7 +144,7 @@ fn exercise(local: bool, path_known: bool) {
                         }
                         assert_eq!(text, BEFORE.replace("[PDF 1]", PATH));
                     }
-                    3 if text.is_empty() && screen.contains("Ready") => {
+                    3 if sent.get() == 1 && text.is_empty() && screen.contains("Ready") => {
                         observed.set(true);
                         cx.quit();
                         return;
@@ -200,19 +205,24 @@ fn paste_text(local: bool, file: RefusedPaste) -> String {
 }
 
 fn paste_refused(local: bool, home: bool, width: u16, file: RefusedPaste) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(opentui::app::HeadlessOptions {
         width,
         height: if width == 48 { 24 } else { 30 },
         ..Default::default()
     })
     .unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
+    let sent = relay_server::prompt_count(&app);
+    let proxy = app.proxy();
     let server = std::thread::spawn(move || {
         let mut peer = PdfPeer {
             local,
             pasting: Some(file),
             files: Peer::new(if home { Case::Home } else { Case::Send }),
         };
+        peer.files.events = Some(proxy);
         relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
         peer.files
     });
@@ -312,7 +322,8 @@ fn paste_refused(local: bool, home: bool, width: u16, file: RefusedPaste) {
                                 .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
                         });
                     }
-                    3 if text.is_empty()
+                    3 if sent.get() == 1
+                        && text.is_empty()
                         && screen.contains("Native transcript")
                         && screen.contains("Ready") =>
                     {
@@ -374,14 +385,19 @@ fn local_and_remote_large_data_leave_only_the_draft() {
 
 #[test]
 fn home_reuses_the_local_session_after_refusing_a_pdf() {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
+    let sent = relay_server::prompt_count(&app);
+    let proxy = app.proxy();
     let server = std::thread::spawn(move || {
         let mut peer = PdfPeer {
             pasting: None,
             local: true,
             files: Peer::new(Case::Home),
         };
+        peer.files.events = Some(proxy);
         relay_server::serve_ordered(relay, Arc::default(), false, None, Some(&mut peer), None);
         peer.files
     });
@@ -421,7 +437,7 @@ fn home_reuses_the_local_session_after_refusing_a_pdf() {
                         assert_eq!(ui.toasts.current().unwrap().message, MESSAGE);
                         "enter"
                     }
-                    3 if screen.contains("Native transcript") => {
+                    3 if sent.get() == 1 && screen.contains("Native transcript") => {
                         cx.quit();
                         return;
                     }

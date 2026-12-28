@@ -212,7 +212,9 @@ impl relay_server::Script for Scenario {
     }
 }
 fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
     let clock = Arc::new(ManualLinkClock::new());
     let gate = ListGate::new(
@@ -398,9 +400,13 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
                     1 if screen.contains("Native transcript") => input,
                     2 if input.contains('\x10') && screen.contains("Queue prompt") => "\n",
                     2 if matches!(catalog, Catalog::FolderHit) && screen.contains("src") => "\t",
+                    // A sent prompt also renders the path. Only the folder case
+                    // has a third step because Tab descended at step two.
                     2 | 3
-                        if matches!(catalog, Catalog::FileHit | Catalog::FolderHit)
-                            && screen.contains("src/main.rs") =>
+                        if matches!(
+                            (catalog, phase),
+                            (Catalog::FileHit, 2) | (Catalog::FolderHit, 3)
+                        ) && screen.contains("src/main.rs") =>
                     {
                         "\ncheck\n"
                     }
@@ -428,7 +434,7 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
                     order == Order::KeysFirst && matches!(catalog, Catalog::Late) && phase == 2;
                 let deadline = deadline.clone();
                 cx.app().defer(move |cx| {
-                    for c in keys.chars() {
+                    for (index, c) in keys.chars().enumerate() {
                         if matches!(c, '\x02' | '\x03') {
                             ui.keymap.dispatch(
                                 if c == '\x02' {
@@ -451,6 +457,15 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
                         };
                         cx.app()
                             .dispatch(Event::Key(KeyEvent::from_shortcut(&key).unwrap()));
+                        if index == 0
+                            && keys == "\ncheck\n"
+                            && matches!(catalog, Catalog::FileHit | Catalog::FolderHit)
+                        {
+                            assert_eq!(
+                                ui.textarea.borrow().as_ref().unwrap().text(),
+                                "@src/main.rs "
+                            );
+                        }
                     }
                     if pressed {
                         if order == Order::KeysFirst

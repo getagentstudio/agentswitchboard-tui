@@ -103,7 +103,12 @@ impl SwitchboardTransport {
         let hello = self.event("server.connected", json!({}));
         let mut updates = self.attached.subscribe();
         updates.mark_changed();
-        let receiver = self.events.subscribe();
+        let (receiver, pending) = self.subscribe_start();
+        let opening = stream::iter(
+            std::iter::once(hello)
+                .chain(pending.into_iter().flatten())
+                .map(Ok),
+        );
         let transport = self.clone();
         // The stream owns the observation future. Multiple listeners share one
         // subscription and the last listener dropping cancels the relay read.
@@ -136,7 +141,7 @@ impl SwitchboardTransport {
         Response {
             status: 200,
             headers: vec![("content-type".into(), "text/event-stream".into())],
-            body: Box::pin(stream::once(async move { Ok(hello) }).chain(events)),
+            body: Box::pin(opening.chain(events)),
         }
     }
 

@@ -24,6 +24,8 @@ const MODELS: u8 = 2;
 const BOTH: u8 = AGENTS | MODELS;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Order {
+    LateEvents,
+    LateRetry,
     CarryAgent,
     CycleAgent,
     Gone,
@@ -162,6 +164,14 @@ impl StartPeer {
                 assert_eq!(args["piece"], "YWJj");
                 json!({"kind":"staging","stageId":WORKSPACE,"address":address,"receivedBytes":4,"expiresAtMs":600000})
             }
+            "session_attachment_cancel" if self.order == Order::LateRetry => {
+                json!({"kind":"cancelled","address":address,"stageId":WORKSPACE})
+            }
+            "session_attachment_finalize"
+                if self.order == Order::LateRetry && self.uploads == 1 =>
+            {
+                json!({"kind":"refused"})
+            }
             "session_attachment_finalize" => {
                 json!({"kind":"attachmentStored","attachmentId":WORKSPACE,"bytes":3,"expiresAtMs":600000})
             }
@@ -238,7 +248,9 @@ fn choose_model(ui: &opencode_tui::Tui, order: Order) {
 }
 
 fn exercise(order: Order, early: bool) {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let runtime = app.runtime();
     let (stream, relay) = tokio::io::duplex(65536);
     let calls = Arc::new(Mutex::new(TabCalls {
@@ -283,6 +295,18 @@ fn exercise(order: Order, early: bool) {
         client: transport.clone(),
         released,
         proxy: app.proxy(),
+    });
+    let adapter: Arc<dyn Transport> = if matches!(order, Order::LateEvents | Order::LateRetry) {
+        Arc::new(late_events::AfterSubmission::new(adapter))
+    } else {
+        adapter
+    };
+    let expired = Rc::new(Cell::new(false));
+    let watchdog = expired.clone();
+    app.set_timeout(super::WATCHDOG, move |cx| {
+        eprintln!("last screen {}", cx.app().capture().unwrap().text());
+        watchdog.set(true);
+        cx.quit();
     });
     let arrived = Rc::new(Cell::new(0));
     let reads = arrived.clone();
@@ -422,8 +446,19 @@ fn exercise(order: Order, early: bool) {
                     assert_eq!(draft, Some((TEXT.into(), 12)));
                     cx.quit();
                 }
-                2 if matches!(&*ui.route(), Route::Session { id } if id.as_str() == SECOND)
-                    && screen.contains("Transcript ses_two") =>
+                2 if order == Order::LateRetry
+                    && home
+                    && screen.contains("Not sent")
+                    && draft.as_ref().is_some_and(|(text, _)| text == TEXT) =>
+                {
+                    cx.app().defer(|cx| {
+                        cx.app()
+                            .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
+                    });
+                }
+                2 | 3
+                    if matches!(&*ui.route(), Route::Session { id } if id.as_str() == SECOND)
+                        && screen.contains("Transcript ses_two") =>
                 {
                     cx.quit()
                 }
@@ -460,8 +495,15 @@ fn exercise(order: Order, early: bool) {
         Order::Leave | Order::Refused | Order::Mismatch
     ));
     assert_eq!(peer.creates.len(), sent);
-    assert_eq!(peer.uploads, sent);
+    assert_eq!(peer.uploads, sent + usize::from(order == Order::LateRetry));
     assert_eq!(peer.prompts.len(), sent);
+    assert!(
+        !expired.get(),
+        "{order:?}: {} creates, {} uploads, {} submits",
+        peer.creates.len(),
+        peer.uploads,
+        peer.prompts.len()
+    );
     if sent == 1 {
         let args = &peer.creates[0];
         assert_eq!(args["agentProgram"], "claude");
@@ -525,6 +567,9 @@ cases! {
     queue_shortcut_starts_a_normal_prompt => Queue;
     queue_command_starts_a_normal_prompt => QueueCommand;
 }
+
+#[path = "late_events_test.rs"]
+mod late_events;
 
 #[path = "session_lists_test.rs"]
 mod session_lists;

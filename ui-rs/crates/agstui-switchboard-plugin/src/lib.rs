@@ -60,7 +60,7 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
                     return Handled::Consume;
                 }
                 Some("f8") => {
-                    host.dispatch("switchboard.reconnect", None);
+                    driving_status_surface::reconnect_from_key(host, approvals.state());
                     return Handled::Consume;
                 }
                 Some("ctrl+f" | "/") => search_dialog_surface::NAME,
