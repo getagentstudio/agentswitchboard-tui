@@ -311,7 +311,7 @@ class NativeJourney {
     this.send("Enter");
     await this.visible("channel", "Question 4 of 5", "Channel");
     this.send("Right", "Enter");
-    await this.visible("colours", "Question 5 of 5", "Colours", "Enter review");
+    await this.visible("colours", "Question 5 of 5", "Colours", "Enter confirm");
     this.send("Enter");
     await this.visible("review", "Review answers", "v1.0", "Enter send");
     this.send("Enter");
