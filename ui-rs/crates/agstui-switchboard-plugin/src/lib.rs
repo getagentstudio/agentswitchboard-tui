@@ -58,6 +58,14 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
             Handled::Consume
         },
     );
+    if let Some(paste) = handle.composer_paste.clone() {
+        let mut layer = dialog_layout::layer(LayerScope::Composer, &[]);
+        layer.paste = true;
+        setup.layer(layer, move |host, event| match event {
+            opencode_plugin_abi::interact::Event::Paste { text, .. } => paste(host, text),
+            _ => Handled::Pass,
+        });
+    }
     folder_dialog::register(setup, handle.clone());
     interrupt_gesture::register(setup, handle.clone());
     side_chat_panel_surface::register(setup, handle.clone());

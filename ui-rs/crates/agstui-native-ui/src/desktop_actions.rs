@@ -121,7 +121,7 @@ pub(crate) fn watch_session_route(
             creation_failed || notice.title.as_deref() == Some("Failed to set up session");
         let failed_prompt =
             failed_start || notice.title.as_deref() == Some("Failed to send prompt");
-        let file_refused = failed_prompt && files.take_file_refusal();
+        let file_refused = failed_prompt && crate::attachment_editor::file_refused(&tui, &files);
         let lifetime = std::time::Duration::from_secs(12);
         if creation_failed || file_refused || notice.duration != Some(lifetime) {
             if let Some(reason) =

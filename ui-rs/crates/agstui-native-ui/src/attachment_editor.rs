@@ -241,3 +241,115 @@ pub(super) fn install(
     });
     editor
 }
+
+// OpenCode tracks attachments by atomic cell ranges. Edit from right to
+// left so only the PDF marks disappear and all other ranges move normally.
+fn replace_pdf_chips(
+    area: &opentui::widget::Textarea,
+    mut replacements: Vec<(u32, u32, &str, &str)>,
+) {
+    replacements.sort_unstable_by_key(|(start, ..)| std::cmp::Reverse(*start));
+    for (start, end, label, path) in replacements {
+        if area
+            .extmarks()
+            .iter()
+            .any(|mark| mark.options.atomic && mark.start == start && mark.end == end)
+            && area
+                .buffer()
+                .range(start, end)
+                .is_ok_and(|value| value == label)
+        {
+            opencode_tui::prompt::autocomplete::parts::replace(area, start, end, path);
+        }
+    }
+}
+
+// The host removes local paths when it builds the server request. For a
+// single refused PDF on this Mac, insert text before a chip is created.
+pub(super) fn paste_pdf(
+    source: &SwitchboardTransport,
+    host: &dyn opencode_plugin::abi::Host,
+    text: &str,
+) -> opencode_plugin::abi::interact::Handled {
+    use opencode_plugin::abi::{ComposerEdit, Toast, Variant, interact::Handled};
+    use opencode_tui::prompt::attach;
+    let opencode_plugin::abi::Route::Session { id } = host.route() else {
+        return Handled::Pass;
+    };
+    let Some(refusal) = source.pdf_refusal(&id) else {
+        return Handled::Pass;
+    };
+    let path = attach::normalize_pasted_filepath(text.trim(), cfg!(windows));
+    let path = std::path::Path::new(&path);
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        || !path.is_file()
+    {
+        return Handled::Pass;
+    }
+    host.toast(Toast::new(Variant::Info, refusal.message));
+    if !refusal.local {
+        return Handled::Pass;
+    }
+    let Ok(path) = std::path::absolute(path) else {
+        return Handled::Pass;
+    };
+    let Some(path) = path.to_str() else {
+        return Handled::Pass;
+    };
+    host.edit_composer(ComposerEdit::Insert {
+        text: format!("{path} "),
+    });
+    Handled::Consume
+}
+
+pub(super) fn file_refused(ui: &Tui, source: &SwitchboardTransport) -> bool {
+    if !source.take_file_refusal() {
+        return false;
+    }
+    let route = ui.route();
+    let session = match &*route {
+        Route::Session { id } => Some(id.as_str()),
+        Route::Home => None,
+        Route::Plugin { .. } => return true,
+    };
+    if !source.take_local_pdf_retry(session) {
+        return true;
+    }
+    let Some(entry) = ui
+        .prompt
+        .history
+        .step(&Default::default(), -1, "", Default::default)
+    else {
+        return true;
+    };
+    let window = ui.weak();
+    ui.app.defer(move |_| {
+        let Some(ui) = window.upgrade().filter(|ui| *ui.route() == *route) else {
+            return;
+        };
+        if entry.get("text").and_then(|text| text.as_str()) != draft(&ui).as_deref() {
+            return;
+        }
+        if let Some(area) = ui.textarea.borrow().clone()
+            && let Some(files) = entry.get("files").and_then(|files| files.as_array())
+        {
+            let replacements = files.iter().filter_map(|file| {
+                let path = file.get("path")?.as_str()?;
+                let uri = file.get("uri")?.as_str()?;
+                if !uri.starts_with("data:application/pdf;")
+                    || !std::path::Path::new(path).is_absolute()
+                {
+                    return None;
+                }
+                let mention = file.get("mention")?;
+                let start = u32::try_from(mention.get("start")?.as_u64()?).ok()?;
+                let end = u32::try_from(mention.get("end")?.as_u64()?).ok()?;
+                Some((start, end, mention.get("text")?.as_str()?, path))
+            });
+            replace_pdf_chips(&area, replacements.collect());
+        }
+    });
+    true
+}

@@ -558,3 +558,6 @@ cases! {
 }
 #[path = "returned_attachments.rs"]
 mod returned_attachments;
+
+#[path = "pdf_refusal.rs"]
+mod pdf_refusal;

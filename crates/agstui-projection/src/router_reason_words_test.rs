@@ -200,3 +200,19 @@ fn start_sentences_normalize_generic_mac_names() {
         );
     }
 }
+
+#[test]
+fn pdf_refusal_explains_the_path_for_the_named_agent() {
+    for agent in ["Claude", "Cursor"] {
+        assert_eq!(
+            unsupported_attachment(agent, "application/pdf"),
+            format!(
+                "{agent} can't take PDFs as attachments. Write the file's path in the prompt, and {agent} reads it."
+            )
+        );
+    }
+    assert_eq!(
+        unsupported_attachment("Claude", "image/webp"),
+        "Claude can't take WebP files."
+    );
+}

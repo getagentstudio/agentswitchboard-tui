@@ -68,9 +68,9 @@ fn nested_and_parallel_scopes_restore_their_own_instance() {
                 with_bound_state(outer.clone(), || {
                     barrier.wait();
                     with_bound_state(make(), || {
-                        assert!(!Arc::ptr_eq(&outer.0, &super::bound().unwrap().0))
+                        assert!(!Arc::ptr_eq(&outer.state, &super::bound().unwrap().state))
                     });
-                    assert!(Arc::ptr_eq(&outer.0, &super::bound().unwrap().0));
+                    assert!(Arc::ptr_eq(&outer.state, &super::bound().unwrap().state));
                 });
                 assert!(super::bound().is_err());
             });

@@ -177,7 +177,12 @@ pub fn file_notice(name: &str, message: &str) -> String {
 
 pub fn unsupported_attachment(agent: &str, media: &str) -> String {
     let kind = match media {
-        "application/pdf" => "PDF",
+        "application/pdf" => {
+            let name = bounded(agent, 62);
+            return format!(
+                "{name} can't take PDFs as attachments. Write the file's path in the prompt, and {name} reads it."
+            );
+        }
         "image/png" => "PNG",
         "image/jpeg" => "JPEG",
         "image/gif" => "GIF",

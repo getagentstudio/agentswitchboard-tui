@@ -12,6 +12,7 @@ pub(crate) struct FileState {
     pub active: Option<ActiveUpload>,
     pub returned: HashMap<SessionRef, ReturnedFiles>,
     pub refused: bool,
+    pub refused_local_pdf: Option<SessionRef>,
     pub finished: Option<(SessionRef, bool)>,
 }
 pub(crate) struct PendingDraft {

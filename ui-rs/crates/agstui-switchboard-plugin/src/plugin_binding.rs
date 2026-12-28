@@ -1,15 +1,32 @@
 use crate::SwitchboardPluginState;
+use opencode_plugin_abi::{Host, interact::Handled};
 use std::{cell::RefCell, sync::Arc};
 
+type ComposerPaste = dyn Fn(&dyn Host, &str) -> Handled + Send + Sync;
+
 #[derive(Clone)]
-pub struct PluginHandle(pub(crate) Arc<SwitchboardPluginState>);
+pub struct PluginHandle {
+    state: Arc<SwitchboardPluginState>,
+    pub(crate) composer_paste: Option<Arc<ComposerPaste>>,
+}
 
 impl PluginHandle {
     pub fn new(state: SwitchboardPluginState) -> Self {
-        Self(Arc::new(state))
+        Self {
+            state: Arc::new(state),
+            composer_paste: None,
+        }
+    }
+    #[must_use]
+    pub fn with_composer_paste(
+        mut self,
+        paste: impl Fn(&dyn Host, &str) -> Handled + Send + Sync + 'static,
+    ) -> Self {
+        self.composer_paste = Some(Arc::new(paste));
+        self
     }
     pub fn state(&self) -> &SwitchboardPluginState {
-        &self.0
+        &self.state
     }
 }
 

@@ -82,7 +82,7 @@ async fn bad_second_file_or_too_many_files_prevents_any_stage() {
         ),
         (
             vec![good.clone(), file("report.pdf", "application/pdf", 4)],
-            "Claude can't take PDF files.",
+            "Claude can't take PDFs as attachments. Write the file's path in the prompt, and Claude reads it.",
         ),
         (vec![good; 33], words::TOO_MANY_FILES),
     ] {
@@ -349,4 +349,21 @@ fn returned_file_line_preserves_the_count_and_the_remove_hint() {
     let all = line(vec![&name; 32]);
     assert!(all.starts_with("32 files: ") && all.ends_with(" and 30 more · F4 Remove files"));
     assert!(!all.contains(['\u{202e}', '\u{e0001}']) && all.chars().count() <= 90);
+}
+
+#[tokio::test]
+async fn pdf_path_requires_a_matching_local_directory_entry() {
+    let (transport, _) = setup().await;
+    assert!(!transport.pdf_refusal("ses_demo").unwrap().local);
+    assert!(transport.pdf_refusal("another").is_none());
+    let mut peer = backend();
+    peer.catalog
+        .as_mut()
+        .unwrap()
+        .attachments
+        .media_types
+        .push("application/pdf".into());
+    let (accepting, _) = setup_with_backend(peer);
+    open(&accepting).await;
+    assert!(accepting.pdf_refusal("ses_demo").is_none());
 }

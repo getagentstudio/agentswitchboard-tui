@@ -253,7 +253,11 @@ fn run_with_adapter(
     transport.set_columns(app.size().0);
     let resized = transport.clone();
     app.on_resize(move |_, width, _| resized.set_columns(width));
-    let handle = desktop_actions::bind(app, transport.clone());
+    let files = transport.clone();
+    let handle =
+        desktop_actions::bind(app, transport.clone()).with_composer_paste(move |host, text| {
+            crate::attachment_editor::paste_pdf(&files, host, text)
+        });
     let resume = Rc::new(resume);
     with_bound_state(handle.clone(), || {
         let home = route == Route::Home;

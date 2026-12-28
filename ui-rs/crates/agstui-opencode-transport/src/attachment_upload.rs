@@ -19,6 +19,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::watch;
 
+pub struct PdfRefusal {
+    pub message: String,
+    pub local: bool,
+}
+
 pub const UPLOAD_CANCELLED: &str = "Upload cancelled. Your text is still here.";
 fn cut_off() -> String {
     words::refusal("stageRetired")
@@ -31,6 +36,13 @@ fn mb(bytes: u64) -> String {
         format!("{}.{} MB", tenths / 10, tenths % 10)
     }
 }
+fn refused_by_type(media: &str, caps: &SessionCapabilities) -> bool {
+    matches!(
+        caps.can.attach,
+        ActionAvailability::Yes(_) | ActionAvailability::No(ActionReason::NotLoaded)
+    ) && !caps.attachments.media_types.iter().any(|m| m == media)
+}
+
 fn validate(name: &str, media: &str, bytes: u64, caps: &SessionCapabilities) -> Result<(), String> {
     let agent = program(caps.agent_program).1;
     let shown = words::file_name(name);
@@ -48,7 +60,7 @@ fn validate(name: &str, media: &str, bytes: u64, caps: &SessionCapabilities) -> 
     ) {
         return Err(words::file_notice(name, words::FILE_TYPE));
     }
-    if !caps.attachments.media_types.iter().any(|m| m == media) {
+    if refused_by_type(media, caps) {
         return Err(words::unsupported_attachment(agent, media));
     }
     if bytes > caps.attachments.max_bytes {
@@ -136,6 +148,67 @@ impl SwitchboardTransport {
     pub fn cancel_upload(&self) -> bool {
         self.lock().selection.files.cancel()
     }
+    /// Only an explicit directory entry for the focused session can make a path useful.
+    pub fn pdf_refusal(&self, session: &str) -> Option<PdfRefusal> {
+        let screen = self.lock();
+        let target = screen
+            .focused
+            .as_ref()
+            .filter(|t| t.session_id == session)?;
+        let (_, caps) = screen
+            .selection
+            .current
+            .as_ref()
+            .filter(|(active, _)| active == target)?;
+        if !refused_by_type("application/pdf", caps) {
+            return None;
+        }
+        Some(PdfRefusal {
+            message: words::unsupported_attachment(
+                program(caps.agent_program).1,
+                "application/pdf",
+            ),
+            local: self.target_is_local(&screen, target),
+        })
+    }
+
+    fn target_is_local(
+        &self,
+        screen: &crate::opencode_transport::Screen,
+        target: &SessionRef,
+    ) -> bool {
+        self.listed_on(screen, &target.session_id)
+            .ok()
+            .filter(|(listed, _)| listed == target)
+            .is_some_and(|(_, row)| {
+                screen.selection.machines.as_ref().is_some_and(|machines| {
+                    machines
+                        .iter()
+                        .any(|machine| machine.this_mac && machine.machine_id == row.machine_id)
+                })
+            })
+    }
+
+    /// A failed first prompt may have returned to Home. Only its original
+    /// creation attempt can claim that session's path replacement.
+    pub fn take_local_pdf_retry(&self, session: Option<&str>) -> bool {
+        let mut screen = self.lock();
+        let Some(target) = screen.selection.files.refused_local_pdf.take() else {
+            return false;
+        };
+        match session {
+            Some(id) => screen.focused.as_ref() == Some(&target) && target.session_id == id,
+            None => {
+                screen
+                    .selection
+                    .attempt
+                    .as_ref()
+                    .and_then(|attempt| attempt.created.as_ref())
+                    == Some(&target)
+            }
+        }
+    }
+
     pub fn take_file_refusal(&self) -> bool {
         std::mem::take(&mut self.lock().selection.files.refused)
     }
@@ -176,6 +249,7 @@ impl SwitchboardTransport {
         text: &str,
         files: &[PromptInputFileAttachment],
     ) -> Result<Option<Batch<'a>>, Response> {
+        self.lock().selection.files.refused_local_pdf = None;
         let mut pending = Vec::new();
         for file in files {
             if crate::file_mentions::text_reference(file, text) {
@@ -257,6 +331,8 @@ impl SwitchboardTransport {
             {
                 return Err(denied(words::DISCONNECTED));
             }
+            let local = pending.iter().any(|f| f.media_type == "application/pdf")
+                && self.target_is_local(&screen, &target);
             let selection = &mut screen.selection;
             let taken = selection.files.returned.get(&target).cloned();
             if selection.files.active.is_some() {
@@ -290,8 +366,15 @@ impl SwitchboardTransport {
                 }
             }
             for file in &pending {
-                validate(&file.name, file.media_type, file.bytes, caps)
-                    .map_err(|msg| denied(&msg))?;
+                if let Err(message) = validate(&file.name, file.media_type, file.bytes, caps) {
+                    if local
+                        && file.media_type == "application/pdf"
+                        && refused_by_type(file.media_type, caps)
+                    {
+                        selection.files.refused_local_pdf = Some(target);
+                    }
+                    return Err(denied(&message));
+                }
             }
             let (tx, cancel) = watch::channel(false);
             selection.files.finished = None;

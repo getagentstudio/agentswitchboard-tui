@@ -14,7 +14,7 @@ const captions = {
   "file-png": "Paste a PNG path and send a prompt.",
   "file-clipboard": "Exercise Ctrl+V with the pasteboard isolated, then supply a picture by terminal paste.",
   "file-pdf": "Send a PDF with text to Antigravity.",
-  "file-pdf-refused": "Claude cannot accept PDF files. Keep the draft and PDF.",
+  "file-pdf-refused": "On another Mac, Claude explains how to reference the PDF. Keep the PDF and draft without inserting a local path.",
   "file-pair": "Send text with an image and a PDF to Antigravity in one command.",
   "file-large": "Reject a picture larger than the agent's advertised limit.",
   "file-type": "Reject an unsupported AVIF before upload.",
@@ -36,8 +36,9 @@ const scripts = new Map([
   ["file-refused","attachmentRefused"], ["file-older","legacy"],
 ]);
 const refused = "Claude can't take \"sample.png\".";
+const pdfAdvice = "Claude can't take PDFs as attachments. Write the file's path in the prompt, and Claude reads it.";
 const failures = new Map([
-  ["file-pdf-refused","Claude can't take PDF files."], ["file-type","Only images and PDF"], ["file-refused",refused], ["file-home-refused",refused],
+  ["file-pdf-refused",pdfAdvice], ["file-type","Only images and PDF"], ["file-refused",refused], ["file-home-refused",refused],
   ["file-older","is older"], ["file-cut","cut off"],
 ]);
 
@@ -100,7 +101,12 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
         if (pdfOnly || state === "file-pair") {
           file("paper.pdf",Buffer.from("%PDF-1.4\n%%EOF\n"));
           chips.push("[PDF 1]");
-          await screen.visible("document",...chips);
+          if (state === "file-pdf-refused") {
+            const added = await screen.visible("document", pdfAdvice, ...chips);
+            adopted(!added.includes("paper.pdf"), "remote draft contains the local PDF path");
+          } else {
+            await screen.visible("document", ...chips);
+          }
         }
         await screen.type("describe");
         await screen.visible("draft","describe",...chips);
@@ -112,7 +118,10 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
         const failure = failures.get(state);
         const reasons = sizeNotice ?? (failure ? [failure] : undefined);
         if (reasons) {
-          await screen.visible("refusal", "Not sent", ...reasons, "describe", ...chips);
+          const refusal = await screen.visible("refusal", "Not sent", ...reasons, "describe", ...chips);
+          if (state === "file-pdf-refused") {
+            adopted(!refusal.includes("paper.pdf"), "PDF path appeared on the other Mac after refusal");
+          }
           if (home) {
             await screen.visible("home-draft",title,"on another Mac","describe",...chips);
             const retry = rig.gatewayLog().length;
