@@ -15,6 +15,7 @@ const DRIVING_DIRECT: &[&str] = &[
     "futures-util",
     "serde",
     "serde_json",
+    "state-machine-core",
     "thiserror",
 ];
 const PROJECTION_DIRECT: &[&str] = &[
@@ -417,6 +418,7 @@ fn driving_rejects_missing_and_extra_direct_edges() {
         "futures-util",
         "serde",
         "serde_json",
+        "state-machine-core",
         "thiserror",
     ]
     .into_iter()

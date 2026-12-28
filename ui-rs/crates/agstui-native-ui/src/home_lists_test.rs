@@ -41,6 +41,7 @@ enum Order {
     QueueCommand,
     Retry,
     Decline,
+    DeclinePrompt,
     Refused,
     Leave,
     Explicit,
@@ -177,6 +178,11 @@ impl StartPeer {
             }
             "session_command_submit" => {
                 self.prompts.push(args.clone());
+                if self.order == Order::DeclinePrompt {
+                    return Some(
+                        json!({"commandId":args["request"]["requestId"],"outcome":{"kind":"notAdmitted"}}),
+                    );
+                }
                 json!({"commandId":args["request"]["requestId"],"outcome":{"kind":"onRecord","receipt":1}})
             }
             "session_settings_change" => panic!("unexpected settings change after start"),
@@ -579,6 +585,8 @@ mod start_retry;
 
 #[path = "home_navigation_test.rs"]
 mod home_navigation;
+#[path = "writing_editor_test.rs"]
+mod writing_editor;
 
 #[path = "held_prompt_test.rs"]
 mod held_prompt;

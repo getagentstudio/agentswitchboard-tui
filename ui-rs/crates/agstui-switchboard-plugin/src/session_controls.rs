@@ -201,12 +201,16 @@ fn still_active(handle: &PluginHandle, active: &ActiveSession) -> bool {
 }
 
 fn restore_pending_pull_backs(host: &dyn Host, handle: &PluginHandle) {
-    let Some(active) = handle.state().snapshot().active else {
+    let snapshot = handle.state().snapshot();
+    let Some(active) = snapshot.active else {
         return;
     };
     for command in &active.commands {
+        if snapshot.confirmed_returns.contains(&command.command_id) {
+            continue;
+        }
         if let Some((id, text)) = confirmed_pulled_back(command) {
-            insert_pull_back(host, handle.state(), id, text);
+            insert_pull_back(host, handle.state(), &active, id, text);
         } else if let Some(id) = confirmed_pulled_back_without_text(command)
             && claim_pull_back(handle.state(), id)
         {
@@ -528,7 +532,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         let command_id = value.pointer("/data/command_id").and_then(|s| s.as_str());
                         if let Some(text) = value.pointer("/data/text").and_then(|s| s.as_str()) {
                             if let Some(id) = command_id {
-                                insert_pull_back(host, source.state(), id, text);
+                                insert_pull_back(host, source.state(), &active, id, text);
                             } else {
                                 host.edit_composer(ComposerEdit::Insert { text: text.into() });
                             }

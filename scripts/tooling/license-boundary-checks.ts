@@ -79,6 +79,7 @@ export const reviewedCollaborationLicenses: Readonly<Record<string, string>> = {
 };
 const rootResolved = Object.keys(reviewedCollaborationLicenses);
 const uiResolved = [
+  "state-machine-core",
   "switchboard-session-calls",
   "switchboard-session-payloads",
   "workspace-capability-ticket",

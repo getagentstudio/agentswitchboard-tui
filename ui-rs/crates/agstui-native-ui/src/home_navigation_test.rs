@@ -201,6 +201,19 @@ fn exercise_navigation(case: Case) {
                 {
                     assert_eq!(editor_state(&ui).unwrap().0, "z");
                     assert!(!matches!(&*ui.route(),Route::Session{id} if id.as_str()==SECOND));
+                    phase = 5;
+                    cx.app().defer(move |_| ui.show_session(SECOND.into()));
+                    return;
+                }
+                5 if case == Case::Typing
+                    && matches!(&*ui.route(),Route::Session{id} if id.as_str()==SECOND)
+                    && screen.contains("Transcript ses_two") =>
+                {
+                    assert_eq!(
+                        editor_state(&ui).unwrap().0,
+                        "z",
+                        "the second message must follow the real session"
+                    );
                     &[]
                 }
                 3 if matches!(case, Case::LateSuccess | Case::Typing) && settled.get() => {

@@ -44,6 +44,7 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
     }));
     let proxy = app.proxy();
     let timer = transport.clone();
+    let returned = transport.clone();
     let sent = app.proxy();
     transport.set_before_action(Arc::new(move || {
         let _ = sent.send(DismissNotice);
@@ -102,6 +103,9 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 let _ = proxy.send(Dispatch(RefCell::new(Some(action))));
             },
         )
+        .with_return_writer(move |target, operation, text| {
+            returned.offer_return(target, operation, text)
+        })
         .with_clock(move || timer.monotonic_ms())
         .with_action_hook(move || {
             let _ = acted.send(DismissNotice);
@@ -124,6 +128,7 @@ pub(crate) fn watch_session_route(
         }
     });
     delivery_notices::install(tui, transport.clone());
+    crate::chat_recovery::install(tui, transport.clone());
     let was_open = std::cell::Cell::new(false);
     let previous = RefCell::new(tui.route());
     let weak = tui.weak();
@@ -151,6 +156,7 @@ pub(crate) fn watch_session_route(
             transport.cancel_upload();
         }
         let prior = previous.replace(route.clone());
+        crate::chat_recovery::park_previous(&tui, &transport, &prior);
         resume.sync(&tui.app, &route);
         let Route::Session { id } = &*route else {
             if matches!(&*route, Route::Home) {

@@ -7,6 +7,7 @@ mod drive_types;
 mod driving_core;
 mod session_key;
 mod session_state;
+pub mod writing_book;
 
 pub use backend_port::{
     APPROVAL_CALL_BUDGET, BackendError, COMMAND_CALL_BUDGET, CapabilitiesResult,

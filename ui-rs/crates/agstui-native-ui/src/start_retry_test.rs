@@ -9,6 +9,8 @@ enum Scenario {
     WindowFirst,
     ReplyFirst,
     Refusal,
+    RefusalWithNext,
+    PromptRefusalWithNext,
     LateFocus,
 }
 
@@ -20,11 +22,17 @@ fn exercise_retry(case: Scenario) {
     let (stream, relay) = tokio::io::duplex(65536);
     let (creating, created) = oneshot::channel();
     let (answer, wait) = oneshot::channel();
+    let with_next = matches!(
+        case,
+        Scenario::RefusalWithNext | Scenario::PromptRefusalWithNext
+    );
     let calls = Arc::new(Mutex::new(TabCalls {
         no_approvals: true,
         hold_create: Some((creating, wait)),
         home: Some(StartPeer {
-            order: if case == Scenario::Refusal {
+            order: if case == Scenario::PromptRefusalWithNext {
+                Order::DeclinePrompt
+            } else if matches!(case, Scenario::Refusal | Scenario::RefusalWithNext) {
                 Order::Decline
             } else {
                 Order::Retry
@@ -53,7 +61,12 @@ fn exercise_retry(case: Scenario) {
     let resume = crate::resume_report::ResumeReport::new(transport.clone(), None, None);
     let observed = calls.clone();
     let client = transport.clone();
+    let recovered = Rc::new(Cell::new(false));
+    let checked = recovered.clone();
     let mounted = move |tui: &Rc<Tui>| {
+        if with_next {
+            tui.app.set_timeout(super::super::WATCHDOG, |cx| cx.quit());
+        }
         let window = tui.weak();
         let started = Rc::new(Cell::new(false));
         let ready = started.clone();
@@ -69,7 +82,7 @@ fn exercise_retry(case: Scenario) {
             let tui = window.upgrade().unwrap();
             let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
             let home = matches!(&*tui.route(), Route::Home);
-            let reason = if case == Scenario::Refusal {
+            let reason = if matches!(case, Scenario::Refusal | Scenario::RefusalWithNext) {
                 "Only an owner"
             } else {
                 "Press Enter"
@@ -97,8 +110,31 @@ fn exercise_retry(case: Scenario) {
                             );
                             opencode_tui::tabs::close(&tui, None);
                         }
+                        if with_next {
+                            tui.app
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("z").unwrap()));
+                        }
                         answer.send(()).unwrap();
                     });
+                    return;
+                }
+                3 if home
+                    && with_next
+                    && (screen.contains(reason)
+                        || (case == Scenario::PromptRefusalWithNext
+                            && editor_state(&tui).is_some_and(|(text, _)| !text.is_empty()))) =>
+                {
+                    assert_eq!(editor_state(&tui).unwrap().0, "z");
+                    phase = 6;
+                    cx.app().defer(move |cx| {
+                        cx.app()
+                            .dispatch(Event::Key(KeyEvent::from_shortcut("backspace").unwrap()))
+                    });
+                    return;
+                }
+                6 if home && editor_state(&tui).is_some_and(|(text, _)| text == "go") => {
+                    checked.set(true);
+                    cx.quit();
                     return;
                 }
                 3 if home
@@ -111,7 +147,7 @@ fn exercise_retry(case: Scenario) {
                         client.home_is_current(),
                         "neighbour focus started before retry"
                     );
-                    if case == Scenario::Refusal {
+                    if matches!(case, Scenario::Refusal | Scenario::RefusalWithNext) {
                         cx.quit();
                         return;
                     }
@@ -151,7 +187,26 @@ fn exercise_retry(case: Scenario) {
     server.abort();
     let calls = calls.lock().unwrap();
     let peer = calls.home.as_ref().unwrap();
-    if case == Scenario::Refusal {
+    if with_next {
+        assert!(
+            recovered.get(),
+            "{case:?} creates={} prompts={} focus={:?}",
+            peer.creates.len(),
+            peer.prompts.len(),
+            calls.focus
+        );
+        if case == Scenario::PromptRefusalWithNext {
+            assert_eq!(peer.creates.len(), 1);
+            assert_eq!(peer.prompts.len(), 1);
+            assert_eq!(peer.prompts[0]["target"]["sessionId"], SECOND);
+            assert_eq!(
+                peer.prompts[0]["request"]["action"]["parts"][0]["text"],
+                "go"
+            );
+            return;
+        }
+    }
+    if matches!(case, Scenario::Refusal | Scenario::RefusalWithNext) {
         assert_eq!(peer.creates.len(), 1);
         assert!(peer.prompts.is_empty());
         assert_eq!(calls.focus, [FIRST]);
@@ -207,6 +262,14 @@ fn window_closes_before_the_unknown_reply() {
 #[test]
 fn unknown_reply_before_window_closes() {
     exercise_retry(Scenario::ReplyFirst);
+}
+#[test]
+fn first_refused_while_typing_keeps_both_messages() {
+    exercise_retry(Scenario::RefusalWithNext);
+}
+#[test]
+fn first_prompt_refused_after_creation_preserves_the_second_message() {
+    exercise_retry(Scenario::PromptRefusalWithNext);
 }
 #[test]
 fn refusal_does_not_focus_the_neighbour() {

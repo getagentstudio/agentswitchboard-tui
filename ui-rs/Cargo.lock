@@ -54,6 +54,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "state-machine-core",
  "thiserror",
 ]
 
@@ -1588,6 +1589,15 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "state-machine-core"
+version = "0.1.273"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=a57f84a1a786bb4d6435e0c47300886de7616b3d#a57f84a1a786bb4d6435e0c47300886de7616b3d"
+dependencies = [
+ "serde",
+ "thiserror",
 ]
 
 [[package]]

@@ -28,7 +28,7 @@ use url::Url;
 
 #[path = "transport_screen.rs"]
 mod transport_screen;
-pub(crate) use transport_screen::{ReturnedPrompt, Screen, StatusCheck, TabActivity};
+pub(crate) use transport_screen::{Screen, StatusCheck, TabActivity};
 
 /// A foreground route owns this guard from its synchronous selection until
 /// focus settles. Cancellation also releases readers of that route.
