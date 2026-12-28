@@ -32,6 +32,7 @@ pub(crate) fn decode_path_segment(segment: &str) -> Option<String> {
 impl SwitchboardTransport {
     pub(crate) fn detach_locked(&self, state: &mut Screen) {
         state.store_lagged = false;
+        state.selection.admission_alias = None;
         state.selection.mention_search = None;
         state.selection.files.cancel();
         state.selection.effort = Default::default();

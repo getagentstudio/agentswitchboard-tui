@@ -1,7 +1,7 @@
-//! Automatic navigation is conditional on the editor the person left behind.
+//! A fork may open another tab. A confirmed Home start replaces its own tab.
 use agstui_opencode_transport::SwitchboardTransport;
 use opencode_tui::{Route, Tui};
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, sync::Arc};
 use tokio::sync::oneshot;
 
 pub(super) fn edit_epoch(ui: &Tui) -> Option<u64> {
@@ -27,7 +27,7 @@ struct ForkEditor {
 pub(super) fn install(
     ui: &Tui,
     source: Arc<SwitchboardTransport>,
-) -> impl Fn(&Tui, String, String) + use<> {
+) -> impl Fn(&Tui, String, String) -> Option<String> + use<> {
     let proxy = ui.app.proxy();
     source.set_fork_editor(Arc::new(move |parent, destination| {
         let (answer, read) = oneshot::channel();
@@ -58,40 +58,37 @@ pub(super) fn install(
         let _ = reply.send(epoch);
     });
 
-    // A creation mounts its provisional composer before the Router names the chat.
-    let initial = Rc::new(RefCell::new(None));
-    let saved = initial.clone();
-    let window = ui.weak();
-    ui.app.on_layout_changed(move |_, _, _| {
-        let Some(ui) = window.upgrade() else {
-            return;
-        };
-        let route = ui.route();
-        if let Route::Session { id } = &*route
-            && (source.is_starting(id.as_str()) || ui.data.read(|s| s.is_creating(id)))
-        {
-            saved
-                .borrow_mut()
-                .get_or_insert_with(|| (route, empty_epoch(&ui)));
-        } else {
-            saved.take();
-        }
-    });
     move |ui, alias, real| {
-        let route = ui.route();
-        if !matches!(&*route,Route::Session{id} if id.as_str()==alias) {
-            return;
+        let tabs = ui.tabs.open_ids(ui);
+        let position = tabs.iter().position(|id| id == &alias)?;
+        if source.real_id(&alias).as_ref() != Some(&real) || alias == real {
+            return None;
         }
-        let current = empty_epoch(ui);
-        if current.is_some()
-            && initial
-                .take()
-                .is_none_or(|(then, epoch)| Rc::ptr_eq(&then, &route) && epoch == current)
-        {
-            ui.navigate(Route::Session { id: real.into() });
+        let shown = matches!(&*ui.route(),Route::Session{id} if id.as_str()==alias);
+        let target = real.as_str().into();
+        if shown {
+            // Dropping the old prompt saves its rich draft. The route watcher
+            // transfers it before the new editor looks up its initial value.
+            ui.show_session(target);
         } else {
+            if let Some(draft) = ui.prompt.drafts.take(Some(&alias.as_str().into())) {
+                ui.prompt.drafts.save(Some(&target), draft);
+            }
             opencode_tui::tabs::open(ui, &real);
-            ui.toasts.error("Chat ready · F6");
+            source.complete_navigation(&real);
         }
+        // Replace the slot in this callback, before the later deletion event.
+        opencode_tui::tabs::close(ui, Some(&alias));
+        opencode_tui::tabs::reorder(ui, &real, position);
+        // Creation focused the new chat to send its first prompt. Restore
+        // the watch of the selected tab without navigating away from it.
+        if !shown
+            && let Route::Session { id } = &*ui.route()
+            && id.as_str() != real
+            && source.focused_info(&real).is_some()
+        {
+            return Some(id.to_string());
+        }
+        None
     }
 }

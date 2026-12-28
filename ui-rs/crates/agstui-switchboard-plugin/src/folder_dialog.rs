@@ -207,7 +207,7 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         if let V2Event::Unknown(data) = event
             && let Some(alias) = data.pointer("/data/alias").and_then(|v| v.as_str())
             && let Some(real) = data.pointer("/data/sessionID").and_then(|v| v.as_str())
-            && matches!(host.route(),Route::Session{id} if id==alias)
+            && matches!(host.route(), Route::Session { .. })
         {
             ready.state().send(crate::PluginAction::StartReady {
                 alias: alias.into(),

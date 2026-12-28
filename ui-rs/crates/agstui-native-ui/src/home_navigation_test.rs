@@ -190,24 +190,7 @@ fn exercise_navigation(case: Case) {
                     phase += 1;
                     return;
                 }
-                4 if !recorded
-                    .lock()
-                    .unwrap()
-                    .home
-                    .as_ref()
-                    .unwrap()
-                    .prompts
-                    .is_empty()
-                    && (screen.contains("Chat ready")
-                        || matches!(&*ui.route(),Route::Session{id} if id.as_str()==SECOND)) =>
-                {
-                    assert_eq!(editor_state(&ui).unwrap().0, "z");
-                    assert!(!matches!(&*ui.route(),Route::Session{id} if id.as_str()==SECOND));
-                    phase = 5;
-                    cx.app().defer(move |_| ui.show_session(SECOND.into()));
-                    return;
-                }
-                5 if case == Case::Typing
+                4 if case == Case::Typing
                     && matches!(&*ui.route(),Route::Session{id} if id.as_str()==SECOND)
                     && screen.contains("Transcript ses_two") =>
                 {
@@ -356,7 +339,7 @@ fn exercise_navigation(case: Case) {
 }
 
 #[test]
-fn typing_before_creation_settles_keeps_the_provisional_editor() {
+fn typing_before_creation_settles_keeps_the_draft_on_the_real_tab() {
     exercise_navigation(Case::Typing);
 }
 

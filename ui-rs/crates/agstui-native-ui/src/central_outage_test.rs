@@ -125,6 +125,18 @@ fn exercise(fault: Fault, running: bool, drafting: bool) {
                     "{fault:?}: {text}"
                 );
             }
+            // Advance between calls. A jump during the scripted reply would
+            // expire its five-second budget and test a different outage.
+            let advance_between_reads = |seconds| {
+                source.read_chat(|core, _, _, _, _, target| {
+                    let slot = core.approvals(target.unwrap()).unwrap();
+                    if slot.is_refreshing() {
+                        return false;
+                    }
+                    clock.advance(Duration::from_secs(seconds));
+                    true
+                })
+            };
             match phase {
                 0 if text.contains("Transcript ses_one")
                     && text.contains(if running { "Running" } else { "Ready" })
@@ -207,8 +219,9 @@ fn exercise(fault: Fault, running: bool, drafting: bool) {
                 }
                 5 if elapsed < 300 => {
                     assert!(ui.dialogs.is_open(), "lost requests at {elapsed}s");
-                    elapsed += 30;
-                    clock.advance(Duration::from_secs(30));
+                    if advance_between_reads(30) {
+                        elapsed += 30;
+                    }
                     cx.app().request_redraw();
                 }
                 5 if history.lock().unwrap().outage.as_ref().unwrap().unavailable >= 2 => {
@@ -229,8 +242,9 @@ fn exercise(fault: Fault, running: bool, drafting: bool) {
                     cx.quit();
                 }
                 6 if recovery_seconds < 60 => {
-                    recovery_seconds += 1;
-                    clock.advance(Duration::from_secs(1));
+                    if advance_between_reads(1) {
+                        recovery_seconds += 1;
+                    }
                     cx.app().request_redraw();
                 }
                 2 | 5 => cx.app().request_redraw(),

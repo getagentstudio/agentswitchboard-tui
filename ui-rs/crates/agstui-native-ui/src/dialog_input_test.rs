@@ -14,6 +14,18 @@ pub(super) fn shell(
         Arc<ManualLinkClock>,
     ),
 ) {
+    shell_at(calls, Route::Session { id: FIRST.into() }, exercise);
+}
+pub(super) fn shell_at(
+    calls: TabCalls,
+    route: Route,
+    exercise: impl FnOnce(
+        &Rc<Tui>,
+        Arc<SwitchboardTransport>,
+        Arc<Mutex<TabCalls>>,
+        Arc<ManualLinkClock>,
+    ),
+) {
     crate::shell_schedule::one_worker!();
     let app = App::headless(opentui::app::HeadlessOptions {
         width: 120,
@@ -45,7 +57,9 @@ pub(super) fn shell(
     );
     let guard = ShutdownGuard::monitor(&runtime, client.clone(), driver);
     assert!(runtime.block_on(client.refresh_sessions()));
-    assert!(runtime.block_on(client.open_session(FIRST)));
+    if let Route::Session { id } = &route {
+        assert!(runtime.block_on(client.open_session(id.as_str())));
+    }
     let expired = Rc::new(Cell::new(false));
     let timeout = expired.clone();
     app.set_timeout(WATCHDOG, move |cx| {
@@ -61,7 +75,7 @@ pub(super) fn shell(
         &app,
         client.clone(),
         clock.clone(),
-        Route::Session { id: FIRST.into() },
+        route,
         resume,
         &guard,
         |tui| exercise(tui, client, calls, clock),

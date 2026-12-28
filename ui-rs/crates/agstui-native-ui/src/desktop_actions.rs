@@ -278,7 +278,11 @@ pub(crate) fn install(
             PluginAction::OpenQuestion { parent, question } => {
                 crate::fork_question::send(&tui, transport, handle, parent, question)
             }
-            PluginAction::StartReady { alias, real } => ready(&tui, alias, real),
+            PluginAction::StartReady { alias, real } => {
+                if let Some(selected) = ready(&tui, alias, real) {
+                    focus(&tui, transport, handle, selected, None);
+                }
+            }
             PluginAction::Focus(session) => {
                 focus(&tui, transport, handle, session.session_id, None)
             }

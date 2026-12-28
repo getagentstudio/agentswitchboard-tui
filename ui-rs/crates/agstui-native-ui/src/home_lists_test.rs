@@ -24,6 +24,7 @@ const MODELS: u8 = 2;
 const BOTH: u8 = AGENTS | MODELS;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Order {
+    Handover,
     LateEvents,
     LateRetry,
     CarryAgent,
@@ -590,3 +591,6 @@ mod writing_editor;
 
 #[path = "held_prompt_test.rs"]
 mod held_prompt;
+
+#[path = "home_handover_test.rs"]
+pub(super) mod handover;

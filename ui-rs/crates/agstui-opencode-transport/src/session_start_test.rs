@@ -67,3 +67,57 @@ async fn pending_start_notices_belong_to_one_subscription_and_the_same_focus() {
         assert_eq!(peer.starts.lock().unwrap().len(), 1);
     }
 }
+
+#[tokio::test]
+async fn queued_admission_resolves_after_the_tab_changes_id() {
+    use crate::{
+        opencode_transport::tests::{open, send, setup_with_backend},
+        route_backend::Backend,
+    };
+    let (client, peer) = setup_with_backend(Backend {
+        create_child: true,
+        ..crate::session_settings::tests::driver()
+    });
+    open(&client).await;
+    client.show_home();
+    let create =
+        json!({"id":"ses_local","agent":"Claude · Code","model":{"providerID":"claude","id":"a"}});
+    assert_eq!(send(&client, "session", Some(create)).await.status, 200);
+    let queued = send(
+        &client,
+        "session/ses_local/prompt",
+        Some(json!({"text":"second","id":"msg_second"})),
+    );
+    assert_eq!(
+        send(
+            &client,
+            "session/ses_local/prompt",
+            Some(json!({"text":"first"}))
+        )
+        .await
+        .status,
+        200
+    );
+    assert!(client.complete_navigation("ses_1"));
+    assert!(!client.is_starting("ses_local"));
+    assert_eq!(queued.await.status, 200);
+    client.show_home();
+    assert!(client.open_session("ses_demo").await);
+    assert_eq!(
+        send(
+            &client,
+            "session/ses_local/prompt",
+            Some(json!({"text":"stale"}))
+        )
+        .await
+        .status,
+        409
+    );
+    let commands = peer.commands.lock().unwrap();
+    assert_eq!(commands.len(), 2);
+    assert!(
+        commands
+            .iter()
+            .all(|command| command.target.session_id == "ses_1")
+    );
+}

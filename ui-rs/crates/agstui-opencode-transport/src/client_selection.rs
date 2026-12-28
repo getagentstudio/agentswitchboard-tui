@@ -109,6 +109,9 @@ pub(crate) struct ClientSelection {
     pub previous_mode: Option<(SessionRef, String)>,
     pub attempt: Option<StartAttempt>,
     pub alias: Option<(String, SessionRef)>,
+    /// OpenCode serializes submissions. A prompt already queued behind the
+    /// first can still carry the old editor ID after its tab was replaced.
+    pub admission_alias: Option<(String, SessionRef)>,
     pub provisional: Option<ProvisionalTab>,
     pub home: Option<HomeCatalog>,
     pub catalog_notice: Option<CatalogNotice>,
