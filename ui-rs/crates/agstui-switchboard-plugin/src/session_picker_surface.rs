@@ -334,7 +334,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         .selected(&handle.state().snapshot(), picker.borrow().cursor.position);
                     if let Some(action) = action {
                         handle.state().send(action);
-                        close(host, NAME);
+                        return crate::dialog_layout::close_on_input(host, NAME, event);
                     } else if !picker.borrow().painted.is_empty() {
                         host.toast(Toast::new(
                             Variant::Info,

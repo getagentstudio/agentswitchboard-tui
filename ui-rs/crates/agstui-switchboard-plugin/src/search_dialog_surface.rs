@@ -1,6 +1,6 @@
 use crate::{
     PluginAction, PluginHandle, SwitchboardPluginState,
-    dialog_layout::{Cursor, Grid, close, key_name, layer, register_dialog},
+    dialog_layout::{Cursor, Grid, close_on_input, key_name, layer, register_dialog},
     driving_status_surface::LATEST,
     plugin_state::SearchState,
 };
@@ -220,12 +220,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             }
             if crate::dialog_layout::tapped(event) == Some("reload-tail") {
                 host.dispatch(LATEST, None);
-                close(host, NAME);
-                return Handled::Consume;
+                return close_on_input(host, NAME, event);
             }
             if crate::dialog_layout::tapped(event) == Some("through-hit") {
                 if submit(state, cursor.borrow().position, true) {
-                    close(host, NAME);
+                    return close_on_input(host, NAME, event);
                 }
                 return Handled::Consume;
             }
@@ -252,7 +251,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             match key {
                 "enter" => {
                     if submit(state, cursor.borrow().position, false) {
-                        close(host, NAME);
+                        return close_on_input(host, NAME, event);
                     }
                 }
                 "tab" => host.focus("query"),

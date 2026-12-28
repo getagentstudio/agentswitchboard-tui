@@ -8,6 +8,8 @@ mod video_decoder;
 
 mod attachment_prompt;
 mod daemon_return;
+#[path = "dialog_focus_test.rs"]
+mod dialog_focus;
 #[path = "form_navigation_test.rs"]
 mod form_navigation;
 mod list_order;

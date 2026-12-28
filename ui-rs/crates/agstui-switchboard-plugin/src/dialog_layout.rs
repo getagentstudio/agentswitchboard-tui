@@ -1,7 +1,7 @@
 use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
     Command, Dialog, DialogSurface, Host, PanelSize, Read, Setup, Span,
-    interact::{Bind, Event, Layer, LayerScope},
+    interact::{Bind, Event, Handled, Layer, LayerScope},
     v2::{Node, View},
 };
 
@@ -41,6 +41,18 @@ pub fn open(host: &dyn Host, name: &str) {
 
 pub fn close(host: &dyn Host, name: &str) {
     host.dialog(Dialog::Close { key: name.into() });
+}
+
+pub fn close_on_input(host: &dyn Host, name: &str, event: &Event) -> Handled {
+    close(host, name);
+    // OpenCode restores focus when it flushes Close. Consuming a press then
+    // captures it and refocuses the departing surface (interact::pointed).
+    // Leave the press to the dialog panel, but keep Enter out of the composer.
+    if tapped(event).is_some() {
+        Handled::Pass
+    } else {
+        Handled::Consume
+    }
 }
 
 pub fn tappable(id: &str, line: Node) -> Node {

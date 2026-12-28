@@ -82,6 +82,7 @@ pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
         let file_refused = failed_prompt && crate::attachment_editor::file_refused(&tui, &files);
         let lifetime = std::time::Duration::from_secs(12);
         let raw_error = unmapped_status(&notice.message);
+        let mut returning_reason = None;
         if raw_error
             || send_failed
             || creation_failed
@@ -134,6 +135,9 @@ pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
                 && notice.title.as_deref() != Some("Cancelled")
             {
                 crate::prompt_reason::remember(&tui, &notice.message);
+                if failed_start {
+                    returning_reason = Some(notice.message.clone());
+                }
             }
             // Replace the host default once. Pausing queues all subsequent
             // notices behind this one, including replacement-turn warnings.
@@ -154,6 +158,14 @@ pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
                 && (matches!(&*tui.route(), Route::Home) || failed_start)
                 && let Some(draft) = tui.prompt.drafts.take(None)
             {
+                // If Home mounted before the failure, remember saw an empty
+                // editor. The reason belongs to the draft being restored.
+                if let Some(reason) = returning_reason
+                    && let Some(text) = draft.prompt.get("text").and_then(|v| v.as_str())
+                    && let Some(handle) = agstui_switchboard_plugin::PluginHandle::for_window()
+                {
+                    handle.state().explain_prompt(None, text, &reason);
+                }
                 // Remount through the public route so OpenCode restores the
                 // full entry, including its cursor and mention metadata.
                 tui.prompt.drafts.save(None, draft);
