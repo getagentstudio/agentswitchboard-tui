@@ -1,0 +1,205 @@
+//! Native composer, event stream and approval list on the inherited relay.
+use super::relay_server::{self, SESSION, WORKSPACE};
+use agentstudio_test_support::ManualLinkClock;
+use agstui_native_ui::{CliOptions, run_with_stream};
+use opentui::{
+    app::{App, AppProxy, HeadlessOptions},
+    input::{Event, KeyEvent},
+};
+use serde_json::{Value, json};
+use std::{
+    cell::{Cell, RefCell},
+    io::Write,
+    os::unix::net::UnixStream,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+fn recording() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../../scripts/verification/tui/live-claude.json"
+    ))
+    .unwrap()
+}
+
+struct Follow {
+    id: u32,
+    relay: UnixStream,
+    sequence: u64,
+}
+
+impl Follow {
+    fn send(&mut self, event: Value) {
+        self.sequence += 1;
+        let record = json!({"phase":"live","cursor":{"epoch":"9","sequence":self.sequence.to_string()},"record":{"sequence":self.sequence,"event":event}});
+        let event = format!("event: item\ndata: {record}\n\n");
+        let chunk = format!("{:x}\r\n{event}\r\n", event.len());
+        let mut frame = self.id.to_le_bytes().to_vec();
+        frame.push(2);
+        frame.extend(u32::try_from(chunk.len()).unwrap().to_le_bytes());
+        frame.extend(chunk.as_bytes());
+        self.relay.write_all(&frame).unwrap();
+    }
+}
+
+struct Peer {
+    proxy: AppProxy,
+    subscribed: bool,
+    submitted: Arc<AtomicBool>,
+    waiting: Arc<AtomicBool>,
+    lists: usize,
+}
+impl relay_server::Script for Peer {
+    fn take_hold(&mut self) -> bool {
+        false
+    }
+    fn watch_opened(&mut self, id: u32, relay: &UnixStream) {
+        self.subscribed = true;
+        assert!(
+            self.proxy
+                .send(Follow {
+                    id,
+                    relay: relay.try_clone().unwrap(),
+                    sequence: 1
+                })
+                .is_ok()
+        );
+    }
+    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+        Some(match name {
+            "session_list" => {
+                json!({"sessions":[{"sessionId":SESSION,"machineId":"desktop","title":"Claude test","workspaceId":WORKSPACE,
+                "endpoint":{"endpointId":"claude-local","serviceId":"00000000-0000-7000-8000-000000000001"}}]})
+            }
+            "session_read_page" => {
+                let messages = recording()["turns"]
+                    .as_array()?
+                    .iter()
+                    .map(|r| json!({"items":[r["item"]]}))
+                    .collect::<Vec<_>>();
+                json!({"kind":"ok","target":args["target"],"page":{"messages":messages,"asOf":{"kind":"savedHistory","historyId":"book","event":"28"},"pinId":"pin","older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}}})
+            }
+            "session_command_submit" => {
+                self.submitted.store(true, Ordering::SeqCst);
+                json!({"commandId":args["request"]["requestId"],"outcome":{"kind":"onRecord","receipt":1}})
+            }
+            "session_approvals_list" => {
+                assert!(self.subscribed, "read before follow");
+                self.lists += 1;
+                if self.waiting.load(Ordering::SeqCst) {
+                    json!({"status":"ready","items":[{"kind":"providerApproval","requestId":"r","title":"Awaiting decision","options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]}]})
+                } else {
+                    json!({"status":"ready","items":[]})
+                }
+            }
+            _ => return None,
+        })
+    }
+}
+
+#[test]
+fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
+    for (width, height) in [(120, 36), (80, 30), (48, 24)] {
+        let app = App::headless(HeadlessOptions {
+            width,
+            height,
+            ..Default::default()
+        })
+        .unwrap();
+        let (ui, relay) = UnixStream::pair().unwrap();
+        let waiting = Arc::new(AtomicBool::new(false));
+        let submitted = Arc::new(AtomicBool::new(false));
+        let mut peer = Peer {
+            proxy: app.proxy(),
+            subscribed: false,
+            submitted: submitted.clone(),
+            waiting: waiting.clone(),
+            lists: 0,
+        };
+        let server = std::thread::spawn(move || {
+            relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+            peer.lists
+        });
+        let stream = Rc::new(RefCell::new(None));
+        let opened = stream.clone();
+        app.on_message(move |cx, follow: &Follow| {
+            opened.replace(Some(Follow {
+                id: follow.id,
+                relay: follow.relay.try_clone().unwrap(),
+                sequence: 1,
+            }));
+            cx.app().request_redraw();
+        });
+        let done = Rc::new(Cell::new(false));
+        let seen = done.clone();
+        let result = run_with_stream(
+            app,
+            ui,
+            CliOptions {
+                machine: None,
+                session: None,
+                workspace: Some(WORKSPACE.parse().unwrap()),
+            },
+            Arc::new(ManualLinkClock::new()),
+            None,
+            |tui| {
+                let mut phase = 0;
+                let data = recording();
+                tui.app.on_headless_frame(move |cx,frame|{
+                    let raw=(0..frame.height).map(|y|frame.row(y)).collect::<Vec<_>>().join("\n");
+                    let keys:&[&str]=match phase {
+                        0 if raw.contains("Claude test")=>&["enter"],
+                        1 if raw.contains("Bash · Terminal") && stream.borrow().is_some()=>&["g","o","enter"],
+                        2 if submitted.load(Ordering::SeqCst) && raw.contains("Ready")=>{
+                            let mut guard=stream.borrow_mut();
+                            let follow=guard.as_mut().unwrap();
+                            follow.send(json!({"kind":"turnActivity","activity":"running","turnId":"turn-0"}));
+                            follow.send(json!({"kind":"sessionItem","item":data["liveScript"][0][0]}));
+                            waiting.store(true,Ordering::SeqCst);
+                            follow.send(json!({"kind":"approvalsChanged"}));
+                            &[]
+                        }
+                        3 if raw.contains("Running") && raw.contains("F7 Review requests") && raw.contains("ALLOWED-707")=>{
+                            assert!(raw.contains("…") && !raw.contains("console"),"{raw}");
+                            println!("{width} before output: {raw}");
+                            let mut guard=stream.borrow_mut();
+                            let follow=guard.as_mut().unwrap();
+                            waiting.store(false,Ordering::SeqCst);
+                            follow.send(json!({"kind":"approvalsChanged"}));
+                            follow.send(json!({"kind":"sessionItem","item":data["liveScript"][0][1]}));
+                            follow.send(json!({"kind":"turnActivity","activity":"ended","turnId":"turn-0"}));
+                            &[]
+                        }
+                        4 if raw.contains("Ready") && raw.contains("console") && !raw.contains("F7 Review requests")=>{
+                            assert!(!raw.contains("Running") && !raw.contains("Unsupported"),"{raw}");
+                            println!("{width} after end: {raw}");
+                            seen.set(true);
+                            cx.quit();
+                            return;
+                        }
+                        _=>return,
+                    };
+                    println!("width {width} phase {phase}");
+                    phase+=1;
+                    cx.app().defer(move |cx| for key in keys {
+                        cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                    });
+                });
+                let _watchdog = tui.app.set_timeout(Duration::from_secs(8), |cx| {
+                    let frame = cx.app().capture().unwrap();
+                    for y in 0..frame.height {
+                        eprintln!("{}", frame.row(y));
+                    }
+                    cx.quit();
+                });
+            },
+        );
+        assert_eq!(result, Ok(()));
+        assert!(server.join().unwrap() >= 3);
+        assert!(done.get(), "{width}");
+    }
+}

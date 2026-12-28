@@ -200,7 +200,21 @@ impl SwitchboardTransport {
         )
         .await
         .map_err(|e| e.to_string())?;
-        while let Some(item) = stream.next().await {
+        // The subscription owns this reader. Switching sessions or losing
+        // the stream drops its in-flight request along with the follow.
+        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+        let reader = async {
+            loop {
+                wake.notified().await;
+                self.refresh_follow_approvals(generation, &wake).await;
+            }
+        };
+        tokio::pin!(reader);
+        while let Some(item) = tokio::select! {
+            biased;
+            () = &mut reader => None,
+            item = stream.next() => item,
+        } {
             match item.map_err(|e| e.to_string())? {
                 Event::Result { epoch, records, .. } => {
                     for record in records {
@@ -220,6 +234,18 @@ impl SwitchboardTransport {
                 Event::Ended(EndReason::Lost) => {
                     self.apply_event(generation, Event::Ended(EndReason::Lost))?;
                     break;
+                }
+                Event::SnapshotEnd(cursor) => {
+                    self.apply_event(generation, Event::SnapshotEnd(cursor))?;
+                    let mut state = self.lock();
+                    if state.generation == generation
+                        && let Some(a) = state.attachment.as_mut()
+                    {
+                        a.approval_wake = Some(wake.clone());
+                        if !a.projection.approvals_fenced() {
+                            wake.notify_one();
+                        }
+                    }
                 }
                 observation => self.apply_event(generation, observation)?,
             }
@@ -250,6 +276,10 @@ impl SwitchboardTransport {
         let projection = &mut a.projection;
         let fallback_ms = a.opened_at_ms;
         let live = matches!(observation, Event::Live { .. });
+        let baseline = matches!(&observation, Event::Live { record,.. } if matches!(record.event, TranscriptEvent::TurnBaseline {..}));
+        if baseline && let Some(wake) = &a.approval_wake {
+            wake.notify_one();
+        }
         let prior_row = prior_message_row(projection.messages(), &observation, fallback_ms);
         let prior_parts = if matches!(observation, Event::LivePiece { .. }) {
             projection
@@ -301,7 +331,7 @@ impl SwitchboardTransport {
             && projection.running_turn_id().is_some()
             && previous_turn.as_deref() != projection.running_turn_id()
         {
-            if let Some(turn) = projection.running_turn_id() {
+            if !baseline && let Some(turn) = projection.running_turn_id() {
                 let caps = screen
                     .selection
                     .current
@@ -339,6 +369,11 @@ impl SwitchboardTransport {
         }
         match delta {
             ObservationDelta::QueueChanged => {}
+            ObservationDelta::ApprovalsChanged => {
+                if live && let Some(wake) = &a.approval_wake {
+                    wake.notify_one();
+                }
+            }
             ObservationDelta::TitleChanged => {
                 let title = projection
                     .title()

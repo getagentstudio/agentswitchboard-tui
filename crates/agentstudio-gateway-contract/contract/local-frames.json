@@ -6362,6 +6362,40 @@
     "TranscriptEvent": {
       "oneOf": [
         {
+          "description": "At this cut, absence means idle. No receipt implies a turn ended.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "turnBaseline"
+            },
+            "openTurnId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Re-read this session’s authorized waiting list.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "approvalsChanged"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "kind": {

@@ -113,6 +113,44 @@
                 }
               },
               "state": {
+                "kind": "pending"
+              },
+              "locations": []
+            }
+          }
+        }
+      },
+      {
+        "id": "item-28",
+        "turn": "turn-0",
+        "order": "28",
+        "firstSeenAtMs": 1798422971931,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-27",
+            "order": "27"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "echo L01 && printf 'ALLOWED-707\\n' > /work/step7-allow.txt && echo STEP7-ALLOW-OK",
+                "cut": false
+              },
+              "action": {
+                "kind": "shell",
+                "command": {
+                  "text": "echo L01 && printf 'ALLOWED-707\\n' > /work/step7-allow.txt && echo STEP7-ALLOW-OK",
+                  "cut": false
+                }
+              },
+              "state": {
                 "kind": "completed",
                 "output": {
                   "text": "```console\nL01\nSTEP7-ALLOW-OK\n```",
@@ -242,6 +280,45 @@
                 }
               },
               "state": {
+                "kind": "pending"
+              },
+              "locations": []
+            }
+          }
+        }
+      },
+      {
+        "id": "item-63",
+        "turn": "turn-1",
+        "order": "63",
+        "firstSeenAtMs": 1798423282250,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-62",
+            "order": "62"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "sh -c \"echo STEP7_LINE_01_VERIFICATION_PADDING_TEXT; printf 'ALLOWED-707\\n' > /work/step7-allow.txt; echo STEP7-ALLOW-OK\"",
+                "cut": true,
+                "fullBytes": "1203"
+              },
+              "action": {
+                "kind": "shell",
+                "command": {
+                  "text": "sh -c \"echo STEP7_LINE_01_VERIFICATION_PADDING_TEXT; printf 'ALLOWED-707\\n' > /work/step7-allow.txt; echo STEP7-ALLOW-OK\"",
+                  "cut": false
+                }
+              },
+              "state": {
                 "kind": "completed",
                 "output": {
                   "text": "```console\nSTEP7_LINE_01_VERIFICATION_PADDING_TEXT\nSTEP7-ALLOW-OK\n```",
@@ -338,6 +415,44 @@
                 }
               },
               "state": {
+                "kind": "pending"
+              },
+              "locations": []
+            }
+          }
+        }
+      },
+      {
+        "id": "item-72",
+        "turn": "turn-1",
+        "order": "72",
+        "firstSeenAtMs": 1798423605240,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-67",
+            "order": "67"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "sh -c \"sleep 15 && echo STEP6-SLEEP-DONE\"",
+                "cut": false
+              },
+              "action": {
+                "kind": "shell",
+                "command": {
+                  "text": "sh -c \"sleep 15 && echo STEP6-SLEEP-DONE\"",
+                  "cut": false
+                }
+              },
+              "state": {
                 "kind": "failed",
                 "output": {
                   "text": "```\nUser refused permission to run tool\n```",
@@ -403,6 +518,44 @@
       }
     ],
     [
+      {
+        "id": "item-81",
+        "turn": "turn-1",
+        "order": "81",
+        "firstSeenAtMs": 1798423691249,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-76",
+            "order": "76"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "sh -c \"printf 'DECLINED-708\\n' > /work/step7-decline.txt; echo STEP7-DECLINE-OK\"",
+                "cut": false
+              },
+              "action": {
+                "kind": "shell",
+                "command": {
+                  "text": "sh -c \"printf 'DECLINED-708\\n' > /work/step7-decline.txt; echo STEP7-DECLINE-OK\"",
+                  "cut": false
+                }
+              },
+              "state": {
+                "kind": "pending"
+              },
+              "locations": []
+            }
+          }
+        }
+      },
       {
         "id": "item-81",
         "turn": "turn-1",

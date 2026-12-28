@@ -13,7 +13,7 @@
 //! What it does not stand in for: deadlines, pass-on, destinations and admission.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use agentstudio_gateway_contract::local_approval_wire::{
     ApprovalDecideReply, GatewayApprovalAnswer, GatewayWaitingApproval,
@@ -46,11 +46,30 @@ struct FixtureApprovals {
 }
 
 /// Each session owns its queue, answer history and operation replays.
+#[derive(Clone)]
 pub struct FixtureApprovalSource {
-    sessions: HashMap<SessionRef, Mutex<FixtureApprovals>>,
+    sessions: HashMap<SessionRef, Arc<Mutex<FixtureApprovals>>>,
+    changed: Option<ChangeListener>,
 }
 
+type ChangeListener = Arc<dyn Fn(&SessionRef) + Send + Sync>;
+
 impl FixtureApprovalSource {
+    #[must_use]
+    pub fn with_changes(mut self, notify: ChangeListener) -> Self {
+        self.changed = Some(notify);
+        self
+    }
+
+    pub(crate) fn raise(&self, session: &SessionRef, request: RequestView) -> Option<()> {
+        self.sessions
+            .get(session)?
+            .lock()
+            .ok()?
+            .waiting
+            .push(request);
+        Some(())
+    }
     /// No request waits on any session.
     #[must_use]
     pub fn empty(session: SessionRef) -> Self {
@@ -65,7 +84,8 @@ impl FixtureApprovalSource {
             ..FixtureApprovals::default()
         });
         Self {
-            sessions: HashMap::from([(session, state)]),
+            sessions: HashMap::from([(session, Arc::new(state))]),
+            changed: None,
         }
     }
 
@@ -90,10 +110,10 @@ impl FixtureApprovalSource {
             "window": {"raisedAt":"2026-12-11T10:00:00Z","deadline":"2026-12-11T11:00:00Z"}
         }))?;
         self.sessions.entry(secondary).or_insert_with(|| {
-            Mutex::new(FixtureApprovals {
+            Arc::new(Mutex::new(FixtureApprovals {
                 waiting: vec![request],
                 ..Default::default()
-            })
+            }))
         });
         Ok(self)
     }
@@ -176,11 +196,14 @@ impl FixtureApprovalSource {
             ..Default::default()
         };
         Ok(Self {
-            sessions: HashMap::from([(session, Mutex::new(state))]),
+            sessions: HashMap::from([(session, Arc::new(Mutex::new(state)))]),
+            changed: None,
         })
     }
 
     fn decide_now(
+        &self,
+        session: &SessionRef,
         approvals: &Mutex<FixtureApprovals>,
         decision: ApprovalDecision,
     ) -> Result<ApprovalDecideReply, ApprovalSourceError> {
@@ -210,6 +233,12 @@ impl FixtureApprovalSource {
                 reply: reply.clone(),
             },
         );
+        drop(state);
+        if matches!(reply, ApprovalDecideReply::SavedDecision {})
+            && let Some(notify) = &self.changed
+        {
+            notify(session);
+        }
         Ok(reply)
     }
 
@@ -290,7 +319,7 @@ impl SessionApprovalSource for FixtureApprovalSource {
         decision: ApprovalDecision,
     ) -> BoxFuture<'call, Result<ApprovalDecideReply, ApprovalSourceError>> {
         let reply = if let Some(approvals) = self.sessions.get(session) {
-            Self::decide_now(approvals, decision)
+            self.decide_now(session, approvals, decision)
         } else {
             Ok(ApprovalDecideReply::Invalid {
                 reason: "this approval belongs to another session".to_owned(),

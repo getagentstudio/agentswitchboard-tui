@@ -1,4 +1,10 @@
 {"examples":[
+{"name":"turn-running","value":{"encoding":"plainJson","formatVersion":1,"payload":{"kind":"turnChanged","state":"running","turnId":"turn-a"},"requestId":""}},
+{"name":"turn-ended","value":{"encoding":"plainJson","formatVersion":1,"payload":{"kind":"turnChanged","state":"ended","turnId":"turn-a"},"requestId":""}},
+{"name":"turn-lost","value":{"encoding":"plainJson","formatVersion":1,"payload":{"kind":"turnChanged","outcome":"lost","state":"ended","turnId":"turn-a"},"requestId":""}},
+{"name":"turn-interrupted","value":{"encoding":"plainJson","formatVersion":1,"payload":{"kind":"turnChanged","state":"interrupted","turnId":"turn-a"},"requestId":""}},
+{"name":"approvals-changed","value":{"encoding":"plainJson","formatVersion":1,"payload":{"kind":"approvalsChanged","turnId":"turn-a"},"requestId":""}},
+{"name":"approvals-without-turn","value":{"encoding":"plainJson","formatVersion":1,"payload":{"kind":"approvalsChanged"},"requestId":""}},
 {"name":"event-without-cause","value":{"encoding":"plainJson","formatVersion":1,"payload":{"item":{"body":{"body":{"kind":"message","sender":"","text":{"cut":false,"text":"Hello"}},"kind":"user"},"firstSeenAtMs":1700000000000,"id":"fixture-item","order":"0","turn":"fixture-turn"},"kind":"item"},"requestId":""}},
 {"name":"event-with-made-up-cause","value":{"encoding":"plainJson","formatVersion":1,"payload":{"item":{"body":{"body":{"kind":"message","sender":"","text":{"cut":false,"text":"Hello"}},"kind":"user"},"firstSeenAtMs":1700000000000,"id":"fixture-item","order":"0","turn":"fixture-turn"},"kind":"item"},"requestId":"01890f2e-7b4c-7cc0-98c4-0000000000aa"}}
-],"revision":"session-read-contract-v1-r5"}
+],"revision":"session-read-contract-v1-r11"}

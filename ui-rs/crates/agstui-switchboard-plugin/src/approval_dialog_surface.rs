@@ -132,6 +132,43 @@ impl ApprovalDialog {
         let paused = active.is_some_and(|s| approval_input_paused(s, state_handle));
         let refreshing = slot.is_some_and(|s| s.is_refreshing());
         let state = slot.map(|s| &s.state);
+        // A list change must not put another request under an armed key.
+        // Keep the document at its current offset while its offer is stale.
+        if !paused
+            && let (Some((key, _)), Some(session), Some(slot)) = (&self.shown, active, slot)
+            && key.target == session.target
+            && matches!(slot.state, ApprovalListState::Ready { .. })
+            && !slot.terminally_decided.contains(&key.request_id)
+        {
+            let items = slot.fresh_items();
+            if let Some(index) = items.and_then(|items| {
+                items
+                    .iter()
+                    .position(|item| item.request_id() == key.request_id)
+            }) {
+                self.index = index;
+            } else if refreshing || items.is_some() {
+                let status = if refreshing {
+                    "Refreshing approvals..."
+                } else if items.is_some_and(<[_]>::is_empty) {
+                    "No waiting requests"
+                } else {
+                    "Offer changed · refresh"
+                };
+                let mut rows = vec![grid.row("heading", status, true)];
+                for (index, line) in self
+                    .wrapped
+                    .iter()
+                    .enumerate()
+                    .skip(self.scroll.position)
+                    .take(grid.rows.saturating_sub(2))
+                {
+                    rows.push(grid.row(format!("line-{index}"), line, false));
+                }
+                rows.push(grid.row("close", "Esc close", false));
+                return Node::column(rows).with_id(NAME);
+            }
+        }
         let mut lines = Vec::new();
         let mut choices = Vec::new();
         let mut footer = Vec::new();
@@ -436,6 +473,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 return Handled::Consume;
             }
             if key == "left" || key == "right" {
+                dialog.shown = None;
                 dialog.index = if key == "left" {
                     dialog.index.saturating_sub(1)
                 } else {

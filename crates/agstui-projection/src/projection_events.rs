@@ -130,6 +130,7 @@ pub enum StreamEndAction {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ObservationDelta {
+    ApprovalsChanged,
     TitleChanged,
     QueueChanged,
     /// Saved item inserted or updated in-place in the retained window.

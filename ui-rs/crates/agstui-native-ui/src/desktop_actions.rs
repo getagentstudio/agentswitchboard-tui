@@ -475,7 +475,6 @@ fn focus(
             tui.app.spawn(
                 async move {
                     let _ = read.await;
-                    next.refresh_approvals().await;
                     (next, handle)
                 },
                 move |_, (next, handle)| {

@@ -189,7 +189,11 @@ fn request(sequence: u8, action: Value) -> Map<String, Value> {
     request
 }
 
-async fn submit(source: &Arc<FixtureSessionSource>, sequence: u8, action: Value) -> Value {
+pub(super) async fn submit(
+    source: &Arc<FixtureSessionSource>,
+    sequence: u8,
+    action: Value,
+) -> Value {
     let result = source
         .drive(DrivingCall::Submit {
             target: fixture_target(),
@@ -511,50 +515,4 @@ async fn expired_return_preserves_text_and_marks_only_the_attachment_expired() {
     assert_eq!(parts[0], json!({"kind":"text","text":"describe"}));
     assert_eq!(parts[1]["expiresAtMs"], 0);
     assert_eq!(parts[1]["attachmentId"], id);
-}
-
-#[tokio::test]
-async fn daily_prompts_do_not_report_ended_receipts_to_followers() {
-    use agentstudio_gateway_contract::observation_records::{TranscriptEvent, TurnActivity};
-    for action in ["closeSession", "archiveSession", "interruptTurn"] {
-        let source = Arc::new(FixtureSessionSource::from_records(1, vec![]));
-        source.enable_daily_driving();
-        submit(
-            &source,
-            1,
-            json!({"kind":"autoPrompt","parts":[{"kind":"text","text":"start"}]}),
-        )
-        .await;
-        assert!(source.publish_next_scripted_batch().unwrap());
-        let (_, before) = source.snapshot().unwrap();
-        let Some(TranscriptEvent::TurnActivity {
-            turn_id,
-            activity: TurnActivity::Running,
-        }) = before.last().map(|r| &r.event)
-        else {
-            panic!("replacement did not start")
-        };
-        if action == "interruptTurn" {
-            let (_, reply) = source
-                .stop_daily_turn(Some(&json!({"targetTurnId":turn_id})))
-                .unwrap();
-            assert_eq!(reply["kind"], "stopRequested");
-        } else {
-            submit(&source, 2, json!({"kind":action})).await;
-        }
-        assert!(!source.daily_turn_running().unwrap());
-        let (_, records) = source.snapshot().unwrap();
-        let signals = records
-            .iter()
-            .filter_map(|r| match &r.event {
-                TranscriptEvent::TurnActivity { activity, .. } => Some(activity),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            signals,
-            [&TurnActivity::Running, &TurnActivity::Running],
-            "{action}"
-        );
-    }
 }

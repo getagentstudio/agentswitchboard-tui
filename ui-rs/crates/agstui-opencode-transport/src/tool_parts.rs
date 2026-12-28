@@ -90,15 +90,31 @@ pub(crate) fn tool_parts(call: &ProjectedToolCall, time: CallTime) -> Vec<Part> 
     // call uses the shell's running line for its label until the command
     // arrives. This is display input only, never a command submission.
     let waiting_shell = matches!(call.state, State::Pending | State::Running { .. })
-        && matches!(call.action, Action::NotReported | Action::Other { .. })
         && call.kind == agstui_projection::ToolKind::Execute
         && call
             .source_name
             .as_ref()
             .is_some_and(|name| name.text.as_str() == "Bash")
-        && drawn.input.is_empty();
+        && (matches!(call.action, Action::Shell { .. })
+            || (drawn.input.is_empty()
+                && matches!(call.action, Action::NotReported | Action::Other { .. })));
     let state = if waiting_shell {
-        let label = std::mem::replace(&mut drawn.name, "shell".into());
+        let label = if let Action::Shell { command, .. } = &call.action {
+            // A second opening of this very item carries the command.
+            // Preserve spaces inside quotes and mark a shortened preview.
+            let mut chars = command
+                .text
+                .as_str()
+                .chars()
+                .map(|ch| if ch.is_whitespace() { ' ' } else { ch });
+            let mut line: String = chars.by_ref().take(35).collect();
+            if command.cut || chars.next().is_some() {
+                line.push('…');
+            }
+            line
+        } else {
+            std::mem::replace(&mut drawn.name, "shell".into())
+        };
         PartState::Running(SessionMessageToolStateRunning {
             input: [field("command", label)].into_iter().collect(),
             ..Default::default()

@@ -77,14 +77,23 @@ impl ObservationCursor {
 /// the cut at the last of them.
 pub fn history_observations(
     items: Vec<RawRouterItem>,
+    open_turn_id: Option<String>,
     cursor: &mut ObservationCursor,
 ) -> Vec<SessionObservation> {
-    let mut observations = Vec::with_capacity(items.len() + 1);
+    let mut observations = Vec::with_capacity(items.len() + 2);
     for item in items {
         let (cursor, record) = cursor.record(item);
         observations.push(SessionObservation::History { cursor, record });
     }
-    observations.push(SessionObservation::SnapshotEnd(cursor.current()));
+    let cut = cursor.next();
+    observations.push(SessionObservation::History {
+        cursor: cut,
+        record: OrderedRecord {
+            sequence: cut.sequence,
+            event: TranscriptEvent::TurnBaseline { open_turn_id },
+        },
+    });
+    observations.push(SessionObservation::SnapshotEnd(cut));
     observations
 }
 
@@ -112,23 +121,28 @@ pub fn follow_step(output: GatewayOutput, cursor: &mut ObservationCursor) -> Fol
             Some(SavedEvent::Title(title)) => {
                 FollowStep::Show(cursor.live(TranscriptEvent::TitleChanged { title }))
             }
+            Some(SavedEvent::Signal(event)) => FollowStep::Show(cursor.live(event)),
             Some(SavedEvent::Receipt(status)) => receipt_step(status, cursor),
             // A saved event the gateway cannot read leaves what the screen holds unable to
             // carry on: it reads the session again from its newest page.
             None => FollowStep::End(EndReason::StartAgain),
         },
         GatewayOutput::LivePiece { frame } => match raw_json(&frame) {
-            Some(raw)
-                if matches!(
-                    serde_json::from_str::<switchboard_session_calls::FollowFrame>(raw.get()),
-                    Ok(switchboard_session_calls::FollowFrame::WaitingListChanged { .. })
-                ) =>
-            {
-                FollowStep::RefreshQueue
+            Some(raw) => {
+                match serde_json::from_str::<switchboard_session_calls::FollowFrame>(raw.get()) {
+                    Ok(switchboard_session_calls::FollowFrame::WaitingListChanged { .. }) => {
+                        FollowStep::RefreshQueue
+                    }
+                    Ok(switchboard_session_calls::FollowFrame::Baseline {
+                        open_turn_id, ..
+                    }) => FollowStep::Show(cursor.live(TranscriptEvent::TurnBaseline {
+                        open_turn_id: open_turn_id.map(Into::into),
+                    })),
+                    _ => FollowStep::Show(SessionObservation::LivePiece {
+                        frame: RawRouterFollowFrame::from_raw(raw),
+                    }),
+                }
             }
-            Some(raw) => FollowStep::Show(SessionObservation::LivePiece {
-                frame: RawRouterFollowFrame::from_raw(raw),
-            }),
             None => FollowStep::End(EndReason::StartAgain),
         },
         GatewayOutput::FollowEnded(end) => FollowStep::End(follow_ending(end)),
@@ -178,6 +192,7 @@ enum SavedEvent {
     Redacted,
     Title(String),
     Receipt(CommandReceiptStatus),
+    Signal(TranscriptEvent),
 }
 
 /// The Router's `event` follow frame holds one saved record. Its payload is one of the
@@ -194,7 +209,7 @@ fn saved_event(frame: &RouterFrame) -> Option<SavedEvent> {
     #[derive(Deserialize)]
     struct SavedRecord<'frame> {
         #[serde(borrow)]
-        payload: SavedPayload<'frame>,
+        payload: &'frame RawValue,
     }
     // Serde's tagged enums buffer their content, which a borrowed `RawValue` cannot come
     // from, so each kind's field is read here and required by the kind below.
@@ -213,14 +228,57 @@ fn saved_event(frame: &RouterFrame) -> Option<SavedEvent> {
     if event.kind != "event" {
         return None;
     }
-    let payload = event.record.payload;
+    let raw = event.record.payload.get();
+    let payload: SavedPayload<'_> = serde_json::from_str(raw).ok()?;
     match payload.kind {
         "item" => payload
             .item
             .map(|item| SavedEvent::Item(RawRouterItem::from_raw(item.to_owned()))),
+        "turnChanged" | "approvalsChanged" => {
+            saved_signal(serde_json::from_str(raw).ok()?).map(SavedEvent::Signal)
+        }
         "receiptStep" => Some(SavedEvent::Redacted),
         "receiptStatus" => payload.status.map(SavedEvent::Receipt),
         "titleChanged" => payload.title.map(SavedEvent::Title),
+        _ => None,
+    }
+}
+
+/// Read saved lifecycle hints using the pinned Router payload. Item events
+/// stay raw so this adapter never rounds a number in an agent's input.
+pub fn saved_signal(
+    payload: switchboard_session_payloads::SessionEventPayload,
+) -> Option<TranscriptEvent> {
+    use agentstudio_gateway_contract::observation_records::{TurnLostReason, TurnOutcome};
+    use switchboard_session_payloads::{SessionEventPayload as Payload, TurnState};
+    match payload {
+        Payload::ApprovalsChanged { .. } => Some(TranscriptEvent::ApprovalsChanged),
+        Payload::TurnChanged {
+            turn_id,
+            state,
+            outcome,
+        } => {
+            let turn_id = turn_id.into();
+            Some(match (state, outcome) {
+                (TurnState::Running, None) => TranscriptEvent::TurnActivity {
+                    turn_id,
+                    activity: TurnActivity::Running,
+                },
+                (TurnState::Running, Some(_)) => return None,
+                (_, Some(switchboard_session_payloads::TurnOutcome::Lost)) => {
+                    TranscriptEvent::TurnEnded {
+                        turn_id,
+                        outcome: TurnOutcome::Lost {
+                            reason: TurnLostReason::EndNotObservable,
+                        },
+                    }
+                }
+                (_, None) => TranscriptEvent::TurnActivity {
+                    turn_id,
+                    activity: TurnActivity::Ended,
+                },
+            })
+        }
         _ => None,
     }
 }
@@ -238,21 +296,19 @@ fn receipt_step(status: CommandReceiptStatus, cursor: &mut ObservationCursor) ->
         | State::PulledBack
         | State::Expired
         | State::Retired => FollowStep::RefreshQueue,
-        State::Placed | State::SeenAtAgent | State::Ended => {
+        State::Placed | State::SeenAtAgent => {
             let Some(turn) = status.turn_id else {
                 return FollowStep::Nothing;
             };
-            let activity = if matches!(status.state, State::Ended) {
-                TurnActivity::Ended
-            } else {
-                TurnActivity::Running
-            };
+            let activity = TurnActivity::Running;
             FollowStep::Show(cursor.live(TranscriptEvent::TurnActivity {
                 turn_id: turn.as_str().to_owned(),
                 activity,
             }))
         }
-        State::Received | State::Refused | State::FailedBeforeEffect => FollowStep::Nothing,
+        State::Ended | State::Received | State::Refused | State::FailedBeforeEffect => {
+            FollowStep::Nothing
+        }
     }
 }
 

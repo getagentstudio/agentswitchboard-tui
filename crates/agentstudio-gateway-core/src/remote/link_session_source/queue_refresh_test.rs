@@ -25,6 +25,7 @@ async fn opening_and_follow_use_authorized_queue_cuts_and_ignore_redacted_steps(
     let asked = link.page_asked().await;
     let mut page: Value = serde_json::from_str(&fixture("newest-page")).unwrap();
     let id = "01900000-0000-7000-8000-000000000001";
+    page["body"]["openTurnId"] = json!("other-client");
     page["unreadableWaiting"] = json!(2);
     page["waitingPrompts"] = json!([{"requestId":id,"version":4,"order":1,"state":"paused","reason":"restarted","preview":{"text":"draft","cut":false}}]);
     link.hand_on(GatewayOutput::PagePublished {
@@ -37,6 +38,15 @@ async fn opening_and_follow_use_authorized_queue_cuts_and_ignore_redacted_steps(
         stream.next().await,
         Some(SessionObservation::History { .. })
     ));
+    let Some(SessionObservation::History { record, .. }) = stream.next().await else {
+        panic!("missing turn at cut")
+    };
+    assert_eq!(
+        record.event,
+        TranscriptEvent::TurnBaseline {
+            open_turn_id: Some("other-client".into())
+        }
+    );
     assert!(matches!(
         stream.next().await,
         Some(SessionObservation::SnapshotEnd(_))

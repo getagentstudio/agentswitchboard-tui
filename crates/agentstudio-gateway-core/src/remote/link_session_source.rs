@@ -393,7 +393,7 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
             SourcePageOutcome::HitExpired => return Err(SessionSourceError::Unavailable),
         };
         let after = EventNumber(page.as_of.event().0);
-        let mut history = history_observations(page.items, &mut cursor);
+        let mut history = history_observations(page.items, queue.open_turn_id, &mut cursor);
         if !queue.entries.is_empty() || queue.unreadable.is_some() {
             history.push(cursor.live(super::link_follow_observations::queue_event(
                 queue.entries,

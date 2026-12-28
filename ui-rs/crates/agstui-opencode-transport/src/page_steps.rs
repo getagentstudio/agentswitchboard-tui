@@ -239,12 +239,19 @@ impl Attachment {
         ticket: &PageTicket,
         reply: ReadPageReply,
     ) -> Result<(), PageRefusal> {
+        let fenced = self.projection.approvals_fenced();
         let delta = self
             .projection
             .publish(ticket.clone(), reply)
             .map_err(|_| PageRefusal::Invalid)?;
         match delta {
             WindowDelta::Replaced { .. } | WindowDelta::PrependedOlder { .. } => {
+                if fenced
+                    && !self.projection.approvals_fenced()
+                    && let Some(wake) = &self.approval_wake
+                {
+                    wake.notify_one();
+                }
                 self.record_older_edge(ticket);
                 Ok(())
             }

@@ -3,7 +3,18 @@ use super::{Cursor, FixtureSessionSource, FixtureUpdate, SessionSourceError, Val
 use agentstudio_gateway_contract::observation_records::{
     QueuePauseReason, TranscriptEvent, TurnActivity, WaitingPromptState, WaitingPromptSummary,
 };
+use agentstudio_gateway_core::remote::link_follow_observations::saved_signal;
 use std::num::NonZeroU32;
+use switchboard_session_payloads::{SessionEventPayload, TurnState};
+
+fn turn_signal(id: &str, state: TurnState) -> Result<TranscriptEvent, SessionSourceError> {
+    saved_signal(SessionEventPayload::TurnChanged {
+        turn_id: id.parse().map_err(|_| SessionSourceError::Unavailable)?,
+        state,
+        outcome: None,
+    })
+    .ok_or(SessionSourceError::Unavailable)
+}
 
 #[derive(Default)]
 pub(super) struct DailySession {
@@ -14,10 +25,14 @@ pub(super) struct DailySession {
 
 #[cfg(any(test, feature = "fixture-gateway"))]
 impl DailySession {
-    // Closing the fixture changes its own command admission. The Router
-    // does not publish an ended prompt receipt to followers.
-    pub(super) fn end_turn(&mut self) {
-        self.turn = None;
+    pub(super) fn end_turn(
+        &mut self,
+        source: &FixtureSessionSource,
+    ) -> Result<(), SessionSourceError> {
+        if let Some(id) = self.turn.take() {
+            source.append_event(1, turn_signal(&id, TurnState::Ended)?)?;
+        }
+        Ok(())
     }
 }
 
@@ -133,16 +148,46 @@ impl FixtureSessionSource {
         )
     }
 
+    pub(in crate::fixture) fn finish_scripted_prompt(&self) -> Result<(), SessionSourceError> {
+        let mut daily = self.daily()?;
+        let session = daily.as_mut().ok_or(SessionSourceError::Unavailable)?;
+        let turn = session.turn.take().ok_or(SessionSourceError::Unavailable)?;
+        self.append_event(1, turn_signal(&turn, TurnState::Ended)?)?;
+        Ok(())
+    }
+
+    pub(in crate::fixture) fn publish_signal(
+        &self,
+        payload: SessionEventPayload,
+    ) -> Result<(), SessionSourceError> {
+        let event = saved_signal(payload).ok_or(SessionSourceError::Unavailable)?;
+        let mut daily = self.daily()?;
+        if let Some(session) = daily.as_mut() {
+            match &event {
+                TranscriptEvent::TurnActivity {
+                    turn_id,
+                    activity: TurnActivity::Running,
+                } => session.turn = Some(turn_id.clone()),
+                TranscriptEvent::TurnActivity {
+                    turn_id,
+                    activity: TurnActivity::Ended,
+                }
+                | TranscriptEvent::TurnEnded { turn_id, .. }
+                    if session.turn.as_ref() == Some(turn_id) =>
+                {
+                    session.turn = None
+                }
+                _ => {}
+            }
+        }
+        self.append_event(1, event)?;
+        Ok(())
+    }
+
     pub(super) fn start_daily_turn(&self, id: &str) -> Result<(), SessionSourceError> {
         if let Some(session) = self.daily()?.as_mut() {
             session.turn = Some(id.into());
-            self.append_event(
-                1,
-                TranscriptEvent::TurnActivity {
-                    turn_id: id.into(),
-                    activity: TurnActivity::Running,
-                },
-            )?;
+            self.append_event(1, turn_signal(id, TurnState::Running)?)?;
         }
         Ok(())
     }
@@ -171,16 +216,11 @@ impl FixtureSessionSource {
             .is_empty()
         {
             return Ok(false);
-        } else if session.turn.is_some() {
+        } else if let Some(previous) = session.turn.take() {
+            self.append_event(1, turn_signal(&previous, TurnState::Ended)?)?;
             let next = "01900000-0000-7000-8000-000000000099";
             session.turn = Some(next.into());
-            self.append_event(
-                1,
-                TranscriptEvent::TurnActivity {
-                    turn_id: next.into(),
-                    activity: TurnActivity::Running,
-                },
-            )?;
+            self.append_event(1, turn_signal(next, TurnState::Running)?)?;
         } else {
             return Ok(false);
         }
@@ -201,6 +241,7 @@ impl FixtureSessionSource {
         }
         let turn_id = session.turn.take().ok_or(SessionSourceError::Unavailable)?;
         let cursor = self.append_event(1, TranscriptEvent::ReceiptStep)?;
+        self.append_event(1, turn_signal(&turn_id, TurnState::Interrupted)?)?;
         session.pause = Some(QueuePauseReason::UserInterrupt);
         drop(daily);
         self.publish_queue()?;
@@ -277,3 +318,7 @@ impl FixtureSessionSource {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "daily_session_test.rs"]
+mod tests;

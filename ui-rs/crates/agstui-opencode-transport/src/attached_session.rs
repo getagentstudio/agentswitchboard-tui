@@ -32,6 +32,8 @@ pub(crate) struct Attachment {
     /// When this attachment opened: the time shown for saved rows that report none.
     pub opened_at_ms: u64,
     pub lost_at_ms: Option<u64>,
+    /// One queued wake behind any in-flight read. Installed at the follow cut.
+    pub approval_wake: Option<std::sync::Arc<tokio::sync::Notify>>,
     /// How the newest turn replayed before the snapshot ended, if one ended there.
     pub replayed_end: Option<ReplayedEnd>,
 }
@@ -58,6 +60,7 @@ impl Attachment {
             unavailable_reason: None,
             opened_at_ms,
             lost_at_ms: None,
+            approval_wake: None,
             replayed_end: None,
         }
     }

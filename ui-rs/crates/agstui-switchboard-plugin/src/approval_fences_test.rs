@@ -297,3 +297,41 @@ fn temporary_fences_preserve_question_draft_and_scroll_position() {
         assert_eq!(frame(), original);
     }
 }
+
+#[test]
+fn refresh_reorder_and_withdrawal_keep_the_open_document_until_navigation() {
+    use super::Offer;
+    let initial = approval(true);
+    let mut other = approval(false);
+    if let Offer::ProviderApproval {
+        request_id, title, ..
+    } = &mut other
+    {
+        *request_id = "second".into();
+        *title = "Replacement".into();
+    }
+    let fixture = fixture_for(initial.clone());
+    let frame = || text(&fixture.view(NAME, (80, 24)));
+    assert!(frame().contains("Read"));
+    let update = |items: Option<Vec<Offer>>| {
+        let mut screen = fixture.screen.lock().unwrap();
+        let slot = screen.active.as_mut().unwrap().approvals.as_mut().unwrap();
+        slot.latest_generation += 1;
+        if let Some(items) = items {
+            slot.state = ApprovalListState::Ready {
+                generation: slot.latest_generation,
+                items: items.into(),
+            };
+        }
+    };
+    update(None);
+    assert!(frame().contains("Read") && frame().contains("Refreshing approvals"));
+    update(Some(vec![other.clone(), initial]));
+    assert!(frame().contains("Read") && !frame().contains("Replacement"));
+    update(Some(vec![other]));
+    assert!(frame().contains("Read") && !frame().contains("Replacement"));
+    fixture.key(NAME, "a");
+    assert!(fixture.actions.try_recv().is_err());
+    fixture.key(NAME, "left");
+    assert!(frame().contains("Replacement"));
+}

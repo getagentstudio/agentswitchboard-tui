@@ -100,12 +100,36 @@ fn settled_form_event(
 }
 
 impl SwitchboardTransport {
+    pub(crate) async fn refresh_follow_approvals(
+        &self,
+        generation: u64,
+        wake: &tokio::sync::Notify,
+    ) {
+        use futures_util::FutureExt;
+        let _refresh = self.approval_refresh.lock().await;
+        let revision = {
+            let state = self.lock();
+            if state.generation != generation {
+                return;
+            }
+            state.focus_revision.clone()
+        };
+        // Hints queued behind a manual refresh belong to this read. Any
+        // arriving while it runs retain one permit for the next one.
+        let _ = wake.notified().now_or_never();
+        let _ = self.read_approvals(false, revision).await;
+    }
+
     /// Reads the waiting requests again for the approval dialog, and with `form` also gives OpenCode the
     /// questions to show as forms. Approvals are only for the dialog, so without `form` the rows are empty.
     pub(crate) async fn approvals(&self, form: bool) -> Reply {
         // A queued read belongs to the original focus, even across a detach and reopen.
         let revision = self.lock().focus_revision.clone();
         let _refresh = self.approval_refresh.lock().await;
+        self.read_approvals(form, revision).await
+    }
+
+    async fn read_approvals(&self, form: bool, revision: Arc<()>) -> Reply {
         let mut data = Vec::new();
         let refresh = {
             let mut state = self.lock();

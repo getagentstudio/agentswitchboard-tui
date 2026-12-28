@@ -60,9 +60,10 @@ fn the_newest_page_is_the_history_and_its_cut_follows_the_last_item() {
     // Act
     let history = history_observations(
         vec![item(r#"{"id":"a"}"#), item(r#"{"id":"b"}"#)],
+        Some("turn-a".into()),
         &mut cursor,
     );
-    let nothing = history_observations(Vec::new(), &mut empty);
+    let nothing = history_observations(Vec::new(), None, &mut empty);
 
     // Assert
     let sequences: Vec<(u64, u64)> = history
@@ -76,13 +77,22 @@ fn the_newest_page_is_the_history_and_its_cut_follows_the_last_item() {
             other => panic!("history or its cut, got {other:?}"),
         })
         .collect();
-    assert_eq!(sequences, vec![(2, 1), (2, 2), (2, 2)]);
+    assert_eq!(sequences, vec![(2, 1), (2, 2), (2, 3), (2, 3)]);
     assert!(matches!(
         nothing.as_slice(),
-        [SessionObservation::SnapshotEnd(Cursor {
-            epoch: 2,
-            sequence: 0
-        })]
+        [
+            SessionObservation::History {
+                record: OrderedRecord {
+                    event: TranscriptEvent::TurnBaseline { open_turn_id: None },
+                    ..
+                },
+                ..
+            },
+            SessionObservation::SnapshotEnd(Cursor {
+                epoch: 2,
+                sequence: 1
+            })
+        ]
     ));
 }
 
@@ -91,7 +101,7 @@ fn a_saved_live_event_is_its_items_exact_bytes_after_the_history() {
     // Arrange
     let event = fixture("saved-event");
     let mut cursor = ObservationCursor::new(2);
-    let _ = history_observations(vec![item(r#"{"id":"a"}"#)], &mut cursor);
+    let _ = history_observations(vec![item(r#"{"id":"a"}"#)], None, &mut cursor);
 
     // Act
     let step = follow_step(
@@ -106,7 +116,7 @@ fn a_saved_live_event_is_its_items_exact_bytes_after_the_history() {
     let FollowStep::Show(SessionObservation::Live { cursor: at, record }) = step else {
         panic!("a live record, got {step:?}");
     };
-    assert_eq!((at.epoch, at.sequence, record.sequence), (2, 2, 2));
+    assert_eq!((at.epoch, at.sequence, record.sequence), (2, 3, 3));
     let TranscriptEvent::SessionItem { item } = record.event else {
         panic!("the saved item");
     };
@@ -383,7 +393,6 @@ fn named_receipts_publish_the_turn_and_its_activity() {
     for (state, activity) in [
         ("placed", TurnActivity::Running),
         ("seenAtAgent", TurnActivity::Running),
-        ("ended", TurnActivity::Ended),
     ] {
         let payload = serde_json::json!({
             "kind": "receiptStatus", "status": {"state":state, "turnId":"turn-a"}
@@ -414,4 +423,87 @@ fn waiting_hint_refreshes_without_advancing_the_cursor() {
         FollowStep::RefreshQueue
     ));
     assert_eq!(cursor, ObservationCursor::new(2));
+}
+
+#[test]
+fn turn_boundaries_and_approval_hints_follow_the_saved_order() {
+    use agentstudio_gateway_contract::observation_records::{TurnLostReason, TurnOutcome};
+    let mut cursor = ObservationCursor::new(2);
+    let mut read =
+        |payload: &str| follow_step(live_event(&saved_event_with_payload(payload)), &mut cursor);
+    assert!(matches!(
+        read(r#"{"kind":"receiptStatus","status":{"state":"ended","turnId":"a"}}"#),
+        FollowStep::Nothing
+    ));
+    for (index, (payload, expected)) in [
+        (
+            r#"{"kind":"turnChanged","turnId":"a","state":"running"}"#,
+            TranscriptEvent::TurnActivity {
+                turn_id: "a".into(),
+                activity: TurnActivity::Running,
+            },
+        ),
+        (
+            r#"{"kind":"approvalsChanged","turnId":"a"}"#,
+            TranscriptEvent::ApprovalsChanged,
+        ),
+        (
+            r#"{"kind":"approvalsChanged"}"#,
+            TranscriptEvent::ApprovalsChanged,
+        ),
+        (
+            r#"{"kind":"turnChanged","turnId":"a","state":"ended"}"#,
+            TranscriptEvent::TurnActivity {
+                turn_id: "a".into(),
+                activity: TurnActivity::Ended,
+            },
+        ),
+        (
+            r#"{"kind":"turnChanged","turnId":"b","state":"interrupted","outcome":"lost"}"#,
+            TranscriptEvent::TurnEnded {
+                turn_id: "b".into(),
+                outcome: TurnOutcome::Lost {
+                    reason: TurnLostReason::EndNotObservable,
+                },
+            },
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let FollowStep::Show(SessionObservation::Live { cursor, record }) = read(payload) else {
+            panic!("missing {payload}")
+        };
+        assert_eq!(record.event, expected);
+        assert_eq!(cursor.sequence, u64::try_from(index + 1).unwrap());
+    }
+    assert!(matches!(
+        read(r#"{"kind":"turnChanged","state":"running"}"#),
+        FollowStep::End(EndReason::StartAgain)
+    ));
+}
+
+#[test]
+fn a_follow_baseline_reports_open_and_idle_even_without_items() {
+    let mut cursor = ObservationCursor::new(1);
+    for turn in [Some("other"), None] {
+        let mut raw = serde_json::json!({"kind":"baseline","ordinal":1,"historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","asOf":"42","items":[]});
+        if let Some(turn) = turn {
+            raw["openTurnId"] = turn.into();
+        }
+        let output = GatewayOutput::LivePiece {
+            frame: frame(&raw.to_string()),
+        };
+        let FollowStep::Show(SessionObservation::Live { record, .. }) =
+            follow_step(output, &mut cursor)
+        else {
+            panic!("missing baseline {raw}")
+        };
+        assert_eq!(
+            record.event,
+            TranscriptEvent::TurnBaseline {
+                open_turn_id: turn.map(str::to_owned)
+            }
+        );
+    }
 }

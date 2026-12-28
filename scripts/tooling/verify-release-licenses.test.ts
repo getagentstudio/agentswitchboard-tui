@@ -171,7 +171,7 @@ for (const [file, literal] of [
 }
 
 const collaborationRepo = "https://github.com/agentswitchboard/agent-collaboration";
-const reviewedRevision = "5884bf28281d5442729ee47972e0399f711d2009";
+const reviewedRevision = "062cb6226e35ff290030332e82a440d9584fd7e2";
 const otherRevision = "0".repeat(40);
 const reviewedSource = `git+${collaborationRepo}?rev=${reviewedRevision}#${reviewedRevision}`;
 const gatewayManifest = "crates/agentstudio-gateway/Cargo.toml";

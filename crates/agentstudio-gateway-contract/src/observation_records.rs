@@ -175,6 +175,12 @@ pub struct OrderedRecord {
     deny_unknown_fields
 )]
 pub enum TranscriptEvent {
+    /// At this cut, absence means idle. No receipt implies a turn ended.
+    TurnBaseline {
+        open_turn_id: Option<String>,
+    },
+    /// Re-read this session’s authorized waiting list.
+    ApprovalsChanged,
     ReceiptStep,
     TitleChanged {
         title: String,

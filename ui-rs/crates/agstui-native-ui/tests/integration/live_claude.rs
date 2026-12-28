@@ -27,7 +27,11 @@ fn bash_waits_then_shows_the_recorded_command_and_result() {
                     json!({"items":[data["turns"][1]["item"]]}),
                     json!({"items":[pending]}),
                 ],
-                live: vec![live_item(1, &json!({"items":[batch[0]]}))].into(),
+                live: vec![
+                    live_item(1, &json!({"items":[batch[0]]})),
+                    live_item(2, &json!({"items":[batch[1]]})),
+                ]
+                .into(),
                 release: release.clone(),
             };
             let mut released = false;
@@ -82,6 +86,7 @@ fn a_call_first_seen_live_appears_once_and_replaces_its_spinner() {
         live: vec![
             live_item(1, &json!({"items":[data["turns"][2]["item"]]})),
             live_item(2, &json!({"items":[data["liveScript"][0][0]]})),
+            live_item(3, &json!({"items":[data["liveScript"][0][1]]})),
         ]
         .into(),
         release: release.clone(),

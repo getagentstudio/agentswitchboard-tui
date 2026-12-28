@@ -534,12 +534,22 @@ impl LiveLinkScene {
     /// The observation's baseline: every history item's bytes until the cut.
     pub async fn baseline(&self, stream: &mut ObservationStream) -> Vec<String> {
         let mut items = Vec::new();
+        let mut turn_cut = None;
         loop {
             match self.next_observation(stream).await {
-                SessionObservation::History { record, .. } => {
-                    items.push(session_item(&record.event))
+                SessionObservation::History { cursor, record } => {
+                    assert!(turn_cut.is_none(), "turn state must seal the history");
+                    if let TranscriptEvent::TurnBaseline { open_turn_id } = record.event {
+                        assert!(open_turn_id.is_none(), "fixture has no active turn");
+                        turn_cut = Some(cursor);
+                    } else {
+                        items.push(session_item(&record.event));
+                    }
                 }
-                SessionObservation::SnapshotEnd(_) => return items,
+                SessionObservation::SnapshotEnd(cursor) => {
+                    assert_eq!(turn_cut, Some(cursor));
+                    return items;
+                }
                 other => panic!("not a baseline observation: {other:?}"),
             }
         }

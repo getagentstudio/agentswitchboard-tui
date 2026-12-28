@@ -88,6 +88,7 @@ pub fn page_outcome(page: CheckedPage) -> Result<SourcePageOutcome, SourceReadEr
 
 #[derive(Default)]
 pub(super) struct QueueCut {
+    pub open_turn_id: Option<String>,
     pub entries: Vec<router::WaitingPromptSummary>,
     pub unreadable: Option<std::num::NonZeroU32>,
 }
@@ -160,6 +161,7 @@ fn answered_page(
             ..
         } => {
             *queue = QueueCut {
+                open_turn_id: body.open_turn_id.map(Into::into),
                 entries: waiting_prompts,
                 unreadable: unreadable_waiting,
             };

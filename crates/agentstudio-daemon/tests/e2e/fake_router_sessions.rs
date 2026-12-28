@@ -269,6 +269,7 @@ pub fn page_reply(
         waiting_prompts: Vec::new(),
         unreadable_waiting: None,
         body: PageBody {
+            open_turn_id: None,
             pin_id,
             history_id,
             as_of: IssuedPosition::from(as_of),

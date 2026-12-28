@@ -51,6 +51,7 @@ pub struct FixtureSessionSource {
     live: broadcast::Sender<FixtureUpdate>,
     next_subscription: AtomicU64,
     holds: Option<ReadHolds>,
+    scripted_approvals: crate::approvals::fixture_approval_source::FixtureApprovalSource,
     live_script: Mutex<VecDeque<Vec<Box<RawValue>>>>,
     reads_started: AtomicU64,
     reads_cancelled: Arc<AtomicU64>,
@@ -169,6 +170,10 @@ impl FixtureSessionSource {
             live: broadcast::channel(256).0,
             next_subscription: AtomicU64::new(1),
             holds: None,
+            scripted_approvals:
+                crate::approvals::fixture_approval_source::FixtureApprovalSource::empty(
+                    fixture_target(),
+                ),
             live_script: Mutex::new(VecDeque::new()),
             reads_started: AtomicU64::new(0),
             reads_cancelled: Arc::new(AtomicU64::new(0)),
@@ -210,31 +215,6 @@ impl FixtureSessionSource {
     pub fn append_notice(&self, text: String) -> Result<(), SessionSourceError> {
         self.append_message(TranscriptItemKind::Notice, &text)
             .map(|_| ())
-    }
-
-    /// Publish the next scripted live batch. Returns `false` when the script is spent.
-    pub fn publish_next_scripted_batch(&self) -> Result<bool, SessionSourceError> {
-        #[cfg(any(test, feature = "fixture-gateway"))]
-        if self.release_side_chat() {
-            return Ok(true);
-        }
-        if self.publish_daily_transition()? {
-            return Ok(true);
-        }
-        let batch = self
-            .live_script
-            .lock()
-            .map_err(|_| SessionSourceError::Unavailable)?
-            .pop_front();
-        let Some(batch) = batch else {
-            return Ok(false);
-        };
-        let count = batch.len();
-        for item in batch {
-            self.append_session_item(1, item)?;
-        }
-        eprintln!("fixture-live-batch items={count}");
-        Ok(true)
     }
 
     pub fn reset_epoch(&self) -> Result<(), SessionSourceError> {
@@ -596,3 +576,6 @@ mod fixture_driving;
 #[cfg(test)]
 #[path = "fixture_session_source_test.rs"]
 mod tests;
+
+#[path = "scripted_events.rs"]
+mod scripted_events;

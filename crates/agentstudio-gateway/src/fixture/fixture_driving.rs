@@ -395,7 +395,7 @@ impl FixtureSessionSource {
                     .lock()
                     .map_err(|_| SessionSourceError::Unavailable)?;
                 if let Some(session) = daily.as_mut() {
-                    session.end_turn();
+                    session.end_turn(self)?;
                 }
                 let cursor = self.append_event(
                     1,

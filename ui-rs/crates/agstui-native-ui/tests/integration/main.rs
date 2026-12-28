@@ -23,6 +23,7 @@ mod relay_server;
 mod scripted_gateway;
 mod selection_recovery;
 mod turn_footer;
+mod watched_turn;
 mod native_shell {
     use super::relay_server;
     use agentstudio_test_support::ManualLinkClock;
