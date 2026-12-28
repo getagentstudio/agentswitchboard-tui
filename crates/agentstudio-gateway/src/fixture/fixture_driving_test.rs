@@ -390,8 +390,8 @@ async fn live_submitted_user_item_matches_its_saved_page_before_the_running_sign
     use futures_util::{FutureExt, StreamExt};
     let source = Arc::new(FixtureSessionSource::from_records(1, vec![]));
     source.enable_daily_driving();
-    let mut stream = source
-        .observe(
+    let follow = || {
+        source.observe(
             ObserveArguments {
                 target: fixture_target(),
                 timeout_seconds: 5,
@@ -402,8 +402,8 @@ async fn live_submitted_user_item_matches_its_saved_page_before_the_running_sign
             },
             CancellationToken::new(),
         )
-        .await
-        .unwrap();
+    };
+    let mut stream = follow().await.unwrap();
     assert!(matches!(
         stream.next().await,
         Some(SessionObservation::History {
@@ -439,6 +439,17 @@ async fn live_submitted_user_item_matches_its_saved_page_before_the_running_sign
     };
     assert!(matches!(record.event, TranscriptEvent::TurnActivity { .. }));
     submit(&source, 2, json!({"kind":"closeSession"})).await;
+    while matches!(stream.next().await, Some(SessionObservation::Live { .. })) {}
+    assert!(follow().await.is_err());
+    assert_eq!(
+        submit(&source, 4, json!({"kind":"reopenSession"})).await["kind"],
+        "reopened"
+    );
+    let mut stream = follow().await.unwrap();
+    while matches!(
+        stream.next().await,
+        Some(SessionObservation::History { .. })
+    ) {}
     submit(&source, 3, json!({"kind":"compactSession"})).await;
     let mut notices = Vec::new();
     while let Some(Some(SessionObservation::Live { record, .. })) = stream.next().now_or_never() {

@@ -306,12 +306,12 @@ async fn a_turn_started_elsewhere_refreshes_the_composer_once() {
     tokio::task::yield_now().await;
     assert_eq!(backend.catalog_reads.load(Ordering::SeqCst), first + 1);
     let frames = ready_kinds(&mut events);
-    assert!(
-        frames
-            .iter()
-            .any(|(kind, row)| kind == "session.agent.selected"
-                && row["data"]["agent"] == "Claude · Plan")
-    );
+    assert!(!frames.iter().any(|(kind, _)| matches!(
+        kind.as_str(),
+        "session.agent.selected" | "session.model.selected"
+    )));
+    let updated = t.take_reported_info("ses_demo").unwrap();
+    assert_eq!(updated.agent.unwrap().as_str(), "Claude · Plan");
     let current = info(&t).await;
     assert_eq!(current["model"]["id"], "sonnet");
     assert_eq!(current["model"]["variant"], "high");
@@ -391,4 +391,55 @@ async fn a_replayed_end_after_the_idle_baseline_supplies_the_real_outcome() {
         "session.execution.interrupted"
     );
     assert_eq!(info(&t).await["outcome"], "interrupted");
+}
+
+#[tokio::test]
+async fn empty_and_recovered_choices_do_not_announce_a_switch() {
+    let (t, _, _, mut events) = attached().await;
+    let target = t.lock().focused.clone().unwrap();
+    let full = crate::session_settings::tests::driver().catalog.unwrap();
+    let mut cold = full.clone();
+    cold.models.clear();
+    cold.modes.clear();
+    cold.current.model = Some("default".into());
+    cold.current.mode = Some("default".into());
+    let publish = |caps| {
+        t.install_choices(&mut t.lock(), &target, caps, false);
+    };
+    let mut empty = cold.clone();
+    empty.current.mode = Some("auto".into());
+    for value in [
+        full.clone(),
+        cold,
+        full.clone(),
+        empty,
+        full.clone(),
+        full.clone(),
+    ] {
+        publish(value);
+        let frames = ready_kinds(&mut events);
+        assert!(
+            !frames.iter().any(|(kind, _)| matches!(
+                kind.as_str(),
+                "session.agent.selected" | "session.model.selected"
+            )),
+            "{frames:?}"
+        );
+    }
+    let mut next = full;
+    next.current.mode = Some("plan".into());
+    let mut model = next.models[0].clone();
+    model.id = "b".into();
+    model.name = "Second".into();
+    next.models.push(model);
+    next.current.model = Some("b".into());
+    publish(next);
+    let frames = ready_kinds(&mut events);
+    for kind in ["session.agent.selected", "session.model.selected"] {
+        assert_eq!(
+            frames.iter().filter(|(name, _)| name == kind).count(),
+            1,
+            "{frames:?}"
+        );
+    }
 }

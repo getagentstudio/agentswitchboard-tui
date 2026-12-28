@@ -78,3 +78,73 @@ async fn attachment_manifest_is_checked_before_forwarding() {
         assert_envelope(dispatch(name, args).await, 400, EnvelopeCode::InvalidFrame).await;
     }
 }
+
+struct RestartingCatalog(std::sync::atomic::AtomicBool);
+impl SessionWorkspaceExtSource for RestartingCatalog {
+    fn start_machine(&self) -> Option<workspace_ids::MachineId> {
+        InvalidReply::ParentPath.start_machine()
+    }
+    fn admits_workspace(&self, machine: &workspace_ids::MachineId, id: &str) -> bool {
+        InvalidReply::ParentPath.admits_workspace(machine, id)
+    }
+    fn create_session(
+        &self,
+        _: SessionCreateArguments,
+        _: CancellationToken,
+    ) -> BoxFuture<'_, SessionCreateReply> {
+        panic!("loading choices must never start a session")
+    }
+    fn client_tool(
+        &self,
+        tool: ClientTool,
+        _: CancellationToken,
+    ) -> BoxFuture<'_, Result<Value, SessionSourceError>> {
+        assert!(matches!(tool, ClientTool::SessionStartOptions { .. }));
+        let cold = self.0.swap(true, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            let mut agent = json!({"agentProgram":"claude","endpoint":{"serviceId":"current","endpointId":"claude-local"},"models":[],"modes":[],"catalogue":"none"});
+            if !cold {
+                agent["models"] = json!([{"id":"h","name":"Haiku","efforts":["high"]}]);
+                agent["modes"] = json!([{"id":"default","name":"Manual"}]);
+                agent["catalogue"] = json!("lastSeen");
+            }
+            Ok(
+                json!({"agents":[agent],"folders":[if cold{"/new"}else{"/old"}],"foldersTruncated":false}),
+            )
+        })
+    }
+}
+
+#[tokio::test]
+async fn one_gateway_remembers_the_catalog_across_a_router_restart() {
+    let service = GatewayService::new(
+        CapabilitySource { structured: true },
+        GatewayScope::Endpoint(fixture_target().endpoint),
+        ReadLimits::CANDIDATE,
+        Arc::new(agentstudio_link_quiche::ManualLinkClock::at_unix_ms(0)),
+    )
+    .with_workspace_ext_source(RestartingCatalog(Default::default()));
+    for (id, folder) in [(1, "/old"), (2, "/new")] {
+        let args=json!({"endpoint":fixture_target().endpoint,"workspaceId":"01938a3e-7c2d-7a11-8b22-334455667755"}).to_string();
+        let call = GatewayToolCall {
+            id: RequestId::Integer(id),
+            tool_name: "session_start_options".into(),
+            raw_request_bytes: args.len(),
+            raw_arguments: serde_json::value::RawValue::from_string(args).unwrap(),
+            accepts_event_stream: false,
+        };
+        let response = into_http(
+            service
+                .dispatch_tool_call(call, CancellationToken::new())
+                .await,
+        );
+        assert_eq!(response.status(), 200);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let reply: Value = serde_json::from_slice(&body).unwrap();
+        let data = &reply["result"]["structuredContent"];
+        assert_eq!(data["folders"], json!([folder]));
+        assert_eq!(data["agents"][0]["models"][0]["name"], "Haiku");
+        assert_eq!(data["agents"][0]["modes"][0]["name"], "Manual");
+        assert_eq!(data["agents"][0]["catalogue"], "lastSeen");
+    }
+}

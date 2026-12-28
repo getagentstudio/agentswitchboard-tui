@@ -119,6 +119,8 @@ fn exercise_prompt(
                     2 if home && order == Order::KeysFirst && gate.arrived() => send,
                     2 if home
                         && order == Order::ListsFirst
+                        && screen.contains("Models and modes appear after the first chat.")
+                        && screen.contains("Until then the agent uses its own.")
                         && screen.contains("Claude · Auto")
                         && !screen.contains("~/.")
                         && !screen.contains("session folder not reported")

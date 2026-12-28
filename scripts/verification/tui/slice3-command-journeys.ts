@@ -215,17 +215,17 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
   await driver.step("Archive asks first", ["11-archive-dialog"], async () => {
     const offset = await command("/archive");
     const dialog = ({ all }: ScreenView): boolean =>
-      ["Archive this session permanently?", "Cancel", "Archive permanently"].every((text) =>
+      ["Archive this chat?", "It can't go on after that.", "Cancel"].every((text) =>
         all.includes(text),
       );
     await driver.capture("11-archive-dialog", dialog);
-    driver.send("Enter");
-    await driver.observe("archive-cancelled", ({ all }) => !all.includes("Archive permanently"));
+    driver.send("Escape");
+    await driver.observe("archive-cancelled", ({ all }) => !all.includes("Archive this chat?"));
     await Bun.sleep(500);
     assert(!driver.log().slice(offset).includes("action=archiveSession"), "Cancel archived");
     await command("/archive");
     await driver.observe("archive-again", dialog);
-    driver.send("Down", "Enter");
+    driver.send("Enter");
     await driver.logged("archive receipt", offset, /action=archiveSession/);
     await driver.visible("archived", "Archived.");
   });

@@ -23,9 +23,7 @@ fn rejection(result: &SessionCommandResult) -> Option<String> {
     match result.outcome {
         Outcome::Refused { reason } => Some(words::command_refused(reason).into()),
         Outcome::NotTaken { reason } => Some(words::not_taken(reason, "this Mac")),
-        Outcome::UnknownCommand | Outcome::NotAdmitted | Outcome::Cancelled => {
-            Some("The question didn't arrive.".into())
-        }
+        Outcome::NotAdmitted | Outcome::Cancelled => Some("The question didn't arrive.".into()),
         _ => result
             .router_reply
             .as_ref()?

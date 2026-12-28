@@ -342,8 +342,8 @@ export const refusedActions: Scenario = {
       await screen.visible("archive-command", "/archive");
       const offset = rig.gatewayLog().length;
       screen.send("Enter");
-      await screen.visible("archive-dialog", "Archive this session permanently?");
-      screen.send("Down", "Enter");
+      await screen.visible("archive-dialog", "Archive this chat?", "It can't go on after that.");
+      screen.send("Enter");
       await rig.logged("archived", offset, /action=archiveSession/);
       await screen.visible("archived", "Archived.");
       screen.send("F6");

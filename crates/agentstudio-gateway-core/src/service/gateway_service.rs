@@ -45,6 +45,7 @@ pub struct GatewayToolCall {
 }
 pub const MAX_CONCURRENT_OBSERVATIONS: usize = 16;
 pub struct GatewayService<Source> {
+    start_catalog: super::start_catalog::StartCatalog,
     clock: Arc<dyn LinkClock>,
     diagnostics: Arc<dyn DiagnosticSink>,
     observations: Arc<Semaphore>,
@@ -67,6 +68,7 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
     ) -> Self {
         let source = Arc::new(source);
         Self {
+            start_catalog: Default::default(),
             clock,
             diagnostics: Arc::new(NoopDiagnosticSink),
             observations: Arc::new(Semaphore::new(MAX_CONCURRENT_OBSERVATIONS)),
@@ -264,8 +266,11 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
                 context.record(tool, String::new());
                 super::client_dispatch::dispatch(
                     source,
-                    scope,
-                    workspace_ext,
+                    super::client_dispatch::ClientAccess {
+                        scope,
+                        extension: workspace_ext,
+                        catalog: &self.start_catalog,
+                    },
                     id,
                     tool,
                     raw_arguments.get(),

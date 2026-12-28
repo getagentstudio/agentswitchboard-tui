@@ -337,6 +337,10 @@ impl SessionSource for FixtureSessionSource {
         cancellation: CancellationToken,
     ) -> Result<ObservationStream, SessionSourceError> {
         let this = self.session_named(&request.target)?;
+        #[cfg(any(test, feature = "fixture-gateway"))]
+        if this.closed() {
+            return Err(SessionSourceError::Unavailable);
+        }
         if this
             .router_offline
             .load(std::sync::atomic::Ordering::Acquire)

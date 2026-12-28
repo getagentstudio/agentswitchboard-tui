@@ -85,7 +85,7 @@ impl Lists {
             .filter(|id| *id != "auto" && !modes.iter().any(|m| m.id == **id))
             .map(|id| AgentMode {
                 id: id.clone(),
-                name: id.clone(),
+                name: "Current mode".into(),
             });
         for mode in missing_auto
             .into_iter()

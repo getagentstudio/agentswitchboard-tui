@@ -21,8 +21,7 @@ fn stage(stage_id: &str) -> String {
 
 #[test]
 fn a_command_with_a_receipt_is_on_record_and_one_without_is_not_admitted_or_unknown() {
-    let on_record =
-        json!({ "kind": "answered", "ending": { "kind": "queued", "eventNumber": 42 } });
+    let on_record = json!({ "kind": "answered", "ending": { "kind": "queued", "eventNumber": 42, "order":1,"version":1 } });
     let recorded_refusal = json!({
         "kind": "answered",
         "ending": { "kind": "refused", "reason": "busy", "next": "queuePrompt", "eventNumber": 43 },
@@ -118,16 +117,31 @@ fn each_router_ending_and_standing_is_read_as_its_own_state() {
         ("forked", RouterCommandState::Ended),
         ("compactionStarted", RouterCommandState::Placed),
         ("closed", RouterCommandState::Ended),
+        ("reopened", RouterCommandState::Ended),
         ("archived", RouterCommandState::Ended),
         ("sideChatAnswered", RouterCommandState::Ended),
         ("sideChatClosed", RouterCommandState::Ended),
     ];
     for (ending, state) in endings {
-        assert_eq!(
-            ended(json!({ "kind": ending, "eventNumber": 7 })),
-            on(state),
-            "{ending}"
-        );
+        let mut body = match ending {
+            "queued" => json!({"order":1,"version":1}),
+            "started" | "steered" => json!({"turnId":"t","itemId":"i"}),
+            "compactionStarted" | "stopRequested" => json!({"turnId":"t"}),
+            "renamed" => json!({"title":"New title"}),
+            "queueChanged" => json!({"change":{"kind":"deleted"}}),
+            "forked" => {
+                json!({"child":{"sessionId":"child","centralSessionId":"01938a3e-7c2d-7a11-8b22-334455667741","historyId":"01938a3e-7c2d-7a11-8b22-334455667742"}})
+            }
+            _ => json!({}),
+        };
+        body["kind"] = json!(ending);
+        body["eventNumber"] = json!(7);
+        if !ending.starts_with("sideChat") {
+            let typed: switchboard_session_calls::CommandEnding =
+                serde_json::from_value(body.clone()).unwrap_or_else(|e| panic!("{ending}: {e}"));
+            assert_eq!(serde_json::to_value(typed).unwrap(), body);
+        }
+        assert_eq!(ended(body), on(state), "{ending}");
     }
     let standings = [
         ("received", RouterCommandState::Received),
@@ -210,7 +224,7 @@ fn begin_answers_staging_with_the_expiry_from_now_and_a_piece_is_taken() {
             &CallStep::StageBegin {
                 body_bytes: 500_000
             },
-            json!({ "kind": "command", "response": { "kind": "answered", "ending": { "kind": "queued", "eventNumber": 5 } } }),
+            json!({ "kind": "command", "response": { "kind": "answered", "ending": { "kind": "queued", "eventNumber": 5,"order":1,"version":1 } } }),
         ),
         CallAnswer::Unavailable
     );
@@ -297,5 +311,35 @@ fn a_body_range_is_read_or_refused_and_a_reply_unread_or_never_sent_has_its_mean
     assert_eq!(
         failed_call_answer(CommandStreamFailure::Cut),
         CallAnswer::Unavailable
+    );
+}
+
+#[test]
+fn typed_nonreceipt_endings_and_reopen_are_distinct() {
+    use switchboard_session_calls::CommandEnding;
+    let request: workspace_ids::RequestId = "01938a3e-7c2d-7a11-8b22-334455667741".parse().unwrap();
+    for end in [
+        CommandEnding::BeingDelivered {
+            target_request_id: request.clone(),
+        },
+        CommandEnding::AlreadyPlaced {
+            target_request_id: request,
+        },
+    ] {
+        assert_eq!(
+            answer(&CallStep::Submit, json!({"kind":"answered","ending":end})),
+            CallAnswer::Refused(CommandRefusalReason::NotAdmitted)
+        );
+    }
+    let reopen = CommandEnding::Reopened { event_number: 21 };
+    let wire = json!({"kind":"answered","ending":reopen});
+    let result = read_reply(&CallStep::Submit, &answered(wire.clone()), NOW_MS);
+    assert_eq!(result.router_reply, Some(wire));
+    assert_eq!(
+        result.answer,
+        CallAnswer::OnRecord {
+            receipt: EventNumber(21),
+            state: RouterCommandState::Ended
+        }
     );
 }

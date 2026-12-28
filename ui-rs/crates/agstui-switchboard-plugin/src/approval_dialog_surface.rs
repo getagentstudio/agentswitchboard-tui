@@ -134,7 +134,12 @@ impl ApprovalDialog {
             || slot.is_none_or(|s| s.fresh_items().is_none())
             || active.is_some_and(|s| s.approvals_slow)
         {
-            self.gate.hide(empty || self.presented.is_none());
+            self.gate.hide(
+                empty
+                    && !active.is_some_and(|a| {
+                        state_handle.interaction().checking_approvals.as_ref() == Some(&a.target)
+                    }),
+            );
         }
         if empty && let Some(key) = &self.presented {
             if let Some(reason) = state_handle.take_refusal(key) {
@@ -214,9 +219,9 @@ impl ApprovalDialog {
         match (active, slot.and_then(|s| s.fresh_items())) {
             _ if paused || refreshing => {
                 if paused {
-                    lines.extend(grid.wrap(
-                        "Approvals paused — transcript stale or disconnected. Reconnect to review.",
-                    ));
+                    lines.extend(
+                        grid.wrap("The connection is lost. Requests appear again when it is back."),
+                    );
                 }
                 if refreshing {
                     lines.extend(grid.wrap("Refreshing approvals..."));

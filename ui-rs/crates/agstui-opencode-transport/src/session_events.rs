@@ -281,7 +281,9 @@ impl SwitchboardTransport {
         };
         if matches!(observation, Event::Ended(EndReason::Lost)) {
             a.lost_at_ms.get_or_insert_with(|| self.clock.now_unix_ms());
-        } else if matches!(observation, Event::SnapshotEnd(_)) && a.lost_at_ms.take().is_some() {
+        } else if matches!(observation, Event::SnapshotEnd(_))
+            && (a.lost_at_ms.take().is_some() | std::mem::take(&mut a.reopening))
+        {
             a.router_unreachable = false;
             a.unavailable_reason = None;
             self.emit(

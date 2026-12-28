@@ -49,6 +49,11 @@ async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
         ),
     ] {
         let (t, b) = ready(kind, ending).await;
+        if kind == "reopenSession" {
+            let mut state = t.lock();
+            let target = state.focused.clone().unwrap();
+            state.closed.insert(target);
+        }
         assert_eq!(
             action(&t, method, path, body.clone()).await,
             (200, json!({"data":response}))
@@ -73,6 +78,11 @@ async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
             assert!(get(&t, "session/ses_demo/message").await["data"].is_array());
         }
         let (t, _) = ready(kind, json!({"kind":"mayHaveHappened"})).await;
+        if kind == "reopenSession" {
+            let mut state = t.lock();
+            let target = state.focused.clone().unwrap();
+            state.closed.insert(target);
+        }
         let (status, unknown) = action(&t, method, path, body.clone()).await;
         assert_eq!(status, 409);
         assert_eq!(
@@ -217,4 +227,45 @@ async fn late_compact_refusal_stays_with_the_original_mac() {
         body["message"],
         "The Router there is older. Update it to use this."
     );
+}
+
+#[tokio::test]
+async fn reopening_needs_no_fresh_page_and_a_matching_ended_status_restarts_the_follow() {
+    use agentstudio_gateway_contract::{
+        observation_records::{EndReason, SessionObservation},
+        session_command_wire::{SessionCommandResult, SessionCommandStatusArguments},
+    };
+    let (t, b) = setup_with_backend(Backend {
+        expected_action: Some("reopenSession"),
+        command_reply: Some((SessionCommandOutcome::CannotTellYet, None)),
+        ..Default::default()
+    });
+    super::open(&t).await;
+    let target = t.lock().focused.clone().unwrap();
+    let generation = t.lock().generation;
+    t.lock().closed.insert(target.clone());
+    t.apply_event(generation, SessionObservation::Ended(EndReason::StartAgain))
+        .unwrap();
+    assert!(t.reopen_chat("ses_demo").await.is_err());
+    assert!(t.chat_closed("ses_demo"));
+    let command_id = b.commands.lock().unwrap()[0].request["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    *b.status_reply.lock().unwrap() = Some(SessionCommandResult {
+        command_id: command_id.clone(),
+        outcome: SessionCommandOutcome::OnRecord { receipt: 42 },
+        router_reply: Some(
+            json!({"kind":"answered","outcome":{"kind":"onRecord","standing":"ended","eventNumber":42}}),
+        ),
+        returned_text: None,
+    });
+    t.check_status(SessionCommandStatusArguments {
+        command_id,
+        target: target.clone(),
+    })
+    .await;
+    assert!(!t.chat_closed("ses_demo"));
+    assert_eq!(t.may_follow(generation, &target), Some(true));
+    assert_eq!(b.commands.lock().unwrap().len(), 1);
 }

@@ -167,7 +167,7 @@ fn queue_request(
 fn parse_action(
     route: ActionRoute<'_>,
     body: &[u8],
-    projection: &SessionProjection,
+    projection: Option<&SessionProjection>,
 ) -> Result<(Value, Expected), Response> {
     let invalid = || request_error(route, 400, "invalid session action");
     let body = if body.is_empty() {
@@ -236,7 +236,7 @@ fn parse_action(
             }
         }
         ActionRoute::Delete(key) | ActionRoute::Update(key) => {
-            queue_request(route, key, body, projection)
+            queue_request(route, key, body, projection.ok_or_else(invalid)?)
         }
         ActionRoute::Rewind => Ok((json!({"kind":"rewindSession"}), Expected::RewindRefusal)),
         ActionRoute::Rename => {
@@ -254,6 +254,7 @@ fn parse_action(
             let action = match (input.before, input.cut_item_id) {
                 (Some(stable), None) => {
                     let Some(ProjectedItem::UserMessage { item_id, .. }) = projection
+                        .ok_or_else(invalid)?
                         .messages()
                         .iter()
                         .find(|m| m.stable_id == stable)
@@ -320,27 +321,40 @@ impl SwitchboardTransport {
         })?;
         let (target, expected, effect, generation) = {
             let mut state = self.lock();
-            let a = state
+            let target = state
+                .focused
+                .as_ref()
+                .filter(|t| t.session_id == id && state.core.active_focus() == Some(*t))
+                .cloned()
+                .ok_or_else(|| {
+                    request_error(
+                        route,
+                        409,
+                        if matches!(route, ActionRoute::Reopen) {
+                            "The chat is no longer on screen."
+                        } else {
+                            "session is not focused"
+                        },
+                    )
+                })?;
+            let projection = state
                 .attachment
                 .as_ref()
-                .filter(|a| {
-                    a.target.session_id == id
-                        && Some(&a.target) == state.focused.as_ref()
-                        && state.core.active_focus() == Some(&a.target)
-                })
-                .ok_or_else(|| request_error(route, 409, "session is not focused"))?;
-            if a.projection.revoked() {
+                .filter(|a| a.target == target)
+                .map(|a| &a.projection);
+            if projection.is_some_and(SessionProjection::revoked) {
                 return Err(refusal(403, "attachment revoked"));
             }
             if matches!(route, ActionRoute::Compact | ActionRoute::Fork)
-                && let Some(reason) = state.selection.send_block(&a.target)
+                && let Some(reason) = state.selection.send_block(&target)
             {
                 return Err(action_refusal(route, reason));
             }
-            if a.projection.needs_fresh_cut() {
+            if !matches!(route, ActionRoute::Reopen)
+                && projection.is_none_or(SessionProjection::needs_fresh_cut)
+            {
                 return Err(action_refusal(route, "Refresh session first"));
             }
-            let target = a.target.clone();
             if state.archived.contains(&target) && !matches!(route, ActionRoute::CloseSideChat(_)) {
                 return Err(action_refusal(
                     route,
@@ -353,7 +367,12 @@ impl SwitchboardTransport {
             {
                 return Err(action_refusal(route, message));
             }
-            let (action, expected) = parse_action(route, body, &a.projection)?;
+            let (action, expected) = parse_action(route, body, projection)?;
+            if matches!(route, ActionRoute::Reopen) {
+                state
+                    .reserve_reopen(&target, &command_id)
+                    .map_err(|reason| action_refusal(route, reason))?;
+            }
             let wire = json!({"requestId":command_id,"expiresAtMs":self.clock.now_unix_ms().saturating_add(60_000),"action":action});
             let invalid = || request_error(route, 400, "invalid session action");
             let request = ValidatedCommandRequest::parse(
@@ -370,18 +389,21 @@ impl SwitchboardTransport {
             (target, expected, effect, state.generation)
         };
         let mac = self.session_mac(&target);
-        let result = self
+        let response = self
             .submit_effect(target.clone(), command_id.clone(), effect)
-            .await
-            .map_err(|error| match (route, error.status) {
-                (ActionRoute::Fork, 403) => error,
-                (ActionRoute::Fork, 409) => action_refusal(route, "command rejected"),
-                (ActionRoute::Fork, _) => action_refusal(
-                    route,
-                    agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
-                ),
-                _ => error,
-            })?;
+            .await;
+        if matches!(route, ActionRoute::Reopen) {
+            self.schedule_status(target.clone(), command_id.clone());
+        }
+        let result = response.map_err(|error| match (route, error.status) {
+            (ActionRoute::Fork, 403) => error,
+            (ActionRoute::Fork, 409) => action_refusal(route, "command rejected"),
+            (ActionRoute::Fork, _) => action_refusal(
+                route,
+                agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
+            ),
+            _ => error,
+        })?;
         if let SessionCommandOutcome::Refused { reason } = result.outcome {
             return Err(action_refusal(
                 route,
@@ -424,7 +446,10 @@ impl SwitchboardTransport {
             }
             if !matches!(
                 expected,
-                Expected::Answered(_) | Expected::ChatClosed | Expected::Forked
+                Expected::Answered(_)
+                    | Expected::ChatClosed
+                    | Expected::Forked
+                    | Expected::Reopened
             ) && (state.generation != generation
                 || state.focused.as_ref() != Some(&target)
                 || state.attachment.is_none())
@@ -544,35 +569,10 @@ impl SwitchboardTransport {
             _ => Err(unconfirmed()),
         }
     }
-
-    async fn fork_reply(&self, parent: &SessionRef, ending: &Value) -> Reply {
-        let id = ending
-            .pointer("/child/sessionId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty() && *id != parent.session_id)
-            .ok_or_else(|| {
-                action_refusal(
-                    ActionRoute::Fork,
-                    agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
-                )
-            })?;
-        if self.refresh_sessions().await
-            && let Ok((target, session)) = self.listed(id)
-            && target.endpoint == parent.endpoint
-        {
-            self.remember_fork(parent, target);
-            return Ok(json_response(
-                200,
-                json!({"data":self.listed_info(&session)}),
-            ));
-        }
-        Err(action_refusal(
-            ActionRoute::Fork,
-            "Fork created, refresh sessions to open it",
-        ))
-    }
 }
 
+#[path = "fork_reply.rs"]
+mod fork_reply;
 #[path = "queue_reply.rs"]
 mod queue_reply;
 use queue_reply::queue_reply;

@@ -476,7 +476,7 @@ async fn status_after_router_loss_uses_the_original_id_and_never_resubmits() {
             }),
             matches!(
                 outcome,
-                Outcome::NotAdmitted | Outcome::UnknownCommand | Outcome::OnRecord { receipt: 3 }
+                Outcome::NotAdmitted | Outcome::OnRecord { receipt: 3 }
             )
             .then(|| "once".to_owned())
         );
@@ -518,7 +518,11 @@ async fn healthy_status_retry_never_resubmits_and_returns_a_refusal_once() {
         .as_str()
         .unwrap()
         .to_owned();
-    for (seconds, outcome) in [(1, Outcome::CannotTellYet), (2, Outcome::UnknownCommand)] {
+    for (seconds, outcome) in [
+        (1, Outcome::CannotTellYet),
+        (2, Outcome::UnknownCommand),
+        (4, Outcome::NotAdmitted),
+    ] {
         tokio::task::yield_now().await;
         assert!(t.take_undelivered("ses_demo").is_none());
         *b.status_reply.lock().unwrap() = Some(SessionCommandResult {
@@ -536,7 +540,53 @@ async fn healthy_status_retry_never_resubmits_and_returns_a_refusal_once() {
     }
     let (text, reason) = t.take_undelivered("ses_demo").unwrap();
     assert_eq!(text, "original");
-    assert!(reason.contains("no record"));
+    assert!(reason.contains("admitted"));
     assert!(t.take_undelivered("ses_demo").is_none());
     assert_eq!(b.commands.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_unknown_gateway_id_exhausts_only_status_queries_without_returning_the_prompt() {
+    use crate::{
+        opencode_transport::tests::{send, setup_with_backend},
+        route_backend::Backend,
+    };
+    use agentstudio_gateway_contract::session_command_wire::{
+        SessionCommandOutcome as Outcome, SessionCommandResult,
+    };
+    let (mut t, b) = setup_with_backend(Backend {
+        command_reply: Some((Outcome::UnknownCommand, None)),
+        ..Default::default()
+    });
+    let clock = Arc::new(ManualLinkClock::new());
+    t.clock = clock.clone();
+    open(&t).await;
+    assert_eq!(
+        send(
+            &t,
+            "session/ses_demo/prompt",
+            Some(json!({"text":"one copy"}))
+        )
+        .await
+        .status,
+        409
+    );
+    let id = b.commands.lock().unwrap()[0].request["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tokio::task::yield_now().await;
+    for delay in [1, 2, 4, 8, 16, 30, 60] {
+        *b.status_reply.lock().unwrap() = Some(SessionCommandResult {
+            command_id: id.clone(),
+            outcome: Outcome::UnknownCommand,
+            returned_text: Some("one copy".into()),
+            router_reply: None,
+        });
+        clock.advance(Duration::from_secs(delay));
+        tokio::task::yield_now().await;
+        assert_eq!(b.status_reply.lock().unwrap().is_some(), delay == 60);
+        assert!(t.take_undelivered("ses_demo").is_none());
+        assert_eq!(b.commands.lock().unwrap().len(), 1);
+    }
 }

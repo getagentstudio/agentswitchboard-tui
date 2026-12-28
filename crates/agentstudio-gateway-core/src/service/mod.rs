@@ -7,6 +7,7 @@ mod observation_order;
 pub mod observation_stream;
 mod observation_tap;
 mod session_control_dispatch;
+mod start_catalog;
 mod tool_json_encoding;
 mod workspace_dispatch;
 use crate::ports::diagnostic_sink::{DiagnosticSink, GatewayDiagnostic};

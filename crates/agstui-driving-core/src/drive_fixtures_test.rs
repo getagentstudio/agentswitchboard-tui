@@ -110,11 +110,7 @@ pub fn outcomes() -> [(&'static str, Outcome, ReplyRule); 14] {
             },
             ReplyRule::Terminal,
         ),
-        (
-            "unknown command",
-            Outcome::UnknownCommand,
-            ReplyRule::Terminal,
-        ),
+        ("unknown command", Outcome::UnknownCommand, ReplyRule::Poll),
     ]
 }
 

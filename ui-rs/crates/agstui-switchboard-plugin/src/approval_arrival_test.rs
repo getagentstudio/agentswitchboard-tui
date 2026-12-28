@@ -113,3 +113,31 @@ fn modifiers_are_not_composer_text() {
         assert!(crate::approval_visibility::printable(&event).is_none());
     }
 }
+
+#[test]
+fn explicit_f7_while_loading_needs_only_the_read_interval() {
+    let f = fixture_for(offer("first"));
+    let target = f
+        .screen
+        .lock()
+        .unwrap()
+        .active
+        .as_ref()
+        .unwrap()
+        .target
+        .clone();
+    f.handle.state().interaction().checking_approvals = Some(target.clone());
+    replace(&f, vec![]);
+    f.view_now(NAME, (80, 30));
+    replace(&f, vec![offer("arrived")]);
+    f.handle.state().finish_approval_check(&target);
+    assert!(text(&f.view_now(NAME, (80, 30))).contains("Read arrived"));
+    f.now.store(699, Ordering::SeqCst);
+    f.key(NAME, "d");
+    assert!(f.actions.try_recv().is_err());
+    f.now.store(700, Ordering::SeqCst);
+    f.key(NAME, "d");
+    assert!(
+        matches!(f.actions.try_recv(),Ok(PluginAction::Decide{key,..}) if key.request_id=="arrived")
+    );
+}

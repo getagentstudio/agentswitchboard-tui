@@ -6,6 +6,9 @@ pub(super) fn refresh(tui: &Tui, home: &SwitchboardTransport) {
     let Route::Session { id } = &*tui.route() else {
         return;
     };
+    if let Some(info) = home.take_reported_info(id.as_str()) {
+        tui.data.remember(info);
+    }
     if home.take_history_replacement(id.as_str()) {
         tui.data.evict_session(id);
         drop(tui.data.message_sync(id));

@@ -241,6 +241,12 @@ fn lost_submit_and_refused_status_keep_draft_until_a_definitive_answer() {
         Life::Wire(Outcome::UnknownCommand)
     );
     assert_eq!(core.commands()["p"].returned_text.as_deref(), Some("draft"));
+    assert_eq!(core.apply(poll()), vec![status()]);
+    core.apply(Event::CommandAnswered {
+        target: target(),
+        origin: Origin::StatusCheck,
+        result: result("p", Outcome::OnRecord { receipt: 9 }),
+    });
     assert!(core.apply(poll()).is_empty());
 }
 

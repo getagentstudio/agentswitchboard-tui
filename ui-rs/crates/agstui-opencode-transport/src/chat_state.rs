@@ -10,27 +10,53 @@ impl SwitchboardTransport {
         if !matches!(result.outcome, SessionCommandOutcome::OnRecord { .. }) {
             return;
         }
-        let Some(ending) = result
-            .router_reply
-            .as_ref()
-            .and_then(|reply| reply.get("ending"))
-        else {
+        let Some(reply) = result.router_reply.as_ref() else {
             return;
         };
-        match ending.get("kind").and_then(serde_json::Value::as_str) {
-            Some("closed") => {
-                self.lock().closed.insert(target.clone());
+        let kind = reply
+            .pointer("/ending/kind")
+            .and_then(serde_json::Value::as_str);
+        let closed = matches!(kind, Some("closed"))
+            || reply
+                .pointer("/ending/reason")
+                .is_some_and(|r| r == "sessionClosed")
+            || reply
+                .pointer("/outcome/refusal")
+                .is_some_and(|r| r == "sessionClosed");
+        let mut screen = self.lock();
+        let matching = screen.reopen_requests.get(target) == Some(&result.command_id);
+        let reopened = matching
+            && (kind == Some("reopened")
+                || reply
+                    .pointer("/outcome/standing")
+                    .is_some_and(|s| s == "ended"));
+        let visible = screen.focused.as_ref() == Some(target);
+        if closed {
+            screen.closed.insert(target.clone());
+            screen.reopen_requests.remove(target);
+            if visible {
+                self.attached.send_replace(None);
             }
-            Some("refused")
-                if ending.get("reason").and_then(serde_json::Value::as_str)
-                    == Some("sessionClosed") =>
+        } else if reopened {
+            screen.closed.remove(target);
+            screen.reopen_requests.remove(target);
+            if visible
+                && screen.relay_lost.is_none()
+                && !screen.archived.contains(target)
+                && let Some(a) = screen
+                    .attachment
+                    .as_mut()
+                    .filter(|a| a.target == *target && !a.projection.revoked())
             {
-                self.lock().closed.insert(target.clone());
+                a.reopening = true;
+                a.lost_at_ms = None;
+                a.router_unreachable = false;
+                a.unavailable_reason = None;
+                self.attached
+                    .send_replace(Some((screen.generation, target.clone())));
             }
-            Some("reopened" | "received" | "started" | "steered" | "archived") => {
-                self.lock().closed.remove(target);
-            }
-            _ => {}
+        } else if matches!(kind, Some("received" | "started" | "steered" | "archived")) {
+            screen.closed.remove(target);
         }
     }
     pub fn chat_closed(&self, id: &str) -> bool {
@@ -50,5 +76,36 @@ impl SwitchboardTransport {
             Ok(_) => Ok(()),
             Err(error) => Err(crate::fork_question::reason(error).await),
         }
+    }
+}
+
+impl crate::opencode_transport::Screen {
+    pub(crate) fn reserve_reopen(
+        &mut self,
+        target: &SessionRef,
+        command_id: &str,
+    ) -> Result<(), &'static str> {
+        if !self.closed.contains(target) {
+            return Err("This chat is already open.");
+        }
+        if self.relay_lost.is_some() {
+            return Err("The connection is lost. Open the app again.");
+        }
+        if self
+            .reopen_requests
+            .get(target)
+            .and_then(|id| self.core.commands().get(id))
+            .is_some_and(|cmd| {
+                matches!(
+                    cmd.lifecycle,
+                    agstui_driving_core::CommandLifecycle::Submitting
+                ) || crate::prompt_recovery::uncertain(cmd)
+            })
+        {
+            return Err("Still checking whether this chat reopened.");
+        }
+        self.reopen_requests
+            .insert(target.clone(), command_id.into());
+        Ok(())
     }
 }

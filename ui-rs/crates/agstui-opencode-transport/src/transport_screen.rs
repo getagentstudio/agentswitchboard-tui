@@ -26,6 +26,8 @@ pub(crate) struct Screen {
     pub names: crate::session_names::SessionNames,
     pub recovery: PromptRecovery,
     pub forks: HashMap<SessionRef, crate::fork_origin::ForkOrigin>,
+    pub refresh_metadata: Option<SessionRef>,
+    pub reopen_requests: HashMap<SessionRef, String>,
     pub closed: std::collections::HashSet<SessionRef>,
     pub archived: std::collections::HashSet<SessionRef>,
     pub(crate) focus_sequence: u64,

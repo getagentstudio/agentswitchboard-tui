@@ -3,7 +3,7 @@
 use crate::{
     SwitchboardTransport,
     client_catalog::denied,
-    client_selection::{endpoint_program, mode_id, program, selection},
+    client_selection::{endpoint_program, mode_id, program},
     opencode_route_table::{json_response, switch_agent, switch_model},
     opencode_transport::Reply,
 };
@@ -13,7 +13,7 @@ use agentstudio_gateway_contract::session_commands_ext_wire::{
 };
 use agstui_projection::router_reason_words as words;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mode {
@@ -193,13 +193,11 @@ impl SwitchboardTransport {
         };
         let (_, name) = program(caps.agent_program);
         if self.lock().archived.contains(&target) {
-            self.publish_selection(id, &caps);
             return Err(denied(words::ARCHIVED));
         }
         if let ActionAvailability::No(reason) = caps.can.change_settings
             && reason != ActionReason::NotLoaded
         {
-            self.publish_selection(id, &caps);
             return Err(denied(&words::action(reason, name)));
         }
         let call = ClientTool::SessionSettingsChange {
@@ -211,7 +209,6 @@ impl SwitchboardTransport {
         let reply: SettingsChange = match self.router_tool(call, &self.session_mac(&target)).await {
             Ok(reply) => reply,
             Err(reason) => {
-                self.publish_selection(id, &caps);
                 return Err(denied(&reason));
             }
         };
@@ -253,21 +250,6 @@ impl SwitchboardTransport {
         }
         self.refresh_choices(target, true).await;
         Ok(unchanged())
-    }
-    pub(crate) fn publish_selection(
-        &self,
-        id: &str,
-        caps: &agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities,
-    ) {
-        let (agent, model) = selection(caps);
-        self.emit(
-            "session.agent.selected",
-            json!({"sessionID":id,"agent":agent}),
-        );
-        self.emit(
-            "session.model.selected",
-            json!({"sessionID":id,"model":model}),
-        );
     }
 }
 

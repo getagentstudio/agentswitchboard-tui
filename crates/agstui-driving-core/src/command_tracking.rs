@@ -36,14 +36,14 @@ fn command_progress(entry: &TrackedCommand) -> Progress {
             | Outcome::Refused { .. }
             | Outcome::Cancelled
             | Outcome::Read
-            | Outcome::UnknownCommand
             | Outcome::NotTaken { .. } => Progress::Settled,
             Outcome::Waiting | Outcome::InFlight | Outcome::Staging | Outcome::CheckingStatus => {
                 Progress::Active
             }
-            Outcome::Unknown { .. } | Outcome::CannotTellYet | Outcome::Unreachable => {
-                Progress::Pollable
-            }
+            Outcome::UnknownCommand
+            | Outcome::Unknown { .. }
+            | Outcome::CannotTellYet
+            | Outcome::Unreachable => Progress::Pollable,
         },
     }
 }

@@ -72,6 +72,23 @@ impl SwitchboardTransport {
                 .is_some()
         }))
     }
+    pub fn empty_home_catalogs(&self) -> Vec<&'static str> {
+        let state = self.lock();
+        let Some(Ok(options)) = state
+            .selection
+            .home
+            .as_ref()
+            .and_then(|cache| cache.result.get())
+        else {
+            return vec![];
+        };
+        options
+            .agents
+            .iter()
+            .filter(|agent| agent.models.is_empty() && agent.modes.is_empty())
+            .map(|agent| program(agent.agent_program).0)
+            .collect()
+    }
     pub fn start_folder(&self) -> Option<String> {
         let home = self.home_context()?;
         home.folder.or_else(|| {

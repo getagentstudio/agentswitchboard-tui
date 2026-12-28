@@ -19,6 +19,7 @@ pub(crate) fn uncertain(cmd: &TrackedCommand) -> bool {
         Life::UncertainTransport { .. }
             | Life::Wire(
                 Outcome::Unknown { .. }
+                    | Outcome::UnknownCommand
                     | Outcome::CannotTellYet
                     | Outcome::Unreachable
                     | Outcome::Waiting
@@ -32,12 +33,24 @@ fn rejection(cmd: &TrackedCommand) -> Option<String> {
         return None;
     };
     Some(match outcome {
-        Outcome::UnknownCommand => "The gateway has no record of this prompt.".into(),
         Outcome::NotAdmitted => "The prompt wasn't admitted.".into(),
         Outcome::Cancelled => "The prompt was cancelled.".into(),
         Outcome::Refused { reason } => words::command_refused(*reason).into(),
         Outcome::OnRecord { .. } => {
-            let ending = cmd.router_reply.as_ref()?.get("ending")?;
+            let reply = cmd.router_reply.as_ref()?;
+            if reply
+                .pointer("/outcome/standing")
+                .is_some_and(|v| v == "refused")
+            {
+                return Some(
+                    reply
+                        .pointer("/outcome/refusal")
+                        .and_then(serde_json::Value::as_str)
+                        .map(words::refusal)
+                        .unwrap_or_else(|| "The Router refused this prompt.".into()),
+                );
+            }
+            let ending = reply.get("ending")?;
             if ending.get("kind")?.as_str()? != "refused" {
                 return None;
             }
@@ -52,17 +65,21 @@ fn rejection(cmd: &TrackedCommand) -> Option<String> {
 }
 
 fn can_poll(screen: &Screen, args: &Status) -> bool {
+    let reopening = screen.reopen_requests.get(&args.target) == Some(&args.command_id);
     screen.relay_lost.is_none()
         && !screen.archived.contains(&args.target)
         && !screen.attachment.as_ref().is_some_and(|a| {
-            a.target == args.target && (a.projection.revoked() || a.lost_at_ms.is_some())
+            a.target == args.target
+                && (a.projection.revoked() || (!reopening && a.lost_at_ms.is_some()))
         })
         && screen
             .core
             .commands()
             .get(&args.command_id)
             .is_some_and(|c| {
-                c.target == args.target && c.kind == CommandKind::Prompt && uncertain(c)
+                c.target == args.target
+                    && (reopening || c.kind == CommandKind::Prompt)
+                    && uncertain(c)
             })
 }
 

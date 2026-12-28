@@ -36,11 +36,26 @@ fn ordinary_full_fork_also_shows_the_source() {
 fn archive_the_last_chat_returns_home() {
     exercise(Case::Last)
 }
+#[test]
+fn palette_search_cannot_close_an_open_chat_then_reopens_a_closed_one() {
+    exercise(Case::Menu)
+}
+#[test]
+fn a_close_elsewhere_can_be_reopened_with_an_empty_enter() {
+    exercise(Case::Elsewhere)
+}
+#[test]
+fn a_skill_after_close_reopens_before_submit() {
+    exercise(Case::Skill)
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Case {
     Question,
     Background,
     Reopen,
+    Skill,
+    Menu,
+    Elsewhere,
     Refused,
     Archive,
     Source,
@@ -50,7 +65,10 @@ enum Case {
 }
 
 fn exercise(case: Case) {
-    let reopen = matches!(case, Case::Reopen | Case::Refused);
+    let reopen = matches!(
+        case,
+        Case::Reopen | Case::Refused | Case::Menu | Case::Elsewhere | Case::Skill
+    );
     let refuse_reopen = case == Case::Refused;
     let (started, received) = tokio::sync::oneshot::channel();
     let (answer, waiting) = tokio::sync::oneshot::channel();
@@ -68,6 +86,7 @@ fn exercise(case: Case) {
     let (stream, relay) = tokio::io::duplex(65536);
     let calls = Arc::new(std::sync::Mutex::new(TabCalls {
         no_approvals: true,
+        external_close: case == Case::Elsewhere,
         lost_question: (case == Case::Uncertain).then(String::new),
         hold_fork: (case == Case::Background).then_some((started, waiting)),
         refuse_reopen,
@@ -159,17 +178,111 @@ fn exercise(case: Case) {
                     finished.set(true);
                     cx.quit();
                 }
-                0 if reopen && screen.contains("Transcript ses_one") => {
+                0 if case == Case::Menu
+                    && screen.contains("Transcript ses_one")
+                    && tui.local.catalog_ready() =>
+                {
+                    phase = 60;
+                    cx.app().defer(move |cx| {
+                        key(cx.app(), "ctrl+p");
+                        type_text(cx.app(), "open chat again");
+                    });
+                }
+                60 if screen.contains("open chat again") => {
+                    assert!(!screen.contains("Close chat"), "{screen}");
+                    phase = 61;
+                    cx.app().defer(move |cx| key(cx.app(), "enter"));
+                }
+                61 if tui.dialogs.is_open() && screen.contains("open chat again") => {
+                    phase = 62;
+                    cx.app().defer(move |cx| key(cx.app(), "escape"));
+                }
+                62 if !tui.dialogs.is_open() => {
+                    assert!(observed.lock().unwrap().actions.is_empty());
                     phase = 10;
                     cx.app().defer(move |cx| {
                         type_text(cx.app(), "/close");
                         key(cx.app(), "enter");
                     });
                 }
+                0 if case == Case::Elsewhere
+                    && screen.contains("Transcript ses_one")
+                    && tui.local.catalog_ready() =>
+                {
+                    phase = 10;
+                    cx.app().defer(move |cx| {
+                        type_text(cx.app(), "first");
+                        key(cx.app(), "enter");
+                    });
+                }
+                0 if reopen
+                    && screen.contains("Transcript ses_one")
+                    && tui.local.catalog_ready() =>
+                {
+                    phase = 10;
+                    cx.app().defer(move |cx| {
+                        type_text(cx.app(), "/close");
+                        key(cx.app(), "enter");
+                    });
+                }
+                10 if matches!(case, Case::Menu | Case::Elsewhere)
+                    && screen.contains("Enter opens it again.") =>
+                {
+                    phase = if case == Case::Menu { 63 } else { 64 };
+                    let ui = tui;
+                    cx.app().defer(move |cx| {
+                        ui.toasts.dismiss();
+                        if case == Case::Menu {
+                            key(cx.app(), "ctrl+p");
+                            type_text(cx.app(), "open chat again");
+                        } else {
+                            ui.keymap.dispatch("prompt.clear", None);
+                            key(cx.app(), "enter");
+                        }
+                    });
+                }
+                63 if screen.contains("No results found") => {
+                    panic!(
+                        "reopen should be searchable, commands: {:?}",
+                        tui.keymap
+                            .commands()
+                            .iter()
+                            .filter(|c| c.id.contains("reopen") || c.id.contains("close"))
+                            .map(|c| (&c.id, &c.title))
+                            .collect::<Vec<_>>()
+                    );
+                }
+                63 if screen.contains("Open chat again") => {
+                    phase = 64;
+                    cx.app().defer(move |cx| key(cx.app(), "enter"));
+                }
+                64 if !screen.contains("Enter opens it again.")
+                    && observed.lock().unwrap().observations.len() >= 2 =>
+                {
+                    phase = 11;
+                    cx.app().defer(move |cx| {
+                        type_text(
+                            cx.app(),
+                            if case == Case::Skill {
+                                "/echo-tag continue here"
+                            } else {
+                                "continue here"
+                            },
+                        );
+                        key(cx.app(), "enter");
+                    });
+                }
                 10 if screen.contains("Enter opens it again.") => {
                     phase = 11;
                     cx.app().defer(move |cx| {
-                        type_text(cx.app(), "continue here");
+                        type_text(
+                            cx.app(),
+                            if case == Case::Skill {
+                                "/echo-tag continue here"
+                            } else {
+                                "continue here"
+                            },
+                        );
                         key(cx.app(), "enter");
                     });
                 }
@@ -183,7 +296,8 @@ fn exercise(case: Case) {
                     finished.set(true);
                     cx.quit();
                 }
-                11 if observed.lock().unwrap().actions.len() == 3
+                11 if screen.contains("Answer after reopen")
+                    && observed.lock().unwrap().actions.len() == 3
                     && !screen.contains("Enter opens it again.") =>
                 {
                     finished.set(true);
@@ -290,10 +404,23 @@ fn exercise(case: Case) {
                     finished.set(true);
                     cx.quit();
                 }
-                31 if screen.contains("Archive permanently") => {
+                31 if case == Case::Last && screen.contains("Archive this chat?") => {
+                    assert!(screen.contains("It can't go on after that."));
+                    phase = 70;
+                    cx.app().defer(move |cx| key(cx.app(), "escape"));
+                }
+                70 if !tui.dialogs.is_open() => {
+                    assert!(observed.lock().unwrap().actions.is_empty());
+                    assert_eq!(tui.tabs.current(&tui).as_deref(), Some(FIRST));
+                    phase = 71;
+                    cx.app().defer(move |cx| {
+                        type_text(cx.app(), "/archive");
+                        key(cx.app(), "enter");
+                    });
+                }
+                31 | 71 if screen.contains("Archive this chat?") => {
                     phase = 32;
                     cx.app().defer(move |cx| {
-                        key(cx.app(), "down");
                         key(cx.app(), "enter");
                     });
                 }
@@ -363,10 +490,25 @@ fn exercise(case: Case) {
         if case == Case::Archive { 4 } else { 3 }
     );
     if reopen {
-        assert_eq!(calls.actions[0]["kind"], "closeSession");
+        assert_eq!(
+            calls.actions[0]["kind"],
+            if case == Case::Elsewhere {
+                "autoPrompt"
+            } else {
+                "closeSession"
+            }
+        );
+        assert!(calls.pages.len() >= 2 && calls.observations.len() >= 2);
         assert_eq!(calls.actions[1]["kind"], "reopenSession");
         assert_eq!(calls.actions[2]["kind"], "autoPrompt");
-        assert!(calls.actions[2].to_string().contains("continue here"));
+        assert_eq!(
+            calls.actions[2]["parts"][0]["text"],
+            if case == Case::Skill {
+                "/echo-tag continue here"
+            } else {
+                "continue here"
+            }
+        );
         return;
     }
     assert_eq!(calls.action_targets[..3], [FIRST, "ses_two", "ses_two"]);

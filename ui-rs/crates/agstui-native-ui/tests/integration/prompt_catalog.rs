@@ -309,6 +309,7 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
                         | Catalog::Malformed => "Codex · The agent's own choice",
                         Catalog::Refused => "Claude · The agent's own choice",
                         Catalog::Codex => "Codex · Auto",
+                        Catalog::Empty => "Claude · Current Mode",
                         _ => "Claude · Code",
                     };
                     if !screen.contains(expected) {

@@ -125,9 +125,9 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
         (Life::Wire(Outcome::Unreachable), "Offline", "Offline", true),
         (
             Life::Wire(Outcome::UnknownCommand),
-            "Command not found",
-            "Unknown ID",
-            false,
+            "Not known yet: look at the chat before you send it again",
+            "Not known yet",
+            true,
         ),
         (
             Life::Wire(Outcome::NotTaken {

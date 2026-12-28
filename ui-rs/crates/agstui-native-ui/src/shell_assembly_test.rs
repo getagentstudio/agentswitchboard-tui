@@ -230,6 +230,10 @@ struct TabCalls {
     hold_focus: Option<ReplyGate>,
     no_approvals: bool,
     refuse_reopen: bool,
+    closed: bool,
+    external_close: bool,
+    answer_due: bool,
+    reopened: bool,
     lost_question: Option<String>,
     status_asked: usize,
     actions: Vec<serde_json::Value>,
@@ -266,7 +270,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             assert_eq!(session(), SECOND);
             assert_eq!(args["commandId"], calls.lost_question.as_deref().unwrap());
             calls.status_asked += 1;
-            json!({"commandId":args["commandId"],"outcome":{"kind":"unknownCommand"}})
+            json!({"commandId":args["commandId"],"outcome":{"kind":"notAdmitted"}})
         }
         "session_command_submit" if calls.no_approvals => {
             let request = &args["request"];
@@ -282,11 +286,28 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             }
             let ending = match action["kind"].as_str().unwrap() {
                 "archiveSession" => json!({"kind":"archived","eventNumber":4}),
-                "closeSession" => json!({"kind":"closed","eventNumber":1}),
+                "closeSession" => {
+                    calls.closed = true;
+                    json!({"kind":"closed","eventNumber":1})
+                }
+                "autoPrompt" if calls.external_close || calls.closed => {
+                    calls.external_close = false;
+                    calls.closed = true;
+                    json!({"kind":"refused","reason":"sessionClosed"})
+                }
+                "autoPrompt" if calls.reopened => {
+                    calls.answer_due = true;
+                    json!({"kind":"received"})
+                }
                 "reopenSession" if calls.refuse_reopen => {
                     json!({"kind":"refused","reason":"turnEnded"})
                 }
-                "reopenSession" => json!({"kind":"reopened","eventNumber":2}),
+                "reopenSession" => {
+                    assert!(calls.closed);
+                    calls.closed = false;
+                    calls.reopened = true;
+                    json!({"kind":"reopened","eventNumber":2})
+                }
                 "forkSession" => json!({"kind":"forked","child":{"sessionId":SECOND}}),
                 "renameSession" => json!({"kind":"renamed","title":action["title"]}),
                 "autoPrompt" => json!({"kind":"received"}),
@@ -319,6 +340,9 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
                 .push(args["operationId"].as_str().unwrap().into());
             return "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".into();
         }
+        "events_observe" if calls.closed => {
+            json!({"mcpResult":"error","kind":"unavailable","message":"chat closed"})
+        }
         "events_observe" => {
             calls.observations.push(session().into());
             let event =
@@ -341,56 +365,9 @@ fn tab_json(rpc: &serde_json::Value, result: serde_json::Value) -> String {
     )
 }
 
-async fn serve_tabs(mut relay: tokio::io::DuplexStream, calls: Arc<std::sync::Mutex<TabCalls>>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut requests = std::collections::HashMap::<u32, Vec<u8>>::new();
-    while let Ok(id) = relay.read_u32_le().await {
-        let op = relay.read_u8().await.unwrap();
-        let mut chunk = vec![0; usize::try_from(relay.read_u32_le().await.unwrap()).unwrap()];
-        relay.read_exact(&mut chunk).await.unwrap();
-        if op != 2 {
-            continue;
-        }
-        let request = requests.entry(id).or_default();
-        request.extend(chunk);
-        let Some(offset) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
-            continue;
-        };
-        let Ok(rpc) = serde_json::from_slice(&request[offset + 4..]) else {
-            continue;
-        };
-        requests.remove(&id);
-        let (reply, paused) = {
-            let mut calls = calls.lock().unwrap();
-            let reply = tab_response(&rpc, &mut calls);
-            let paused = match rpc["params"]["name"].as_str() {
-                Some("session_command_submit") if calls.actions.len() == 1 => {
-                    calls.hold_fork.take()
-                }
-                Some("session_create") => calls.hold_create.take(),
-                Some("session_start_options") => calls.hold_options.take(),
-                Some("session_focus") => calls.hold_focus.take(),
-                _ => None,
-            };
-            (reply, paused)
-        };
-        if let Some((started, resume)) = paused {
-            let _ = started.send(());
-            let _ = resume.await;
-        }
-        let mut frame = id.to_le_bytes().to_vec();
-        frame.push(2);
-        frame.extend(u32::try_from(reply.len()).unwrap().to_le_bytes());
-        frame.extend(reply.as_bytes());
-        if !reply.contains("text/event-stream") {
-            frame.extend(id.to_le_bytes());
-            frame.extend([3, 0, 0, 0, 0]);
-        }
-        if relay.write_all(&frame).await.is_err() {
-            break;
-        }
-    }
-}
+#[path = "tab_relay_test.rs"]
+mod tab_relay;
+use tab_relay::serve_tabs;
 
 #[test]
 fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {

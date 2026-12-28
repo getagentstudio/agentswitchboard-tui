@@ -67,9 +67,10 @@ impl SwitchboardTransport {
         (state.relay_lost.is_none()
             && state.generation == generation
             && &active.target == target
+            && !state.closed.contains(target)
             && !state.archived.contains(target)
             && !active.projection.revoked())
-        .then_some(active.lost_at_ms.is_some())
+        .then_some(active.lost_at_ms.is_some() || active.reopening)
     }
 
     pub(crate) async fn recover_page(
@@ -167,6 +168,7 @@ impl SwitchboardTransport {
                             | CommandLifecycle::Wire(
                                 Outcome::Unknown { .. }
                                     | Outcome::Unreachable
+                                    | Outcome::UnknownCommand
                                     | Outcome::CannotTellYet
                                     | Outcome::Waiting
                                     | Outcome::InFlight

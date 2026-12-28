@@ -2,6 +2,9 @@ use super::{Cursor, FixtureSessionSource, SessionSourceError, Value, json};
 use agentstudio_gateway_contract::observation_records::TranscriptEvent;
 use std::sync::atomic::Ordering;
 impl FixtureSessionSource {
+    pub(in crate::fixture) fn closed(&self) -> bool {
+        self.driving.closed.load(Ordering::Acquire)
+    }
     pub(super) fn change_chat_state(
         &self,
         kind: &str,
@@ -31,6 +34,7 @@ impl FixtureSessionSource {
             }
             _ => {
                 self.driving.closed.store(true, Ordering::Release);
+                let _ = self.live.send(super::super::FixtureUpdate::LinkLost);
                 "closed"
             }
         };

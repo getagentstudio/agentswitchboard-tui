@@ -131,7 +131,7 @@ pub(crate) fn agent_label(agent: AgentProgram, modes: &[AgentMode], mode: &str) 
         modes
             .iter()
             .find(|m| m.id == mode)
-            .map_or(mode, |m| m.name.as_str())
+            .map_or("Current mode", |m| m.name.as_str())
     };
     let mut chars = label.chars();
     let first = chars
@@ -165,11 +165,11 @@ pub(crate) fn mode_id<'a>(
 pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
     let (id, _) = program(caps.agent_program);
     let current = &caps.current;
-    let model = if caps.models.is_empty() {
-        "default"
-    } else {
-        current.model.as_deref().unwrap_or("default")
-    };
+    let model = current
+        .model
+        .as_deref()
+        .filter(|id| caps.models.iter().any(|m| m.id == *id))
+        .unwrap_or("default");
     (
         agent_label(
             caps.agent_program,

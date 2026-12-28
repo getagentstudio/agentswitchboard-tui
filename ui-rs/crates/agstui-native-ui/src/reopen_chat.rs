@@ -5,12 +5,31 @@ use opentui::keymap::{Binding, Condition, Disposer, Layer};
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 fn in_closed_editor(ui: &Tui, source: &SwitchboardTransport) -> bool {
-    !ui.dialogs.is_open()
-        && ui.keymap.mode() == "base"
-        && matches!(&*ui.route(),Route::Session{id} if source.chat_closed(id.as_str()))
-        && ui.textarea.borrow().as_ref().is_some_and(|field| {
-            !field.text().starts_with('/') && ui.app.focused().is_some_and(|focus| focus.is(field))
-        })
+    let Route::Session { id } = &*ui.route() else {
+        return false;
+    };
+    if ui.dialogs.is_open()
+        || !matches!(ui.keymap.mode().as_str(), "base" | "autocomplete")
+        || !source.chat_closed(id.as_str())
+    {
+        return false;
+    }
+    let Some(field) = ui.textarea.borrow().clone() else {
+        return false;
+    };
+    if !ui.app.focused().is_some_and(|focus| focus.is(&field)) {
+        return false;
+    }
+    let text = field.text();
+    let Some(name) = crate::slash_commands::slash_name(&text) else {
+        return true;
+    };
+    // Local commands still own their own Enter. An offered skill is a prompt.
+    source.offers_slash(id.as_str(), name) == Some(true)
+        && !matches!(
+            name,
+            "compact" | "fork" | "btw" | "new" | "clear" | "close" | "archive"
+        )
 }
 
 pub(super) fn bind(tui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
@@ -30,7 +49,11 @@ pub(super) fn bind(tui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
             return;
         };
         if opening.replace(true) {
+            ui.toasts.error("This chat is already opening.");
             return;
+        }
+        if ui.keymap.mode() == "autocomplete" {
+            ui.keymap.dispatch("prompt.autocomplete.hide", None);
         }
         let pending = opening.clone();
         let id = id.to_string();

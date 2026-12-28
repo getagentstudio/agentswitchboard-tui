@@ -11,7 +11,10 @@ pub(super) fn label(lifecycle: &Life, compact: bool) -> &'static str {
             Outcome::Unknown { .. } => ("Status unknown", "Unknown"),
             Outcome::CannotTellYet => ("Not known yet", "Not known yet"),
             Outcome::Unreachable => ("Offline", "Offline"),
-            Outcome::UnknownCommand => ("Command not found", "Unknown ID"),
+            Outcome::UnknownCommand => (
+                "Not known yet: look at the chat before you send it again",
+                "Not known yet",
+            ),
             Outcome::NotTaken { .. } => ("Not sent", "Not sent"),
             Outcome::OnRecord { .. } => ("Ready", "Ready"),
             Outcome::NotAdmitted => ("Session not admitted", "Not admitted"),
@@ -38,7 +41,12 @@ pub(super) fn pollable(lifecycle: &Life) -> bool {
     matches!(
         lifecycle,
         Life::UncertainTransport { .. }
-            | Life::Wire(Outcome::Unknown { .. } | Outcome::CannotTellYet | Outcome::Unreachable)
+            | Life::Wire(
+                Outcome::UnknownCommand
+                    | Outcome::Unknown { .. }
+                    | Outcome::CannotTellYet
+                    | Outcome::Unreachable
+            )
     )
 }
 

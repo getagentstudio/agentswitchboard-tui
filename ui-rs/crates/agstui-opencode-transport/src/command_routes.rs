@@ -314,6 +314,7 @@ impl SwitchboardTransport {
                 SessionCommandOutcome::Refused { reason } => words::command_refused(reason).into(),
                 SessionCommandOutcome::NotTaken { reason } => words::not_taken(reason, &mac),
                 SessionCommandOutcome::Unknown { .. }
+                | SessionCommandOutcome::UnknownCommand
                 | SessionCommandOutcome::CannotTellYet
                 | SessionCommandOutcome::Unreachable => words::UNKNOWN_OUTCOME.into(),
                 _ => result

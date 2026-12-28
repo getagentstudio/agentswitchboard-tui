@@ -246,7 +246,7 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
             assert!(paused.contains(if trigger == "refresh" {
                 "Refreshing approvals"
             } else {
-                "Approvals paused"
+                "The connection is lost."
             }));
             for key in ["[a]", "[w]", "[d]", "[r]"] {
                 assert!(!paused.contains(key));

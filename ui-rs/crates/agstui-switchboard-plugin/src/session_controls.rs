@@ -26,8 +26,6 @@ const ARCHIVE: &str = "switchboard.archive";
 const COMMANDS: [(&str, &str); 11] = [
     (WAITING, "Waiting prompts"),
     (REOPEN, "Open chat again"),
-    (CLOSE, "Close chat (you can open it again)"),
-    (ARCHIVE, "Archive chat (it can't go on after that)"),
     (REWIND, "Undo Switchboard message"),
     (SEND, "Send queued prompt now"),
     (DELETE, "Delete queued prompt"),
@@ -35,6 +33,8 @@ const COMMANDS: [(&str, &str); 11] = [
     (RESUME, "Resume queue"),
     (RENAME, "Rename Switchboard session"),
     (FORK, "Ask a question in a new chat (/btw)"),
+    (CLOSE, "Close chat"),
+    (ARCHIVE, "Archive chat"),
 ];
 
 fn sendable(entry: &WaitingPromptSummary) -> bool {
@@ -106,6 +106,12 @@ fn reason(entry: &WaitingPromptSummary, paused: Option<QueuePauseReason>) -> Opt
         })
 }
 fn bar(active: &ActiveSession, width: u16) -> Render {
+    if active.closed && !active.archived && !active.relay_closed {
+        return Render::Show(Node::text([Span::new(
+            "This chat is closed. Enter opens it again.",
+        )
+        .bold()]));
+    }
     let count = active.waiting_prompts.len();
     if count == 0 && active.unreadable_waiting.is_none() {
         return Render::Hide;
@@ -231,10 +237,10 @@ async fn request(cx: &Cx, active: &ActiveSession, name: &str, title: &str) -> Op
             let choice = cx
                 .select(
                     Select::ask(
-                        "Archive this session permanently?",
+                        "Archive this chat? It can't go on after that.",
                         vec![
+                            SelectOption::new("Archive", "archive"),
                             SelectOption::new("Cancel", "cancel"),
-                            SelectOption::new("Archive permanently", "archive"),
                         ],
                     )
                     .filterless(),

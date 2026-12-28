@@ -35,6 +35,7 @@ pub(crate) struct Attachment {
     /// When this attachment opened: the time shown for saved rows that report none.
     pub opened_at_ms: u64,
     pub approval_slow: bool,
+    pub reopening: bool,
     pub router_unreachable: bool,
     pub lost_at_ms: Option<u64>,
     /// One queued wake behind any in-flight read. Installed at the follow cut.
@@ -76,6 +77,7 @@ impl Attachment {
             unavailable_reason: None,
             opened_at_ms,
             approval_slow: false,
+            reopening: false,
             router_unreachable: false,
             lost_at_ms: None,
             approval_wake: None,

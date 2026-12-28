@@ -117,9 +117,13 @@ fn recoverable<'a>(
             })
         }
         Life::Submitting
-        | Life::Wire(Outcome::Waiting | Outcome::Staging | Outcome::InFlight | Outcome::Read) => {
-            false
-        }
+        | Life::Wire(
+            Outcome::Waiting
+            | Outcome::Staging
+            | Outcome::InFlight
+            | Outcome::Read
+            | Outcome::UnknownCommand,
+        ) => false,
         _ => true,
     };
     command.returned_text.as_deref().filter(|_| failed)
@@ -202,6 +206,9 @@ impl<'a> Controls<'a> {
     }
 
     fn actions(&self) -> Render {
+        if self.active.closed && !self.active.relay_closed {
+            return Render::Hide;
+        }
         let mut rows = Vec::new();
         if let Some(ms) = self.active.lost_at_ms {
             rows.extend(if self.active.router_unreachable {
@@ -216,12 +223,6 @@ impl<'a> Controls<'a> {
             } else {
                 loss_rows(ms, self.active.relay_closed)
             });
-        }
-        if self.active.closed && !self.active.archived {
-            rows.push(Node::text([Span::new(
-                "This chat is closed. Enter opens it again.",
-            )
-            .bold()]));
         }
         if let Some(label) = self.approval_label() {
             rows.push(
@@ -468,7 +469,15 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         } else if let Some(line) = home.state().prompt_wait_line(None, read.info().size.0) {
             Render::Show(Node::text([Span::new(line).bold()]))
         } else if let Some(label) = screen.start_location {
-            Render::Show(Node::text([Span::new(label)]))
+            let mut rows=vec![Node::text([Span::new(label)])];
+            if read.model().is_some_and(|m|screen.empty_home_catalogs.contains(&m.provider_id.as_str())){
+                let words="Models and modes appear after the first chat. Until then the agent uses its own.";
+                if read.info().size.0<84{
+                    rows.push(Node::text([Span::new("Models and modes appear after the first chat.")]));
+                    rows.push(Node::text([Span::new("Until then the agent uses its own.")]));
+                }else{rows.push(Node::text([Span::new(words)]));}
+            }
+            Render::Show(Node::column(rows))
         } else {
             Render::Hide
         }

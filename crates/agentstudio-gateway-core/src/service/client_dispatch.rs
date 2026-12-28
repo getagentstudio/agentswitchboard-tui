@@ -15,10 +15,15 @@ use tokio_util::sync::CancellationToken;
 // can lower this ceiling and are checked by the Router at admission.
 const MAX_ENCODED_BYTES: u64 = 64 * 1024 * 1024;
 
+pub(super) struct ClientAccess<'a> {
+    pub scope: &'a GatewayScope,
+    pub extension: Option<&'a dyn crate::session::session_workspace_ext::SessionWorkspaceExtSource>,
+    pub catalog: &'a super::start_catalog::StartCatalog,
+}
+
 pub(super) async fn dispatch(
     source: &impl SessionSource,
-    scope: &GatewayScope,
-    extension: Option<&dyn crate::session::session_workspace_ext::SessionWorkspaceExtSource>,
+    access: ClientAccess<'_>,
     id: RequestId,
     name: &str,
     arguments: &str,
@@ -29,6 +34,12 @@ pub(super) async fn dispatch(
     else {
         return refusal(EnvelopeCode::InvalidFrame);
     };
+    let ClientAccess {
+        scope,
+        extension,
+        catalog,
+    } = access;
+    let mut machine = None;
     let permitted = match &tool {
         Tool::SessionStartOptions {
             endpoint,
@@ -37,11 +48,10 @@ pub(super) async fn dispatch(
             if !uuid_v7(workspace_id) {
                 return refusal(EnvelopeCode::InvalidFrame);
             }
-            extension
-                .and_then(|ext| {
-                    super::workspace_dispatch::start_machine(scope, ext, endpoint, workspace_id)
-                })
-                .is_some()
+            machine = extension.and_then(|ext| {
+                super::workspace_dispatch::start_machine(scope, ext, endpoint, workspace_id)
+            });
+            machine.is_some()
         }
         _ => tool
             .target()
@@ -139,6 +149,10 @@ pub(super) async fn dispatch(
             {
                 return refusal(EnvelopeCode::ProtocolError);
             }
+            let reply = match machine {
+                Some(mac) => catalog.fill(mac, reply),
+                None => reply,
+            };
             encode_tool_response(id, reply, false)
         }
         Err(error) => encode_source_error(id, error),
