@@ -409,7 +409,7 @@ fn displayed_output(text: &ProjectedBoundedText, finished: bool) -> Option<Strin
     } else {
         raw
     };
-    with_cut_note(text, words)
+    with_cut_note(text, words.trim_end())
 }
 
 fn reported(text: &ProjectedBoundedText) -> Option<String> {

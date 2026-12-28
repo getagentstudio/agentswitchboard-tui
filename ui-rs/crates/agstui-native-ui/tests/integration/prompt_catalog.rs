@@ -85,8 +85,14 @@ impl relay_server::Script for Scenario {
             "session_settings_change" => {
                 assert!(self.sent.is_empty() && !self.changed);
                 match self.catalog {
-                    Catalog::Model => assert_eq!(args["model"], "opus"),
-                    Catalog::Effort => assert_eq!(args["effort"], "high"),
+                    Catalog::Model => assert_eq!(
+                        args,
+                        &json!({"target":{"sessionId":relay_server::SESSION,"endpoint":endpoint()},"model":"opus","mode":null})
+                    ),
+                    Catalog::Effort => assert_eq!(
+                        args,
+                        &json!({"target":{"sessionId":relay_server::SESSION,"endpoint":endpoint()},"model":null,"mode":null,"effort":"high"})
+                    ),
                     _ => panic!("unexpected settings change"),
                 }
                 self.changed = true;

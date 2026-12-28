@@ -34,6 +34,7 @@ fn oversized_full_result_falls_back_only_when_its_items_were_emitted() {
         waiting_details: true,
         turn_events: true,
         items: vec![emitted_record.clone()],
+        visible_count: 1,
         size: 300_000,
         position: Some(cursor),
     };
@@ -240,5 +241,148 @@ async fn live_piece_budget_includes_every_sse_framing_byte() {
             assert!(next.json_data.contains("resultLimitReached"));
             assert!(frames.next().await.is_none());
         }
+    }
+}
+
+fn legacy_stream(
+    source: Vec<SessionObservation>,
+    max_events: usize,
+    max_bytes: usize,
+) -> ObservationFrameStream {
+    encode_observation(
+        Box::pin(stream::iter(source)),
+        CancellationToken::new(),
+        RequestId::Integer(1),
+        fixture_target(),
+        ObservationLimits {
+            waiting_details: false,
+            turn_events: false,
+            max_events,
+            max_bytes,
+        },
+        Arc::new(crate::manual_clock_test::ManualLinkClock::at_unix_ms(0)),
+        Arc::new(crate::ports::diagnostic_sink::NoopDiagnosticSink),
+    )
+}
+
+fn position(sequence: u64) -> Cursor {
+    Cursor { epoch: 1, sequence }
+}
+
+fn visible_record() -> OrderedRecord {
+    OrderedRecord {
+        sequence: 1,
+        event: TranscriptEvent::ReceiptStep,
+    }
+}
+
+fn legacy_history() -> Vec<SessionObservation> {
+    vec![
+        SessionObservation::History {
+            cursor: position(1),
+            record: visible_record(),
+        },
+        SessionObservation::History {
+            cursor: position(2),
+            record: OrderedRecord {
+                sequence: 2,
+                event: TranscriptEvent::TurnBaseline { open_turn_id: None },
+            },
+        },
+        SessionObservation::SnapshotEnd(position(2)),
+    ]
+}
+
+#[tokio::test]
+async fn hidden_history_and_live_hints_leave_both_legacy_limits_intact() {
+    let exact = serde_json::to_vec(&visible_record()).unwrap().len();
+    for (events, bytes) in [(1, usize::MAX), (usize::MAX, exact)] {
+        let mut source = legacy_history();
+        source.extend((3..1003).map(|sequence| SessionObservation::Live {
+            cursor: position(sequence),
+            record: OrderedRecord {
+                sequence,
+                event: TranscriptEvent::ApprovalsChanged,
+            },
+        }));
+        source.push(SessionObservation::Ended(EndReason::Completed));
+
+        let frames = legacy_stream(source, events, bytes)
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            frames.iter().map(|f| f.event).collect::<Vec<_>>(),
+            ["item", "snapshotEnd", "ended"]
+        );
+        assert_eq!(
+            frames[1].json_data,
+            r#"{"cursor":{"epoch":"1","sequence":"1"}}"#
+        );
+    }
+    for (events, bytes) in [(0, exact), (1, exact - 1)] {
+        let mut frames = legacy_stream(legacy_history(), events, bytes);
+        assert_eq!(frames.next().await.unwrap().event, "result");
+        assert!(frames.next().await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn legacy_gaps_resume_at_the_last_visible_record() {
+    for ending in [
+        SessionObservation::Gap {
+            cursor: position(4),
+            reason: GapReason::EventTooLarge,
+        },
+        SessionObservation::Gap {
+            cursor: position(3),
+            reason: GapReason::Lag,
+        },
+        SessionObservation::Gap {
+            cursor: position(2),
+            reason: GapReason::Epoch,
+        },
+        SessionObservation::Result {
+            epoch: 1,
+            reason: ResultReason::DeadlineReached,
+            records: vec![large_record(4, "a")],
+        },
+    ] {
+        let mut source = legacy_history();
+        source.push(SessionObservation::Live {
+            cursor: position(3),
+            record: OrderedRecord {
+                sequence: 3,
+                event: TranscriptEvent::ApprovalsChanged,
+            },
+        });
+        source.push(ending);
+        let frames = legacy_stream(source, 10, 1024).collect::<Vec<_>>().await;
+        let gap = frames.last().unwrap();
+        assert_eq!(gap.event, "gap");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&gap.json_data).unwrap()["cursor"],
+            serde_json::json!({"epoch":"1","sequence":"1"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_hidden_only_snapshot_and_gap_share_sequence_zero() {
+    let mut source = legacy_history();
+    source.remove(0);
+    source.push(SessionObservation::Gap {
+        cursor: position(3),
+        reason: GapReason::EventTooLarge,
+    });
+    let frames = legacy_stream(source, 1, 1).collect::<Vec<_>>().await;
+    assert_eq!(
+        frames.iter().map(|f| f.event).collect::<Vec<_>>(),
+        ["snapshotEnd", "gap"]
+    );
+    for frame in frames {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&frame.json_data).unwrap()["cursor"],
+            serde_json::json!({"epoch":"1","sequence":"0"})
+        );
     }
 }

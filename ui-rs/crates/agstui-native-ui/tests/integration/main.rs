@@ -22,6 +22,7 @@ mod reconnect_history;
 mod relay_server;
 mod scripted_gateway;
 mod selection_recovery;
+mod selection_relay;
 mod turn_footer;
 mod watched_turn;
 mod native_shell {

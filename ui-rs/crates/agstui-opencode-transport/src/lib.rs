@@ -16,6 +16,7 @@ mod client_catalog;
 mod client_dispatch;
 mod client_selection;
 mod command_routes;
+mod effort_draft;
 mod execution_record;
 mod fd3_gateway_backend;
 mod fd3_http_client;

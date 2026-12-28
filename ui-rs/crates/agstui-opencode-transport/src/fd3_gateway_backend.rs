@@ -6,7 +6,7 @@ use agentstudio_gateway_contract::session_command_wire::{
     SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
+    ClientTool, SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
@@ -245,12 +245,16 @@ impl GatewayBackendPort for Fd3GatewayBackend {
     ) -> BoxFuture<'_, Result<SessionCreateReply, BackendError>> {
         Box::pin(async move { self.call("session_create", args).await })
     }
-    fn client_tool(
-        &self,
-        tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
-    ) -> BoxFuture<'_, Result<Value, BackendError>> {
+    fn client_tool(&self, tool: ClientTool) -> BoxFuture<'_, Result<Value, BackendError>> {
         Box::pin(async move {
-            let call = serde_json::to_value(tool).map_err(transport)?;
+            let omit_effort =
+                matches!(tool, ClientTool::SessionSettingsChange { effort: None, .. });
+            let mut call = serde_json::to_value(tool).map_err(transport)?;
+            if omit_effort
+                && let Some(arguments) = call.get_mut("arguments").and_then(Value::as_object_mut)
+            {
+                arguments.remove("effort");
+            }
             let name = call
                 .get("tool")
                 .and_then(Value::as_str)

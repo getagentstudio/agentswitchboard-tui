@@ -40,6 +40,7 @@ pub struct Backend {
     pub page_calls: AtomicUsize,
     pub first_approval_release: Option<tokio::sync::Notify>,
     pub approval_calls: AtomicUsize,
+    pub settings_reply: Mutex<Option<serde_json::Value>>,
     pub catalog_reads: AtomicUsize,
     pub catalog_override:
         Mutex<Option<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>>,
@@ -412,8 +413,8 @@ impl GatewayBackendPort for Backend {
                 ClientTool::SessionStartOptions { endpoint, .. } => Ok(
                     json!({"agents":[{"agentProgram":"claude","endpoint":endpoint,"modes":[{"id":"code","name":"code"},{"id":"plan","name":"plan"}],"models":[],"catalogue":"lastSeen"}],"folders":["/demo"],"foldersTruncated":false}),
                 ),
-                ClientTool::SessionSettingsChange { mode, effort, .. } => Ok(
-                    json!({"current":{"model":"a","mode":mode,"effort":effort},"applied":{"mode":mode,"effort":effort}}),
+                ClientTool::SessionSettingsChange { mode, effort, .. } => Ok(self.settings_reply.lock().unwrap().take().unwrap_or_else(||
+                    json!({"current":{"model":"a","mode":mode,"effort":effort},"applied":{"mode":mode,"effort":effort}})),
                 ),
                 _ => Err(offline()),
             }

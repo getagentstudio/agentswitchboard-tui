@@ -37,6 +37,7 @@ struct Peer {
     proxy: AppProxy,
     pages: usize,
     watches: usize,
+    choices: super::selection_relay::Peer,
 }
 impl relay_server::Script for Peer {
     fn take_hold(&mut self) -> bool {
@@ -57,7 +58,7 @@ impl relay_server::Script for Peer {
             return Some(json!({"status":"ready","items":[]}));
         }
         if name != "session_read_page" {
-            return None;
+            return self.choices.reply(name, args);
         }
         self.pages += 1;
         let first = self.pages == 1;
@@ -84,6 +85,7 @@ fn reconnect_never_draws_two_histories_in_a_native_frame() {
             proxy,
             pages: 0,
             watches: 0,
+            choices: super::selection_relay::Peer::new(super::selection_relay::Choice::Open),
         };
         relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
         peer
@@ -108,16 +110,29 @@ fn reconnect_never_draws_two_histories_in_a_native_frame() {
         None,
         |tui: &Rc<Tui>| {
             let mut phase = 0;
+            let weak = tui.weak();
+            let _watchdog = tui
+                .app
+                .set_timeout(std::time::Duration::from_secs(5), |cx| {
+                    let frame = cx.app().capture().unwrap();
+                    for y in 0..frame.height {
+                        eprintln!("{}", frame.row(y));
+                    }
+                    cx.quit();
+                });
             tui.app.on_headless_frame(move |cx, frame| {
                 let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
                 if screen.contains(REPLACEMENT) {
                     assert!(!screen.contains("Message #"), "mixed histories: {screen}");
-                    assert_eq!(phase, 4);
-                    if !screen.contains(BANNER) {
-                        seen.set(true);
-                        cx.quit();
+                    assert!(phase >= 4);
+                    if phase == 4 && !screen.contains(BANNER) && screen.contains("high") {
+                        phase += 1;
+                        let tui = weak.upgrade().unwrap();
+                        cx.app().defer(move |_| {
+                            tui.keymap.dispatch("variant.list", None);
+                        });
+                        return;
                     }
-                    return;
                 }
                 let keys: &[&str] = match phase {
                     0 if screen.contains("Native test") => &["enter"],
@@ -130,6 +145,16 @@ fn reconnect_never_draws_two_histories_in_a_native_frame() {
                         &["ctrl+p", "r", "e", "c", "o", "n", "n", "e", "c", "t"]
                     }
                     3 if screen.matches("Reconnect").count() > 1 => &["enter"],
+                    5 if screen.contains("Select variant") => &["escape"],
+                    6 if screen.contains(REPLACEMENT) && !screen.contains("Select variant") => {
+                        assert!(screen.contains("high"), "{screen}");
+                        &["g", "o", "enter"]
+                    }
+                    7 if screen.contains("Ready") && screen.contains(REPLACEMENT) => {
+                        seen.set(true);
+                        cx.quit();
+                        return;
+                    }
                     _ => return,
                 };
                 phase += 1;
@@ -145,5 +170,6 @@ fn reconnect_never_draws_two_histories_in_a_native_frame() {
     assert_eq!(result, Ok(()));
     let peer = server.join().unwrap();
     assert_eq!((peer.pages, peer.watches), (2, 2));
+    assert_eq!(peer.choices.prompts, 1);
     assert!(done.get());
 }

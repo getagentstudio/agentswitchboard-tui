@@ -30,6 +30,20 @@ async fn repeated_choices_cost_no_call_and_a_mode_and_effort_change_cost_one() {
             .status,
         204
     );
+    for variant in [None, Some("high")] {
+        assert_eq!(
+            t.draft_variant(
+                "ses_demo",
+                "claude",
+                "a",
+                "Claude · Plan",
+                &["high".into()],
+                variant
+            )
+            .as_deref(),
+            variant
+        );
+    }
     let model = json!({"model":{"providerID":"claude","id":"a","variant":"high"}});
     assert_eq!(
         send(&t, "session/ses_demo/model", Some(model)).await.status,

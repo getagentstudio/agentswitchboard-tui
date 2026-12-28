@@ -34,7 +34,7 @@ fn unwraps_only_the_outer_lines_of_a_single_complete_result() {
 }
 
 #[test]
-fn ordinary_output_and_partial_or_multiple_blocks_keep_every_byte() {
+fn plain_partial_and_multiple_blocks_keep_their_content_except_trailing_space() {
     for raw in [
         "plain output  \n",
         "before\n```\nwords\n```\nafter",
@@ -53,7 +53,7 @@ fn ordinary_output_and_partial_or_multiple_blocks_keep_every_byte() {
     ] {
         assert_eq!(
             displayed_output(&output(raw), true).as_deref(),
-            Some(raw),
+            Some(raw.trim_end()),
             "{raw:?}"
         );
     }
@@ -71,5 +71,22 @@ fn no_reinterpretation_while_running_or_when_the_result_was_cut() {
     assert_eq!(
         displayed_output(&value, true),
         Some(format!("{raw}\n[output cut; 100 bytes in full]"))
+    );
+}
+
+#[test]
+fn output_ends_at_the_last_content_line_even_before_a_cut_note() {
+    for raw in ["  hello\n\nworld\n", "```sh\n  hello\n\nworld  \n\n```\n"] {
+        assert_eq!(
+            displayed_output(&output(raw), true).as_deref(),
+            Some("  hello\n\nworld")
+        );
+    }
+    let mut cut = output("hello\n");
+    cut.cut = true;
+    cut.full_bytes = Some(123);
+    assert_eq!(
+        displayed_output(&cut, true).as_deref(),
+        Some("hello\n[output cut; 123 bytes in full]")
     );
 }

@@ -1,102 +1,13 @@
 //! Selection refusals and retry through the real editor and FD 3.
 use super::relay_server::{self, WORKSPACE};
+use super::selection_relay::{Choice, Peer};
 use agentstudio_test_support::ManualLinkClock;
 use agstui_native_ui::{CliOptions, run_with_stream};
 use opentui::{
     app::App,
     input::{Event, KeyEvent},
 };
-use serde_json::{Value, json};
 use std::{cell::Cell, os::unix::net::UnixStream, rc::Rc, sync::Arc, time::Duration};
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Choice {
-    Mode,
-    AmbiguousAgent,
-    Model,
-    Effort,
-    Default,
-    OfferedDefault,
-    ReportedDefault,
-    Legacy,
-}
-struct Peer {
-    choice: Choice,
-    settings: usize,
-    prompts: usize,
-}
-impl relay_server::Script for Peer {
-    fn take_hold(&mut self) -> bool {
-        false
-    }
-    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
-        let effort = if self.choice == Choice::ReportedDefault
-            || (self.choice == Choice::OfferedDefault && self.settings > 0)
-        {
-            "default"
-        } else {
-            "high"
-        };
-        let current = json!({"model":"sonnet-id","mode":"code","effort":effort});
-        let all = ["default", "low", "medium", "high", "xhigh", "max"];
-        let efforts = if self.choice == Choice::Default {
-            &all[1..]
-        } else {
-            &all[..]
-        };
-        // Two distinct mode IDs have the same displayed name. The agent
-        // switch must refuse before the model step can contact the Router.
-        let mut modes = vec![
-            json!({"id":"code","name":"Code"}),
-            json!({"id":"plan","name":"Plan"}),
-        ];
-        if self.choice == Choice::AmbiguousAgent {
-            modes.push(json!({"id":"other","name":"Plan"}));
-        }
-        match name {
-            "session_approvals_list" => Some(json!({"status":"ready","items":[]})),
-            "session_capabilities" if self.choice == Choice::Legacy => Some(
-                json!({"status":"ready","capabilities":{"agentName":"Claude","agentVersion":"1","agentProgram":"claude","remoteWorkingDirectory":"/demo","supportsCreate":true,"supportsEffortInPrompt":true,"supportsSkills":false,"supportsSlashCommands":false,"supportsFileSearch":false,"supportsAttachments":false,"supportsStructuredStaging":false}}),
-            ),
-            "session_capabilities" => Some(
-                json!({"agentProgram":"claude","state":"loaded","workingDirectory":"/demo","current":current,
-                "models":[{"id":"sonnet-id","name":"Sonnet 4","efforts":efforts},{"id":"opus-id","name":"Opus","efforts":efforts}],
-                "modes":modes,"skills":[],"commands":[],
-                "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
-                "can":{"changeSettings":{"yes":true},"attach":{"yes":true},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}}),
-            ),
-            "session_settings_change" => {
-                self.settings += 1;
-                assert_eq!(self.settings, 1);
-                if self.choice == Choice::OfferedDefault {
-                    assert_eq!(args["effort"], "default");
-                    assert!(args["model"].is_null());
-                    return Some(
-                        json!({"current":{"model":"sonnet-id","mode":"code","effort":"default"},"applied":{"effort":"default"}}),
-                    );
-                }
-                let (field, value) = match self.choice {
-                    Choice::Mode => ("mode", "plan"),
-                    Choice::Model => ("model", "opus-id"),
-                    Choice::Effort => ("effort", "low"),
-                    _ => panic!("unexpected change"),
-                };
-                assert_eq!(args[field], value);
-                Some(
-                    json!({"current":current,"applied":{},"refused":{"setting":field,"reason":"agentRefused","detail":""}}),
-                )
-            }
-            "session_command_submit" => {
-                self.prompts += 1;
-                assert_eq!(args["request"]["action"]["parts"][0]["text"], "go");
-                Some(
-                    json!({"commandId":args["request"]["requestId"],"outcome":{"kind":"onRecord","receipt":1}}),
-                )
-            }
-            _ => None,
-        }
-    }
-}
 
 fn exercise(choice: Choice) {
     open_window(choice, false);
@@ -104,14 +15,21 @@ fn exercise(choice: Choice) {
 
 fn open_window(choice: Choice, reopen: bool) {
     let app = App::headless(Default::default()).unwrap();
+    let gate = (choice == Choice::Late).then(|| {
+        super::list_order::ListGate::new(&app, super::list_order::Order::KeysFirst, false, None)
+    });
+    let server_gate = gate.clone();
     let (ui, relay) = UnixStream::pair().unwrap();
     let server = std::thread::spawn(move || {
-        let mut peer = Peer {
-            choice,
-            settings: 0,
-            prompts: 0,
-        };
-        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+        let mut peer = Peer::new(choice);
+        relay_server::serve_ordered(
+            relay,
+            Arc::default(),
+            false,
+            None,
+            Some(&mut peer),
+            server_gate,
+        );
         peer
     });
     let observed = Rc::new(Cell::new(false));
@@ -182,21 +100,65 @@ fn open_window(choice: Choice, reopen: bool) {
                     {
                         &[]
                     }
+                    1 if gate.as_ref().is_some_and(|g| g.arrived())
+                        && screen.contains("Native transcript") =>
+                    {
+                        let release = gate.clone().unwrap();
+                        phase += 1;
+                        cx.app().defer(move |_| {
+                            tui.keymap.dispatch("variant.list", None);
+                            release.release();
+                        });
+                        return;
+                    }
+                    1 if choice == Choice::Unlisted && screen.contains("Sonnet 4")
+                        || choice == Choice::Open && ready =>
+                    {
+                        assert_eq!(
+                            tui.local.variant().as_deref(),
+                            (choice == Choice::Open).then_some("high")
+                        );
+                        phase += 1;
+                        cx.app().defer(move |_| {
+                            tui.keymap.dispatch("variant.list", None);
+                        });
+                        return;
+                    }
+                    1 if ready && choice == Choice::SecondDraft => {
+                        phase = 9;
+                        &["g", "o", "enter"]
+                    }
+                    10 if ready && screen.contains("Ready") => {
+                        phase = 2;
+                        cx.app().defer(move |_| {
+                            tui.keymap.dispatch("variant.list", None);
+                        });
+                        return;
+                    }
                     1 if ready => {
                         phase += 1;
                         cx.app().defer(move |_| match choice {
-                            Choice::Mode | Choice::AmbiguousAgent => {
-                                tui.local.set_agent("Claude · Plan")
+                            Choice::AmbiguousAgent => tui.local.set_agent("Claude · Plan"),
+                            Choice::Mode => {
+                                tui.keymap.dispatch("agent.list", None);
                             }
-                            Choice::Effort => tui.local.set_variant(Some("low")),
-                            Choice::Model => {
-                                let mut model = tui.local.current().unwrap();
-                                model.model_id = "opus-id".into();
-                                tui.local.set(&model, false);
+                            Choice::Model | Choice::Unsupported => {
+                                tui.keymap.dispatch("model.list", None);
                             }
-                            Choice::Default | Choice::OfferedDefault => {
+                            Choice::Default
+                            | Choice::OfferedDefault
+                            | Choice::DefaultModel
+                            | Choice::DefaultMode
+                            | Choice::PickAgain
+                            | Choice::Effort => {
                                 assert_eq!(tui.local.variant().as_deref(), Some("high"));
                                 tui.keymap.dispatch("variant.list", None);
+                            }
+                            Choice::Unlisted
+                            | Choice::Open
+                            | Choice::Late
+                            | Choice::SecondDraft => {
+                                panic!("unexpected opening")
                             }
                             Choice::ReportedDefault => {
                                 panic!("default effort unexpectedly shown as high")
@@ -205,43 +167,150 @@ fn open_window(choice: Choice, reopen: bool) {
                         });
                         return;
                     }
-                    2 if matches!(choice, Choice::Default | Choice::OfferedDefault)
-                        && screen.contains("Select variant")
-                        && screen.contains("Default") =>
-                    {
-                        &["up", "up", "up", "enter"]
+                    2 if screen.contains("Select variant") && screen.contains("Default") => {
+                        match choice {
+                            Choice::Effort | Choice::SecondDraft => &["up", "up", "enter"],
+                            Choice::Open | Choice::Late | Choice::Unlisted => &["escape"],
+                            _ => &["up", "up", "up", "enter"],
+                        }
                     }
-                    3 if matches!(choice, Choice::Default | Choice::OfferedDefault)
-                        && !tui.dialogs.is_open() =>
+                    3 if matches!(
+                        choice,
+                        Choice::DefaultMode | Choice::DefaultModel | Choice::PickAgain
+                    ) && !tui.dialogs.is_open() =>
+                    {
+                        assert_eq!(tui.local.variant(), None);
+
+                        cx.app().defer(move |_| {
+                            tui.keymap.dispatch(
+                                match choice {
+                                    Choice::DefaultMode => "agent.list",
+                                    Choice::DefaultModel => "model.list",
+                                    _ => "variant.list",
+                                },
+                                None,
+                            );
+                        });
+                        // Use a separate phase for the second dialog.
+                        phase = 6;
+                        return;
+                    }
+                    2 | 6 if screen.contains("Search models") && screen.contains("Opus") => {
+                        phase = 6;
+                        &["o", "p", "u", "s", "enter"]
+                    }
+                    2 | 6
+                        if screen.contains("Search agents") && screen.contains("Claude · Plan") =>
+                    {
+                        phase = 6;
+                        &["p", "l", "a", "n", "enter"]
+                    }
+                    6 if choice == Choice::PickAgain && screen.contains("Select variant") => {
+                        &["down", "enter"]
+                    }
+                    7 if screen.contains("Select variant")
+                        && matches!(choice, Choice::DefaultModel | Choice::Unsupported) =>
+                    {
+                        phase = 6;
+                        &["escape"]
+                    }
+                    3 if matches!(
+                        choice,
+                        Choice::Default
+                            | Choice::OfferedDefault
+                            | Choice::Open
+                            | Choice::Late
+                            | Choice::Unlisted
+                    ) && !tui.dialogs.is_open() =>
                     {
                         assert_eq!(
                             tui.local.variant().as_deref(),
-                            (choice == Choice::Default).then_some("high")
+                            matches!(choice, Choice::Default | Choice::Open | Choice::Late)
+                                .then_some("high")
                         );
                         &["g", "o", "enter"]
                     }
-                    4 if matches!(choice, Choice::Default | Choice::OfferedDefault)
-                        && screen.contains("Ready") =>
+                    4 if matches!(
+                        choice,
+                        Choice::Default
+                            | Choice::OfferedDefault
+                            | Choice::Open
+                            | Choice::Late
+                            | Choice::Unlisted
+                    ) && screen.contains("Ready") =>
                     {
                         assert_eq!(
                             screen.contains("high"),
-                            choice == Choice::Default,
+                            matches!(choice, Choice::Default | Choice::Open | Choice::Late),
                             "{screen}"
                         );
                         println!("effort after picker: {screen}");
                         &[]
                     }
-                    2 if screen.contains(match choice {
-                        Choice::Mode | Choice::AmbiguousAgent => "Claude · Plan",
-                        Choice::Model => "Opus",
-                        Choice::Effort => "low",
-                        Choice::Default | Choice::OfferedDefault => return,
-                        Choice::ReportedDefault | Choice::Legacy => return,
-                    }) =>
+                    2 | 3 | 7
+                        if !tui.dialogs.is_open()
+                            && screen.contains(match choice {
+                                Choice::Mode | Choice::DefaultMode | Choice::AmbiguousAgent => {
+                                    "Claude · Plan"
+                                }
+                                Choice::Model | Choice::DefaultModel | Choice::Unsupported => {
+                                    "Opus"
+                                }
+                                Choice::Effort | Choice::PickAgain | Choice::SecondDraft => "low",
+                                _ => return,
+                            }) =>
                     {
+                        let expected = match choice {
+                            Choice::Effort | Choice::PickAgain | Choice::SecondDraft => Some("low"),
+                            Choice::Unsupported | Choice::DefaultMode | Choice::DefaultModel => {
+                                None
+                            }
+                            _ => Some("high"),
+                        };
+                        assert_eq!(tui.local.variant().as_deref(), expected, "{screen}");
+                        assert_eq!(
+                            screen.contains("high"),
+                            expected == Some("high"),
+                            "{screen}"
+                        );
+                        phase = 7;
                         &["g", "o", "enter"]
                     }
-                    3 if ready && screen.contains("Not changed") && screen.contains("go") => {
+                    8 if choice == Choice::Unsupported
+                        && screen.contains("Ready")
+                        && screen.contains("Claude · Code · Opus Claude · medium") =>
+                    {
+                        // The transcript names the new effort before the composer updates.
+                        // Check the composer row and the editor’s own input gate.
+                        let Some(selection) = opencode_tui::dialogs::model::prompt_selection(&tui)
+                        else {
+                            eprintln!("labels retained while the editor reloads its catalog");
+                            return;
+                        };
+                        assert_eq!(
+                            selection.model.unwrap().variant.as_deref(),
+                            Some("medium"),
+                            "{screen}"
+                        );
+                        assert_eq!(tui.local.variant().as_deref(), Some("medium"));
+                        println!("accepted composer frame {screen}");
+                        phase = 11;
+                        cx.app().defer(move |_| {
+                            tui.keymap.dispatch("variant.list", None);
+                        });
+                        return;
+                    }
+                    11 if screen.contains("Select variant") => &["up", "enter"],
+                    12 if !tui.dialogs.is_open() && screen.contains("Opus") => {
+                        // Up from medium is low. Up from an empty selection wraps to medium.
+                        assert_eq!(tui.local.variant().as_deref(), Some("low"), "{screen}");
+                        assert!(
+                            screen.contains("Claude · Code · Opus Claude · low"),
+                            "{screen}"
+                        );
+                        &[]
+                    }
+                    8 if ready && screen.contains("Not changed") && screen.contains("go") => {
                         let message = tui.toasts.current().unwrap().message;
                         if choice == Choice::AmbiguousAgent {
                             assert_eq!(
@@ -250,8 +319,10 @@ fn open_window(choice: Choice, reopen: bool) {
                             );
                         } else {
                             let kept = match choice {
-                                Choice::Mode => "Code",
-                                Choice::Model => "Sonnet 4",
+                                Choice::Mode | Choice::DefaultMode => "Code",
+                                Choice::Model | Choice::DefaultModel | Choice::Unsupported => {
+                                    "Sonnet 4"
+                                }
                                 _ => "high",
                             };
                             assert_eq!(
@@ -261,7 +332,7 @@ fn open_window(choice: Choice, reopen: bool) {
                         }
                         &["enter"]
                     }
-                    4 if !screen.contains("Not changed") && screen.contains("Ready") => &[],
+                    9 if !screen.contains("Not changed") && screen.contains("Ready") => &[],
                     _ => return,
                 };
                 phase += 1;
@@ -298,12 +369,19 @@ fn open_window(choice: Choice, reopen: bool) {
         peer.settings,
         usize::from(!matches!(
             choice,
-            Choice::Default | Choice::ReportedDefault | Choice::Legacy | Choice::AmbiguousAgent
+            Choice::Default
+                | Choice::ReportedDefault
+                | Choice::Legacy
+                | Choice::AmbiguousAgent
+                | Choice::Open
+                | Choice::Late
+                | Choice::Unlisted
         ))
     );
     assert_eq!(
         peer.prompts,
-        usize::from(!matches!(choice, Choice::Legacy | Choice::ReportedDefault))
+        usize::from(choice == Choice::SecondDraft)
+            + usize::from(!matches!(choice, Choice::Legacy | Choice::ReportedDefault))
     );
 }
 
@@ -344,4 +422,42 @@ fn reported_default_survives_reopening() {
 #[test]
 fn high_to_offered_default_sends_one_change() {
     exercise(Choice::OfferedDefault);
+}
+
+#[test]
+fn unlisted_effort_is_not_a_default_pick() {
+    exercise(Choice::Unlisted);
+}
+#[test]
+fn opening_and_dismissing_the_effort_list_keeps_high() {
+    exercise(Choice::Open);
+}
+#[test]
+fn reopening_and_dismissing_the_effort_list_keeps_high() {
+    open_window(Choice::Open, true);
+}
+#[test]
+fn late_list_is_not_a_pick() {
+    exercise(Choice::Late);
+}
+#[test]
+fn incompatible_model_hides_high_without_changing_it() {
+    exercise(Choice::Unsupported);
+}
+#[test]
+fn default_survives_an_offering_model_until_refusal() {
+    exercise(Choice::DefaultModel);
+}
+#[test]
+fn default_survives_a_mode_until_refusal() {
+    exercise(Choice::DefaultMode);
+}
+#[test]
+fn picking_again_replaces_default() {
+    exercise(Choice::PickAgain);
+}
+
+#[test]
+fn first_effort_pick_after_an_unchanged_send_is_still_a_pick() {
+    exercise(Choice::SecondDraft);
 }

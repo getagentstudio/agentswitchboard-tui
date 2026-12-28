@@ -90,6 +90,7 @@ pub(crate) struct ClientSelection {
     pub workspace: Option<String>,
     pub folder: Option<String>,
     pub current: Option<(SessionRef, SessionCapabilities)>,
+    pub effort: crate::effort_draft::EffortDraft,
     pub mode: Option<(SessionRef, String)>,
     pub attempt: Option<StartAttempt>,
     pub alias: Option<(String, SessionRef)>,

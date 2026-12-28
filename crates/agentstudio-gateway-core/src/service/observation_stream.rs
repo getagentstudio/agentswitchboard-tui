@@ -39,7 +39,7 @@ pub(crate) struct ObservationLimits {
     pub(crate) max_bytes: usize,
 }
 
-// Keep original records for replay validation and accounting. Downgrade
+// Keep original records for replay validation. Downgrade
 // only the copy sent to clients with the original closed queue schema.
 fn is_queue(record: &OrderedRecord) -> bool {
     matches!(
@@ -79,20 +79,47 @@ fn needs_turn_events(record: &OrderedRecord) -> bool {
 struct EmittedRecords {
     turn_events: bool,
     waiting_details: bool,
+    // Replay checks include every source record. Only visible items spend the reader's budget.
     items: Vec<OrderedRecord>,
+    visible_count: usize,
     size: usize,
     position: Option<Cursor>,
 }
 
 impl EmittedRecords {
+    fn visible_position(&self, cursor: Cursor) -> Cursor {
+        if self.turn_events || self.position.is_none_or(|last| last.epoch != cursor.epoch) {
+            return cursor;
+        }
+        let end = self
+            .items
+            .partition_point(|r| r.sequence <= cursor.sequence);
+        let through = self.items.get(..end).unwrap_or_default();
+        if through
+            .last()
+            .is_some_and(|r| r.sequence == cursor.sequence && needs_turn_events(r))
+        {
+            return Cursor {
+                sequence: through
+                    .iter()
+                    .rev()
+                    .find(|r| !needs_turn_events(r))
+                    .map_or(0, |r| r.sequence),
+                ..cursor
+            };
+        }
+        cursor
+    }
+
     fn append(&mut self, cursor: Cursor, record: OrderedRecord, limit: &ObservationLimits) -> bool {
         let Ok(bytes) = serde_json::to_vec(&record) else {
             return false;
         };
-        if self.items.len() >= limit.max_events || self.size + bytes.len() > limit.max_bytes {
+        if self.visible_count >= limit.max_events || self.size + bytes.len() > limit.max_bytes {
             return false;
         }
         self.items.push(record);
+        self.visible_count += 1;
         self.size += bytes.len();
         self.position = Some(cursor);
         true
@@ -183,7 +210,10 @@ impl EmittedRecords {
                     },
                 )
             } else {
-                gap_frame(self.position, GapReason::EventTooLarge)
+                gap_frame(
+                    self.position.map(|cursor| self.visible_position(cursor)),
+                    GapReason::EventTooLarge,
+                )
             }
         })
     }
@@ -210,6 +240,7 @@ pub(crate) fn encode_observation(
         waiting_details: limits.waiting_details,
         turn_events: limits.turn_events,
         items: Vec::new(),
+        visible_count: 0,
         size: 0,
         position: None,
     };
@@ -251,30 +282,16 @@ pub(crate) fn encode_observation(
                     Ok((next_phase, effects)) => {
                         phase = next_phase;
                         match effects.as_slice() {
-                            [SourceEffect::Forward] => {
-                                // Validate and account for the original record even when the
-                                // reader's closed event union predates the new variants.
-                                match arriving {
-                                    SessionObservation::History { cursor, record }
-                                    | SessionObservation::Live { cursor, record }
-                                        if !limits.turn_events && needs_turn_events(&record) =>
-                                    {
-                                        if !emitted.append(cursor, record, limits) {
-                                            return Some((
-                                                emitted.terminal_result(
-                                                    id,
-                                                    target,
-                                                    cursor.epoch,
-                                                    ResultReason::ResultLimitReached,
-                                                    Vec::new(),
-                                                )?,
-                                                None,
-                                            ));
-                                        }
-                                    }
-                                    _ => break arriving,
+                            [SourceEffect::Forward] => match arriving {
+                                SessionObservation::History { cursor, record }
+                                | SessionObservation::Live { cursor, record }
+                                    if !limits.turn_events && needs_turn_events(&record) =>
+                                {
+                                    emitted.items.push(record);
+                                    emitted.position = Some(cursor);
                                 }
-                            }
+                                _ => break arriving,
+                            },
                             [SourceEffect::DiscardReplay] => {}
                             _ => return None,
                         }
@@ -368,19 +385,7 @@ pub(crate) fn encode_observation(
                 SessionObservation::SnapshotEnd(cursor) => {
                     emitted.position = Some(cursor);
                     // Older readers require the cut to equal their last visible item.
-                    let cursor = if limits.turn_events {
-                        cursor
-                    } else {
-                        Cursor {
-                            sequence: emitted
-                                .items
-                                .iter()
-                                .rev()
-                                .find(|r| !needs_turn_events(r))
-                                .map_or(0, |r| r.sequence),
-                            ..cursor
-                        }
-                    };
+                    let cursor = emitted.visible_position(cursor);
                     (
                         encode_frame(
                             "snapshotEnd",
@@ -396,7 +401,13 @@ pub(crate) fn encode_observation(
                         GapReason::EventTooLarge => emitted.position,
                         GapReason::Lag | GapReason::Epoch => Some(cursor),
                     };
-                    (gap_frame(position, reason)?, true)
+                    (
+                        gap_frame(
+                            position.map(|cursor| emitted.visible_position(cursor)),
+                            reason,
+                        )?,
+                        true,
+                    )
                 }
                 SessionObservation::Ended(reason) => {
                     (encode_frame("ended", &EndedFrame { reason })?, true)

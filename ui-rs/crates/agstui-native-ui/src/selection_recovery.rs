@@ -28,7 +28,7 @@ pub(super) fn restore_refused(
     Some(reason.into())
 }
 
-// Restore an explicit effort only when the selected model cannot clear it.
+// Both the effort picker and model/agent changes notify this store.
 pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Disposer {
     let weak = tui.weak();
     tui.local.subscribe(move || {
@@ -41,19 +41,19 @@ pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Di
         let Some(selected) = tui.local.selection() else {
             return;
         };
-        if selected.variant.is_some() || tui.local.variants().iter().any(|v|v=="default") {
+        let Some(agent) = tui.local.agent() else {
             return;
-        }
-        if let Some(model) = transport
-            .focused_info(id.as_str())
-            .and_then(|info| info.model)
-            && model.id == selected.model.model_id
-            && model.provider_id.as_str() == selected.model.provider_id
-            // The store notifies even when it normalizes "default" back to None.
-            && let Some(effort) = opencode_local::model_pref::normalize_variant(model.variant.as_deref())
-            && tui.local.variants().iter().any(|id| id == effort)
-        {
-            tui.local.set_variant(Some(effort));
+        };
+        let variant = transport.draft_variant(
+            id.as_str(),
+            &selected.model.provider_id,
+            &selected.model.model_id,
+            agent.id.as_str(),
+            &tui.local.variants(),
+            selected.variant.as_deref(),
+        );
+        if selected.variant != variant {
+            tui.local.set_variant(variant.as_deref());
         }
     })
 }

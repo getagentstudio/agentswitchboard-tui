@@ -25,10 +25,54 @@ struct Selection {
     model: adapter_api::generated::ModelRef,
 }
 impl SwitchboardTransport {
+    /// Return the variant to show. Ignore notifications from any other
+    /// session or a catalog still being replaced.
+    pub fn draft_variant(
+        &self,
+        id: &str,
+        provider: &str,
+        model: &str,
+        agent: &str,
+        offered: &[String],
+        variant: Option<&str>,
+    ) -> Option<String> {
+        let mut screen = self.lock();
+        let real = screen.selection.resolve(id);
+        let focused = screen.focused.clone();
+        let selection = &mut screen.selection;
+        let Some((_, caps)) = selection.current.as_ref().filter(|(target, caps)| {
+            target.session_id == real
+                && Some(target) == focused.as_ref()
+                && program(caps.agent_program).0 == provider
+                && caps
+                    .models
+                    .iter()
+                    .any(|m| m.id == model && m.efforts == offered)
+        }) else {
+            selection.effort.invalidate_display();
+            return variant.map(str::to_owned);
+        };
+        selection.effort.observe(
+            model,
+            agent,
+            offered,
+            caps.current.effort.as_deref(),
+            variant,
+        )
+    }
+
     pub(crate) async fn set_selection(&self, id: &str, body: &[u8], agent: bool) -> Reply {
         let result = self.apply_selection(id, body, agent).await;
         if result.is_err() {
-            self.lock()
+            let mut screen = self.lock();
+            if screen
+                .focused
+                .as_ref()
+                .is_some_and(|t| t.session_id == screen.selection.resolve(id))
+            {
+                screen.selection.effort = Default::default();
+            }
+            screen
                 .selection
                 .files
                 .draft
@@ -38,7 +82,7 @@ impl SwitchboardTransport {
     }
     async fn apply_selection(&self, id: &str, body: &[u8], agent: bool) -> Reply {
         let unchanged = || json_response(204, Value::Null);
-        let (target, caps, requested_mode) = {
+        let (target, caps, mode, model, effort) = {
             let mut screen = self.lock();
             let real = screen.selection.resolve(id);
             if let Some(reason) = screen
@@ -102,37 +146,27 @@ impl SwitchboardTransport {
                 .mode
                 .take()
                 .filter(|(t, _)| t == &target)
-                .map(|(_, m)| m);
-            (target, caps, mode)
-        };
-        let request = serde_json::from_slice::<Selection>(body)
-            .map_err(|_| denied("Choose a model."))?
-            .model;
-        let (provider, name) = program(caps.agent_program);
-        if request.provider_id.as_str() != provider {
-            return Err(denied("Choose a model from this session's agent."));
-        }
-        let mode = requested_mode.filter(|m| m != caps.current.mode.as_deref().unwrap_or("auto"));
-        // Only a model that offers Default can turn OpenCode's empty
-        // variant into a settings change.
-        let default_effort = caps
-            .current
-            .effort
-            .as_deref()
-            .is_some_and(|old| old != "default")
-            && caps
-                .models
-                .iter()
-                .any(|m| m.id == request.id && m.efforts.iter().any(|e| e == "default"));
-        let model = (request.id != "default" && caps.current.model.as_ref() != Some(&request.id))
+                .map(|(_, m)| m)
+                .filter(|m| m != caps.current.mode.as_deref().unwrap_or("auto"));
+            let request = serde_json::from_slice::<Selection>(body)
+                .map_err(|_| denied("Choose a model."))?
+                .model;
+            if request.provider_id.as_str() != program(caps.agent_program).0 {
+                return Err(denied("Choose a model from this session's agent."));
+            }
+            let effort = screen.selection.effort.take_change(&caps, &request);
+            let model = (request.id != "default"
+                && caps.current.model.as_ref() != Some(&request.id))
             .then_some(request.id);
-        let effort = request
-            .variant
-            .or_else(|| default_effort.then(|| "default".to_owned()))
-            .filter(|e| Some(e) != caps.current.effort.as_ref() || model.is_some());
-        if model.is_none() && mode.is_none() && effort.is_none() {
-            return Ok(unchanged());
-        }
+            if model.is_none() && mode.is_none() && effort.is_none() {
+                return Ok(unchanged());
+            }
+            // The next display may come from the settings reply even if
+            // the Router returns exactly the old catalog.
+            screen.selection.effort = Default::default();
+            (target, caps, mode, model, effort)
+        };
+        let (_, name) = program(caps.agent_program);
         if self.lock().archived.contains(&target) {
             self.publish_selection(id, &caps);
             return Err(denied(words::ARCHIVED));

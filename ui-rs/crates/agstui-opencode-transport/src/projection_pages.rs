@@ -33,6 +33,7 @@ pub(crate) fn decode_path_segment(segment: &str) -> Option<String> {
 impl SwitchboardTransport {
     pub(crate) fn detach_locked(&self, state: &mut Screen) {
         state.selection.files.cancel();
+        state.selection.effort = Default::default();
         state.selection.codex_probe = Default::default();
         state.focus_revision = Default::default();
         if let Some(a) = state.attachment.take() {
