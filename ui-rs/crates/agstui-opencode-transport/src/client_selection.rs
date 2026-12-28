@@ -263,6 +263,7 @@ pub struct HomeTarget {
 }
 
 pub(crate) struct Home {
+    pub local: bool,
     pub machine: String,
     pub label: String,
     pub endpoint: EndpointRef,

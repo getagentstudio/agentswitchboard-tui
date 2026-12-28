@@ -102,8 +102,26 @@ impl SwitchboardTransport {
     pub fn cancel_upload(&self) -> bool {
         self.lock().selection.files.cancel()
     }
+    /// Only a type refusal on the same Mac can turn a pasted PDF into text.
+    pub fn can_insert_pdf_path(&self, session: Option<&str>, bytes: u64) -> bool {
+        if bytes > crate::attachment_validation::MAX_ATTACHMENT_BYTES
+            || self.prompt_loss_reason(session).is_some()
+        {
+            return false;
+        }
+        let Some(id) = session else {
+            return self.home_context().is_some_and(|home| home.local);
+        };
+        self.pdf_refusal_for_size(id, bytes)
+            .is_some_and(|refusal| refusal.local)
+    }
+
     /// Only an explicit directory entry for the focused session can make a path useful.
     pub fn pdf_refusal(&self, session: &str) -> Option<PdfRefusal> {
+        self.pdf_refusal_for_size(session, 0)
+    }
+
+    fn pdf_refusal_for_size(&self, session: &str, bytes: u64) -> Option<PdfRefusal> {
         let screen = self.lock();
         let target = screen
             .focused
@@ -114,7 +132,10 @@ impl SwitchboardTransport {
             .current
             .as_ref()
             .filter(|(active, _)| active == target)?;
-        if !refused_by_type("application/pdf", caps) {
+        if bytes > caps.attachments.max_bytes
+            || screen.archived.contains(target)
+            || !refused_by_type("application/pdf", caps)
+        {
             return None;
         }
         Some(PdfRefusal {

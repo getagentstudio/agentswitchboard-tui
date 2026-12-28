@@ -207,6 +207,7 @@ impl SwitchboardTransport {
             }
         });
         Some(Home {
+            local,
             machine,
             label,
             endpoint,

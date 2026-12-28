@@ -237,6 +237,7 @@ mod native_controls {
         assert_eq!(selected.session_id, "ses_demo");
         let session = SessionID::from(selected.session_id.as_str());
         store.open(session.clone()).await.unwrap();
+        gateway.empty_next_list.store(true, Ordering::SeqCst);
         assert_eq!(
             request(&transport, "permission/request", None).await.status,
             200
@@ -253,6 +254,21 @@ mod native_controls {
             .refresh_visible_approvals(&target, generation)
             .await;
         handle.state().finish_approval_check(&target);
+        assert!(view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Allow once"));
+        host.key(&registry, APPROVALS, "escape");
+        host.open(&registry, "f7", APPROVALS);
+        assert!(
+            rx.try_recv().is_err(),
+            "known list must not ask Central again"
+        );
+        assert!(view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Allow once"));
+        host.opened.take();
+        host.command(&registry, APPROVALS);
+        assert_eq!(host.opened.borrow().as_deref(), Some(APPROVALS));
+        assert!(
+            rx.try_recv().is_err(),
+            "palette must reuse the same ready list"
+        );
         check_scroll(&host, &registry);
         host.key(&registry, APPROVALS, "w");
         assert!(rx.try_recv().is_err());

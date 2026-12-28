@@ -30,16 +30,25 @@ impl relay_server::Script for PdfPeer {
                 "workspaces":[{"workspaceId":WORKSPACE,"machineId":"chosen"}]}),
             );
         }
-        if name == "session_capabilities" && matches!(self.pasting, Some(RefusedPaste::LargePath)) {
+        if name == "session_capabilities"
+            && matches!(
+                self.pasting,
+                Some(RefusedPaste::LargePath | RefusedPaste::LargeUnsupported)
+            )
+        {
             let mut caps = self.files.reply(name, args)?;
-            caps["attachments"]["mediaTypes"] = json!(["application/pdf"]);
+            if matches!(self.pasting, Some(RefusedPaste::LargePath)) {
+                caps["attachments"]["mediaTypes"] = json!(["application/pdf"]);
+            }
             caps["attachments"]["maxBytes"] = 2.into();
             return Some(caps);
         }
-        if name == "session_command_submit" && self.pasting.is_some() {
+        if name == "session_command_submit"
+            && let Some(file) = self.pasting
+        {
             assert_eq!(
                 args["request"]["action"]["parts"],
-                json!([{"kind":"text","text":"describe"}])
+                json!([{"kind":"text","text":paste_text(self.local,file)}])
             );
             return self.files.reply(name, args);
         }
@@ -178,7 +187,16 @@ enum RefusedPaste {
     PdfPath,
     PdfData,
     LargePath,
+    LargeUnsupported,
     LargeData,
+}
+
+fn paste_text(local: bool, file: RefusedPaste) -> String {
+    if local && matches!(file, RefusedPaste::PdfPath) {
+        format!("describe {PAPER} now")
+    } else {
+        "describe now".into()
+    }
 }
 
 fn paste_refused(local: bool, home: bool, width: u16, file: RefusedPaste) {
@@ -244,8 +262,14 @@ fn paste_refused(local: bool, home: bool, width: u16, file: RefusedPaste) {
                                     KeyEvent::from_shortcut(&c.to_string()).unwrap(),
                                 ));
                             }
+                            for key in ["space", "n", "o", "w", "left", "left", "left"] {
+                                cx.app()
+                                    .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                            }
                             let paste = match file {
-                                RefusedPaste::PdfPath | RefusedPaste::LargePath => PAPER.to_owned(),
+                                RefusedPaste::PdfPath
+                                | RefusedPaste::LargePath
+                                | RefusedPaste::LargeUnsupported => PAPER.to_owned(),
                                 RefusedPaste::PdfData => {
                                     "data:application/pdf;base64,JVBERi0=".into()
                                 }
@@ -259,7 +283,9 @@ fn paste_refused(local: bool, home: bool, width: u16, file: RefusedPaste) {
                     2 if ui.toasts.current().is_some() => {
                         let notice = ui.toasts.current().unwrap().message;
                         match file {
-                            RefusedPaste::PdfPath | RefusedPaste::PdfData => {
+                            RefusedPaste::PdfPath
+                            | RefusedPaste::PdfData
+                            | RefusedPaste::LargeUnsupported => {
                                 assert_eq!(notice, MESSAGE);
                                 if !screen.contains("reads it.") {
                                     return;
@@ -269,11 +295,16 @@ fn paste_refused(local: bool, home: bool, width: u16, file: RefusedPaste) {
                                 assert!(notice.contains("takes up to"), "{notice}")
                             }
                         }
-                        assert_eq!(text, "describe", "{file:?} local={local} home={home}");
+                        assert_eq!(
+                            text,
+                            paste_text(local, file),
+                            "{file:?} local={local} home={home}"
+                        );
                         assert!(
                             !screen.contains("[PDF")
                                 && !screen.contains("[Image")
-                                && !screen.contains(PAPER)
+                                && (matches!(file, RefusedPaste::PdfPath) && local
+                                    || !screen.contains(PAPER))
                         );
                         println!("paste {file:?} local={local} home={home} {width} {notice}");
                         cx.app().defer(|cx| {
@@ -310,7 +341,7 @@ fn remote_pdf_path_paste_leaves_only_the_draft_at_48() {
     paste_refused(false, false, 48, RefusedPaste::PdfPath);
 }
 #[test]
-fn local_and_remote_pdf_paths_leave_only_the_draft() {
+fn only_a_local_pdf_path_inserts_at_the_cursor_on_home_and_in_session() {
     for local in [false, true] {
         for home in [false, true] {
             paste_refused(local, home, 80, RefusedPaste::PdfPath);
@@ -329,6 +360,7 @@ fn local_and_remote_pdf_data_leave_only_the_draft() {
 fn the_session_size_limit_applies_to_paths_on_either_mac() {
     for local in [false, true] {
         paste_refused(local, false, 80, RefusedPaste::LargePath);
+        paste_refused(local, false, 80, RefusedPaste::LargeUnsupported);
     }
 }
 #[test]

@@ -4,6 +4,8 @@ use agentstudio_gateway_contract::session_commands_ext_wire::client::{
     ActionAvailability, ActionReason, AgentProgram, SessionCapabilities,
 };
 use agstui_projection::router_reason_words as words;
+pub(crate) const MAX_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
+
 fn mb(bytes: u64) -> String {
     let tenths = bytes.saturating_add(50_000) / 100_000;
     if tenths.is_multiple_of(10) {
@@ -95,7 +97,6 @@ impl SwitchboardTransport {
         }
         // Home has no session capabilities yet. Only use Router-wide
         // limits and Claude's unconditional refusal of embedded PDFs.
-        const MAX_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
         let agent = [
             AgentProgram::Claude,
             AgentProgram::Cursor,

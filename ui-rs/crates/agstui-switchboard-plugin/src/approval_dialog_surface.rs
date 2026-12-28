@@ -415,10 +415,9 @@ pub(super) fn open_approvals(host: &dyn opencode_plugin_abi::Host, handle: &Plug
     let state = handle.state();
     if let Some(active) = state.snapshot().active
         && !approval_input_paused(&active, state)
-        && !active
-            .approvals
-            .as_ref()
-            .is_some_and(|slot| slot.is_refreshing())
+        && active.approvals.as_ref().is_none_or(|slot| {
+            !slot.is_refreshing() && slot.fresh_items().is_none_or(<[_]>::is_empty)
+        })
         && state.interaction().checking_approvals.as_ref() != Some(&active.target)
     {
         state.interaction().checking_approvals = Some(active.target.clone());

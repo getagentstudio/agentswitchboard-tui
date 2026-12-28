@@ -276,7 +276,9 @@ pub(super) fn paste_attachment(
     host: &dyn opencode_plugin::abi::Host,
     text: &str,
 ) -> opencode_plugin::abi::interact::Handled {
-    use opencode_plugin::abi::{Route as HostRoute, Toast, Variant, interact::Handled};
+    use opencode_plugin::abi::{
+        ComposerEdit, Route as HostRoute, Toast, Variant, interact::Handled,
+    };
     let route = host.route();
     let session = match &route {
         HostRoute::Session { id } => Some(id.as_str()),
@@ -321,7 +323,18 @@ pub(super) fn paste_attachment(
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("attachment");
-        source.pasted_file_refusal(session, provider, name, media, size)
+        let refusal = source.pasted_file_refusal(session, provider, name, media, size);
+        if refusal.is_some()
+            && media == "application/pdf"
+            && source.can_insert_pdf_path(session, size)
+            && let Ok(absolute) = std::path::absolute(path)
+            && let Some(path) = absolute.to_str()
+        {
+            host.edit_composer(ComposerEdit::Insert {
+                text: format!("{path} "),
+            });
+        }
+        refusal
     };
     if let Some(message) = refusal {
         host.toast(Toast::new(Variant::Info, message));

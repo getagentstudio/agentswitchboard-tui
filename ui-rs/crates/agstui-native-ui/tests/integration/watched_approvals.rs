@@ -128,7 +128,10 @@ impl relay_server::Script for Peer {
                     self.after,
                     self.clock.now_unix_ms()
                 );
-                self.hold = hinted && self.arrival == Arrival::Joining && self.after == 1;
+                // Central stops answering once the known request is cached.
+                self.hold = hinted
+                    && ((self.arrival == Arrival::Joining && self.after == 1)
+                        || (self.arrival == Arrival::Current && self.after > 1));
                 let _ = self.clock.proxy.send(Listed(self.hold));
                 if hinted
                     && (self.arrival == Arrival::Unavailable
@@ -233,6 +236,9 @@ fn exercise(child: bool, arrival: Arrival) {
                 let home = matches!(&*tui.route(), opencode_tui::Route::Home);
                 if phase >= 10 {
                     assert!(!raw.contains("No waiting requests"), "{raw}");
+                    if arrival == Arrival::Current {
+                        assert!(!raw.contains("Loading approvals") && !raw.contains("Refreshing approvals"), "{raw}");
+                    }
                 }
                 let keys: &[&str] = match phase {
                     0 if raw.contains("Claude test") => &["enter"],
@@ -318,9 +324,8 @@ fn exercise(child: bool, arrival: Arrival) {
     assert_eq!(
         peer.after,
         match arrival {
-            Arrival::Delayed | Arrival::FailedOnce => 3,
-            Arrival::Current | Arrival::Joining => 2,
-            Arrival::Manual | Arrival::Unavailable => 1,
+            Arrival::Delayed | Arrival::FailedOnce | Arrival::Joining => 2,
+            Arrival::Current | Arrival::Manual | Arrival::Unavailable => 1,
         }
     );
 }

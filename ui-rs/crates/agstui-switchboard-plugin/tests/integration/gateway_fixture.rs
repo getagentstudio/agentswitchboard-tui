@@ -35,6 +35,7 @@ pub struct Gateway {
     pub submitted_actions: Mutex<Vec<serde_json::Value>>,
     pub turn: Mutex<Option<String>>,
     pub pages: AtomicUsize,
+    pub empty_next_list: std::sync::atomic::AtomicBool,
 }
 
 pub fn payload() -> String {
@@ -132,6 +133,9 @@ impl GatewayBackendPort for Gateway {
     ) -> BoxFuture<'_, Result<SessionApprovalsReply, BackendError>> {
         Box::pin(async move {
             assert_eq!(args.target, target());
+            if self.empty_next_list.swap(false, Ordering::SeqCst) {
+                return Ok(SessionApprovalsReply::Ready { items: vec![] });
+            }
             let items = json!([{"kind":"providerApproval","title":"Read","subject":payload(),"requestId":"per_demo","options":[{"id":4,"label":"Once","effect":"allow","lasts":"thisRequest","allowAlways":false}]}]);
             Ok(SessionApprovalsReply::Ready {
                 items: serde_json::from_value(items).unwrap(),
