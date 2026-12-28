@@ -1,12 +1,11 @@
 use crate::{
     SwitchboardTransport, UNREPORTED_FOLDER,
-    approval_forms::{form_answer, question_form},
+    approval_forms::{form_answer, question_form, settled_form_event},
     approval_reads::{ApprovalBaseline, ApprovalRead, ApprovalTrigger},
     command_routes::PendingEffect,
     opencode_route_table::{json_response, refusal},
     opencode_transport::{Reply, Screen},
 };
-use adapter_api::generated::{FormCancelledData, FormRepliedData};
 use agentstudio_gateway_contract::local_approval_wire::{
     ApprovalDecideReply, GatewayApprovalAnswer, GatewayQuestionAnswer, GatewayWaitingApproval,
     SessionApprovalsArguments,
@@ -15,6 +14,7 @@ use agentstudio_gateway_contract::session_contract::SessionRef;
 use agstui_driving_core::{
     ApprovalListState, ApprovalSlot, DecisionKey, DriveEffect, DriveEvent, run_with_budget,
 };
+use agstui_projection::router_reason_words as words;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -69,14 +69,14 @@ fn fresh_approval_items<'a>(
     state: &'a Screen,
     target: &SessionRef,
 ) -> Result<&'a [GatewayWaitingApproval], adapter_api::transport::Response> {
-    if !approvals_visible(state, target)? {
-        return Err(refusal(409, "transcript stale; refresh before deciding"));
+    if !approvals_visible(state, target).map_err(|_| form_error(401, words::QUESTION_HIDDEN))? {
+        return Err(form_error(409, words::QUESTION_STALE));
     }
     state
         .core
         .approvals(target)
         .and_then(ApprovalSlot::fresh_items)
-        .ok_or_else(|| refusal(409, "refresh approvals"))
+        .ok_or_else(|| form_error(409, words::QUESTION_STALE))
 }
 
 /// Whether the request still offers what the answer picks.
@@ -102,32 +102,8 @@ fn answer_offered(offer: &GatewayWaitingApproval, answer: &GatewayApprovalAnswer
     }
 }
 
-/// What tells OpenCode that a question it shows as a form was settled in the approval dialog.
-fn settled_form_event(
-    session: &str,
-    request: &str,
-    answer: &GatewayApprovalAnswer,
-) -> Option<(&'static str, Value)> {
-    let GatewayApprovalAnswer::Question { answer } = answer else {
-        return None;
-    };
-    Some(match answer {
-        GatewayQuestionAnswer::Answered { .. } => (
-            "form.replied",
-            json!(FormRepliedData {
-                id: request.into(),
-                session_id: session.to_owned(),
-                answer: Default::default(),
-            }),
-        ),
-        GatewayQuestionAnswer::Declined {} => (
-            "form.cancelled",
-            json!(FormCancelledData {
-                id: request.into(),
-                session_id: session.to_owned(),
-            }),
-        ),
-    })
+fn form_error(status: u16, message: &str) -> adapter_api::transport::Response {
+    json_response(status, json!({"message":message}))
 }
 
 impl SwitchboardTransport {
@@ -444,26 +420,48 @@ impl SwitchboardTransport {
         ))
     }
 
-    pub(crate) async fn answer_form(&self, session: &str, request: &str, body: &[u8]) -> Reply {
-        let input: Value =
-            serde_json::from_slice(body).map_err(|_| refusal(400, "invalid answer"))?;
-        let effect = {
+    pub(crate) async fn answer_form(
+        &self,
+        session: &str,
+        request: &str,
+        body: Option<&[u8]>,
+    ) -> Reply {
+        let input = body
+            .map(serde_json::from_slice::<Value>)
+            .transpose()
+            .map_err(|_| form_error(400, words::QUESTION_INVALID))?;
+        let (effect, event) = {
             let mut state = self.lock();
             let target = state
                 .focused
                 .clone()
                 .filter(|t| t.session_id == session)
-                .ok_or_else(|| refusal(409, "session changed"))?;
+                .ok_or_else(|| form_error(409, words::QUESTION_CHAT))?;
             let items = fresh_approval_items(&state, &target)?;
             let mut matching = items.iter().filter(|item| item.request_id() == request);
             let item = matching
                 .next()
-                .ok_or_else(|| refusal(404, "request not visible"))?;
+                .ok_or_else(|| form_error(404, words::QUESTION_CHANGED))?;
             if matching.next().is_some() {
-                return Err(refusal(409, "ambiguous approval request"));
+                return Err(form_error(409, words::QUESTION_AMBIGUOUS));
             }
-            let answer =
-                form_answer(item, &input).ok_or_else(|| refusal(400, "answer not offered"))?;
+            let answer = match &input {
+                Some(value) => form_answer(item, value)
+                    .ok_or_else(|| form_error(400, words::QUESTION_INVALID))?,
+                None if matches!(item, GatewayWaitingApproval::ProviderQuestion { .. }) => {
+                    GatewayApprovalAnswer::Question {
+                        answer: GatewayQuestionAnswer::Declined {},
+                    }
+                }
+                None => return Err(form_error(404, words::QUESTION_CHANGED)),
+            };
+            let event = match input {
+                Some(value) => Some((
+                    "form.replied",
+                    json!({"id":request,"sessionID":session,"answer":value.get("answer")}),
+                )),
+                None => settled_form_event(session, request, &answer),
+            };
             if let GatewayApprovalAnswer::Question { answer } = &answer
                 && !answer.fits_limit()
             {
@@ -478,7 +476,9 @@ impl SwitchboardTransport {
             };
             let operation_id = match state.core.pending_decisions().get(&key) {
                 Some(p) => p.operation_id.clone(),
-                None => self.fresh_id()?,
+                None => self
+                    .fresh_id()
+                    .map_err(|_| form_error(409, words::QUESTION_OFFLINE))?,
             };
             let effect = state.core.apply(DriveEvent::SubmitDecision {
                 target,
@@ -486,16 +486,15 @@ impl SwitchboardTransport {
                 operation_id,
                 answer,
             });
-            effect.into_iter().next()
+            (effect.into_iter().next(), event)
         };
         let reply = self.finish_decision(effect).await?;
-        if !matches!(reply, ApprovalDecideReply::SavedDecision {}) {
-            return Err(refusal(409, "decision not saved"));
+        if let Some(message) = words::question_refusal(&reply) {
+            return Err(form_error(409, message));
         }
-        self.emit(
-            "form.replied",
-            json!({"id":request,"sessionID":session,"answer":input.get("answer")}),
-        );
+        if let Some((kind, data)) = event {
+            self.emit(kind, data);
+        }
         Ok(json_response(204, Value::Null))
     }
 
@@ -556,7 +555,7 @@ impl SwitchboardTransport {
             budget,
         }) = effect
         else {
-            return Err(refusal(409, "decision conflict"));
+            return Err(form_error(409, words::QUESTION_PENDING));
         };
         let request = arguments.request_id.clone();
         let target = arguments.target.clone();
@@ -577,7 +576,7 @@ impl SwitchboardTransport {
             self.backend.decide_approval(arguments),
         )
         .await
-        .map_err(|_| refusal(502, "decision outcome unknown"))?;
+        .map_err(|_| form_error(409, words::QUESTION_UNKNOWN))?;
 
         pending.finish(DriveEvent::DecisionAnswered {
             target,

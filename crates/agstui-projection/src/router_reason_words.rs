@@ -7,6 +7,31 @@ use switchboard_session_payloads::{
     session_client::{ActionReason, SettingReason},
 };
 
+pub const QUESTION_CHANGED: &str = "This question is no longer open.";
+pub const QUESTION_HIDDEN: &str = "You can no longer see this question.";
+pub const QUESTION_STALE: &str = "Refresh the chat before responding.";
+pub const QUESTION_INVALID: &str = "Check your answer and try again.";
+pub const QUESTION_OFFLINE: &str = "Could not save your response.";
+pub const QUESTION_PENDING: &str = "A response is already pending.";
+pub const QUESTION_UNKNOWN: &str = "Could not confirm your response.";
+pub const QUESTION_CHAT: &str = "Return to the chat to respond.";
+pub const QUESTION_AMBIGUOUS: &str = "Refresh to identify this question.";
+
+pub fn question_refusal(
+    reply: &agentstudio_gateway_contract::local_approval_wire::ApprovalDecideReply,
+) -> Option<&'static str> {
+    use agentstudio_gateway_contract::local_approval_wire::ApprovalDecideReply as Reply;
+    Some(match reply {
+        Reply::SavedDecision {} => return None,
+        Reply::AlreadyDecided { .. } => "Already answered elsewhere.",
+        Reply::TooLate { .. } => QUESTION_CHANGED,
+        Reply::Invalid { .. } => QUESTION_INVALID,
+        Reply::NotVisible { .. } => QUESTION_HIDDEN,
+        Reply::OperationConflict { .. } => "This response conflicts with an earlier one.",
+        Reply::Unavailable { .. } => QUESTION_OFFLINE,
+    })
+}
+
 pub const REQUEST_FAILED: &str = "The request could not be completed. Try again.";
 /// Preserve a route's text across the host's declared and unexpected HTTP errors.
 pub fn request_reason(message: &str) -> String {

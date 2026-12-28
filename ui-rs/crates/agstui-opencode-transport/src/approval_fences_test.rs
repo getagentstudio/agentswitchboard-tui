@@ -90,7 +90,10 @@ async fn duplicate_request_ids_are_refused_before_deciding() {
     .await;
     assert_eq!(response.status, 409);
     let body: serde_json::Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-    assert_eq!(body, json!({"error":"ambiguous approval request"}));
+    assert_eq!(
+        body,
+        json!({"message":"Refresh to identify this question."})
+    );
     assert!(backend.answers.lock().unwrap().is_empty());
     assert!(transport.with_driving_core(|core| core.pending_decisions().is_empty()));
 }
@@ -139,7 +142,7 @@ async fn both_decision_routes_require_current_approvals_and_an_observed_transcri
         (Some(ended(EndReason::Cancelled)), 409),
         (Some(ended(EndReason::Closed)), 409),
         (Some(ended(EndReason::Stop)), 409),
-        (Some(ended(EndReason::NotAdmitted)), 403),
+        (Some(ended(EndReason::NotAdmitted)), 401),
         (Some(ended(EndReason::Completed)), 204),
         (Some(ended(EndReason::Continue)), 204),
         (Some(ended(EndReason::StartAgain)), 409),
@@ -188,7 +191,7 @@ async fn both_decision_routes_require_current_approvals_and_an_observed_transcri
                 None
             );
             assert!(backend.answers.lock().unwrap().is_empty());
-            if status == 403 {
+            if status == 401 {
                 continue;
             }
             get(&t, "session/ses_demo/message").await;
@@ -280,4 +283,115 @@ async fn encoded_question_limit_is_checked_before_an_operation_is_started() {
         204
     );
     assert_eq!(backend.answers.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn cancel_only_settles_a_visible_question_in_the_focused_chat() {
+    use adapter_api::{
+        client::Client,
+        generated::{FormID, SessionFormCancelInput},
+    };
+    use std::sync::Arc;
+    let (transport, backend) = setup();
+    open(&transport).await;
+    get(&transport, "form").await;
+    let mut events = send(&transport, "event", None).await;
+    super::event(&mut events, "server.connected").await;
+    let client = Client::with_transport("http://switchboard.invalid", Arc::new(transport)).unwrap();
+    let cancel = |session: &str, request: &str| SessionFormCancelInput {
+        session_id: session.into(),
+        form_id: FormID(request.into()),
+        message: None,
+    };
+
+    for (session, request, message) in [
+        ("ses_other", "frm_demo", "Return to the chat to respond."),
+        ("ses_demo", "per_demo", "This question is no longer open."),
+        ("ses_demo", "frm_absent", "This question is no longer open."),
+    ] {
+        let error = client
+            .session_form_cancel(&cancel(session, request))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), message);
+    }
+    assert!(backend.answers.lock().unwrap().is_empty());
+
+    client
+        .session_form_cancel(&cancel("ses_demo", "frm_demo"))
+        .await
+        .unwrap();
+    use futures_util::FutureExt;
+    let settled = super::event(&mut events, "form.cancelled")
+        .now_or_never()
+        .unwrap();
+    assert_eq!(
+        settled["data"],
+        json!({"sessionID":"ses_demo","id":"frm_demo"})
+    );
+    assert_eq!(backend.answers.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unsaved_decisions_never_acknowledge_a_form() {
+    use super::{Backend, Value, setup_with_backend};
+    use ApprovalDecideReply as Reply;
+    for (reply, message) in [
+        (
+            Reply::AlreadyDecided {
+                reason: "answered elsewhere".into(),
+            },
+            "Already answered elsewhere.",
+        ),
+        (
+            Reply::Unavailable {
+                reason: "offline".into(),
+            },
+            "Could not save your response.",
+        ),
+        (
+            Reply::Invalid {
+                reason: "invalid answer".into(),
+            },
+            "Check your answer and try again.",
+        ),
+        (
+            Reply::TooLate {
+                reason: "private".into(),
+            },
+            "This question is no longer open.",
+        ),
+        (
+            Reply::NotVisible {
+                reason: "private".into(),
+            },
+            "You can no longer see this question.",
+        ),
+        (
+            Reply::OperationConflict {
+                reason: "private".into(),
+            },
+            "This response conflicts with an earlier one.",
+        ),
+    ] {
+        let (transport, backend) = setup_with_backend(Backend {
+            decision_reply: Some(reply.clone()),
+            ..Default::default()
+        });
+        open(&transport).await;
+        get(&transport, "permission/request").await;
+        get(&transport, "form").await;
+        let response = send(
+            &transport,
+            "session/ses_demo/form/frm_demo/reply",
+            Some(json!({"answer":{"2":"test"}})),
+        )
+        .await;
+        assert_eq!(response.status, 409, "{reply:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
+            json!({"message":message})
+        );
+        assert_eq!(backend.answers.lock().unwrap().len(), 1);
+    }
 }

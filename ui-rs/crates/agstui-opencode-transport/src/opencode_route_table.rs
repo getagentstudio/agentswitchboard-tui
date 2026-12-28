@@ -82,6 +82,7 @@ pub(crate) enum Route<'a> {
     Inbox(&'a str),
     Action(&'a str, ActionRoute<'a>),
     Approvals { form: bool },
+    FormCancel { session: &'a str, request: &'a str },
     FormAnswer { session: &'a str, request: &'a str },
     Events,
     Static(Response),
@@ -225,6 +226,9 @@ fn declaration<'a>(method: &str, path: &'a str) -> Answer<Route<'a>> {
                 json!({"message":"Use Switchboard interrupt to stop a named turn","error":"Use Switchboard interrupt to stop a named turn"}),
             )),
         ),
+        ("DELETE", ["", "api", "session", session, "form", request]) => {
+            Served(Route::FormCancel { session, request })
+        }
         ("POST", ["", "api", "session", session, "form", request, "reply"]) => {
             Served(Route::FormAnswer { session, request })
         }

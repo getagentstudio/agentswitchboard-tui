@@ -21,13 +21,15 @@ impl SwitchboardTransport {
     }
 
     pub(crate) async fn dispatch(&self, request: Request) -> Reply {
-        if request.method == "POST" && self.relay_is_closed() {
+        let route = route(request.method, request.url.path());
+        if (request.method == "POST" || matches!(route, Route::FormCancel { .. }))
+            && self.relay_is_closed()
+        {
             return Err(crate::client_catalog::denied(
                 agstui_projection::router_reason_words::DISCONNECTED,
             ));
         }
         let body = request.body.as_deref().unwrap_or_default();
-        let route = route(request.method, request.url.path());
         if matches!(
             &route,
             Route::StartSession
@@ -35,6 +37,7 @@ impl SwitchboardTransport {
                 | Route::Command(_)
                 | Route::Action(..)
                 | Route::FormAnswer { .. }
+                | Route::FormCancel { .. }
         ) && let Some(dismiss) = self
             .before_action
             .lock()
@@ -124,7 +127,10 @@ impl SwitchboardTransport {
             Route::Action(id, action) => self.session_action(id, action, body).await,
             Route::Approvals { form } => self.approvals(form).await,
             Route::FormAnswer { session, request } => {
-                self.answer_form(session, request, body).await
+                self.answer_form(session, request, Some(body)).await
+            }
+            Route::FormCancel { session, request } => {
+                self.answer_form(session, request, None).await
             }
         }
     }

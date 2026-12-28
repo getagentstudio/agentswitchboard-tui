@@ -286,7 +286,7 @@ fn route_sources_and_protocol_reasons_are_explicit() {
             "session switchboard/folder session/id/fork session/id/compact session/id/reopen session/id/close session/id/archive session/id/view session/id/agent session/id/model session/id/command session/id/prompt session/id/form/request/reply",
         ),
         ("PATCH", "session/id/inbox/entry session/id"),
-        ("DELETE", "session/id/inbox/entry"),
+        ("DELETE", "session/id/inbox/entry session/id/form/request"),
     ] {
         for path in paths.split_whitespace() {
             assert!(

@@ -412,11 +412,11 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
     }
     assert!(backend.answers.lock().unwrap().is_empty());
     backend.fail.store(true, Ordering::SeqCst);
-    for (path, input) in [
-        ("session/ses_demo/prompt", json!({"text":"draft"})),
-        (form, json!({"answer":{"2":"test"}})),
+    for (path, input, status) in [
+        ("session/ses_demo/prompt", json!({"text":"draft"}), 502),
+        (form, json!({"answer":{"2":"test"}}), 409),
     ] {
-        assert_eq!(send(&t, path, Some(input)).await.status, 502, "{path}");
+        assert_eq!(send(&t, path, Some(input)).await.status, status, "{path}");
     }
     let target = t.lock().focused.clone().unwrap();
     t.interrupt_turn(&target, "turn-a").await;
@@ -525,42 +525,6 @@ async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
 }
 
 #[tokio::test]
-async fn unsaved_decisions_never_acknowledge_a_form() {
-    use agentstudio_gateway_contract::local_approval_wire::ApprovalDecideReply;
-    for reply in [
-        ApprovalDecideReply::AlreadyDecided {
-            reason: "answered elsewhere".into(),
-        },
-        ApprovalDecideReply::Unavailable {
-            reason: "offline".into(),
-        },
-        ApprovalDecideReply::Invalid {
-            reason: "invalid answer".into(),
-        },
-    ] {
-        let (transport, backend) = setup_with_backend(Backend {
-            decision_reply: Some(reply.clone()),
-            ..Default::default()
-        });
-        open(&transport).await;
-        get(&transport, "permission/request").await;
-        get(&transport, "form").await;
-        let response = send(
-            &transport,
-            "session/ses_demo/form/frm_demo/reply",
-            Some(json!({"answer":{"2":"test"}})),
-        )
-        .await;
-        assert_eq!(response.status, 409, "{reply:?}");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
-            json!({"error":"decision not saved"})
-        );
-        assert_eq!(backend.answers.lock().unwrap().len(), 1);
-    }
-}
-
-#[tokio::test]
 async fn one_decision_keeps_its_operation_id_across_timeout_and_cancellation() {
     use std::time::Duration;
     let (mut transport, backend) = setup();
@@ -581,7 +545,7 @@ async fn one_decision_keeps_its_operation_id_across_timeout_and_cancellation() {
     clock.advance(Duration::from_secs(64));
     assert!(futures_util::poll!(&mut attempt).is_pending());
     clock.advance(Duration::from_secs(1));
-    assert_eq!(attempt.await.status, 502);
+    assert_eq!(attempt.await.status, 409);
     let mut retry = Box::pin(answer());
     assert!(futures_util::poll!(&mut retry).is_pending());
     assert_eq!(answer().await.status, 409);
