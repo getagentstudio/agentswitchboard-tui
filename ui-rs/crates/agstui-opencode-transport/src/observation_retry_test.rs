@@ -350,7 +350,7 @@ async fn manual_review_joins_an_initial_read_and_timeout_is_not_an_empty_list() 
 mod approval_overlap;
 
 #[tokio::test]
-async fn every_transient_follow_end_rereads_the_page_but_revocation_erases_and_stops() {
+async fn every_transient_follow_end_rereads_the_page_after_readmission() {
     use agstui_driving_core::BackendError;
     use std::sync::atomic::Ordering;
     for end in [
@@ -389,6 +389,7 @@ async fn every_transient_follow_end_rereads_the_page_but_revocation_erases_and_s
         let mut following = std::pin::pin!(transport.follow_sessions(updates));
         assert!(futures_util::poll!(&mut following).is_pending());
         assert_eq!(transport.router_unreachable(), router);
+        assert_eq!(transport.with_projection(|p| p.revoked()), Some(revoked));
         let before = backend.page_calls.load(Ordering::SeqCst);
         *backend.observation.lock().unwrap() = Some(
             stream::iter([Ok(Event::SnapshotEnd(Cursor {
@@ -400,12 +401,9 @@ async fn every_transient_follow_end_rereads_the_page_but_revocation_erases_and_s
         );
         clock.advance(Duration::from_secs(1));
         assert!(futures_util::poll!(&mut following).is_pending());
-        assert_eq!(backend.observation.lock().unwrap().is_some(), revoked);
-        assert_eq!(transport.with_projection(|p| p.revoked()), Some(revoked));
-        assert_eq!(
-            backend.page_calls.load(Ordering::SeqCst),
-            before + usize::from(!revoked)
-        );
+        assert!(backend.observation.lock().unwrap().is_none());
+        assert_eq!(transport.with_projection(|p| p.revoked()), Some(false));
+        assert_eq!(backend.page_calls.load(Ordering::SeqCst), before + 1);
         assert_eq!(transport.lost_at_ms(), None);
         assert!(!transport.router_unreachable());
     }

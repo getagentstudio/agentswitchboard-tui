@@ -108,8 +108,8 @@ impl SwitchboardTransport {
             && a.target == *target
             && !state.is_closed(target)
             && !state.is_archived(target)
-            && !a.projection.revoked())
-        .then_some(!state.connection.live())
+            && !a.removed_from_directory)
+            .then_some(a.projection.revoked() || !state.connection.live())
     }
 
     pub(crate) async fn restore_follow(
@@ -119,7 +119,7 @@ impl SwitchboardTransport {
         stream: &mut ObservationStream,
         wake: &Arc<Notify>,
     ) -> Result<(), String> {
-        let revision = {
+        let (revision, was_revoked) = {
             let mut state = self.lock();
             if state.generation != generation
                 || state.focused.as_ref() != Some(target)
@@ -129,7 +129,13 @@ impl SwitchboardTransport {
             }
             state.connection.returning(self.clock.now_unix_ms());
             state.focus_revision = Default::default();
-            state.focus_revision.clone()
+            (
+                state.focus_revision.clone(),
+                state
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|a| a.projection.revoked()),
+            )
         };
         self.notify_change();
         let (mut projection, ticket, args) =
@@ -176,10 +182,11 @@ impl SwitchboardTransport {
             || !matches!(state.connection, ChatConnection::Returning { .. })
             || state.is_closed(target)
             || state.is_archived(target)
-            || state
-                .attachment
-                .as_ref()
-                .is_none_or(|a| a.target != *target || a.projection.revoked())
+            || state.attachment.as_ref().is_none_or(|a| {
+                a.target != *target
+                    || a.removed_from_directory
+                    || a.projection.revoked() != was_revoked
+            })
         {
             return Err("superseded return".into());
         }
@@ -210,7 +217,8 @@ impl SwitchboardTransport {
         a.abandon_page();
         let shown = crate::missed_messages::ShownMessages::of(a);
         let kept_place = projection.retain_reading_window(&mut a.projection);
-        let continuous = kept_place || shown.continues(&a.projection, &projection);
+        let continuous =
+            !was_revoked && (kept_place || shown.continues(&a.projection, &projection));
         if !continuous {
             a.forget_first_page();
             a.cursors.clear();

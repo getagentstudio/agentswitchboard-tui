@@ -158,7 +158,7 @@ impl SwitchboardTransport {
         };
         if matches!(
             observation,
-            Event::Ended(EndReason::Lost) | Event::Gap { .. }
+            Event::Ended(EndReason::Lost | EndReason::NotAdmitted) | Event::Gap { .. }
         ) {
             screen.connection.lose(
                 self.clock.now_unix_ms(),
@@ -459,6 +459,10 @@ mod retry_tests;
 #[cfg(test)]
 #[path = "refused_page_test.rs"]
 mod refused_page_tests;
+
+#[cfg(test)]
+#[path = "renewal_history_test.rs"]
+mod renewal_history;
 
 #[cfg(test)]
 #[path = "return_history_test.rs"]

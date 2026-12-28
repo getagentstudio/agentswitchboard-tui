@@ -345,38 +345,37 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 .as_ref()
                 .and_then(|slot| slot.session_id.as_ref());
             let snapshot = status.state().snapshot();
-            let active = snapshot.active.filter(|a| {
-                !a.closed
-                    && !a.archived
-                    && a.connection.live()
-                    && !a.turn_unresolved
-                    && id.is_none_or(|id| *id == a.target.session_id)
-            });
-            let Some(mut active) = active else {
-                return v2::Node::column(vec![])
-                    .with_id("switchboard.status")
-                    .visible(false);
+            let Some(mut active) = snapshot
+                .active
+                .filter(|a| id.is_none_or(|id| *id == a.target.session_id))
+            else {
+                let line = snapshot
+                    .admission_notice
+                    .filter(|(session, _)| id.is_none_or(|id| id == session))
+                    .map_or("Opening chat…", |(_, reason)| reason);
+                return status_line(line.into());
             };
-            if snapshot.file_line.is_some() {
+            // The adjacent composer slots own file, connection, blocked and closed notices.
+            if snapshot.file_line.is_some()
+                || snapshot.send_block.is_some()
+                || !active.connection.live()
+                || active.closed && !active.archived
+            {
                 return v2::Node::column(vec![])
                     .with_id("switchboard.status")
                     .visible(false);
+            }
+            if active.archived {
+                return status_line("This session is archived.".into());
+            }
+            if active.turn_unresolved {
+                return status_line("Checking turn status…".into());
             }
             if let Some(line) = snapshot.mode_wait {
                 return status_line(line.into());
             }
             if let Some(line) = snapshot.recovery_notice {
                 return status_line(line);
-            }
-            // Refusals already reach the user through the route's notice.
-            if active
-                .commands
-                .last()
-                .is_some_and(|cmd| matches!(cmd.lifecycle, Life::Wire(Outcome::Refused { .. })))
-            {
-                return v2::Node::column(vec![])
-                    .with_id("switchboard.status")
-                    .visible(false);
             }
             active
                 .commands
@@ -392,9 +391,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         session.status == opencode_plugin_abi::SessionStatus::Running
                     })
             {
-                return v2::Node::column(vec![])
-                    .with_id("switchboard.status")
-                    .visible(false);
+                return status_line("Checking turn status…".into());
             }
             let Some(command) = active.commands.last() else {
                 if running {
@@ -403,9 +400,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 if !active.approvals_paused() {
                     return status_line("Ready".into());
                 }
-                return v2::Node::column(vec![])
-                    .with_id("switchboard.status")
-                    .visible(false);
+                return status_line("Loading chat…".into());
             };
             let cols = if view.input.width > 0 {
                 view.input.width
@@ -449,7 +444,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     ));
     let source = handle.clone();
     setup.slot(slot, move |_, input, _| {
-        let Some(active) = source.state().snapshot().active else {
+        let screen = source.state().snapshot();
+        if screen.send_block.is_some() {
+            return Render::Hide;
+        }
+        let Some(active) = screen.active else {
             return Render::Hide;
         };
         if input
@@ -465,13 +464,17 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     setup.slot(
         Placement::append("session.composer.top"),
         move |read, input, _| {
-            if let Some(line) = files
-                .state()
-                .prompt_wait_line(input.session_id.as_deref(), read.info().size.0)
+            let screen = files.state().snapshot();
+            if screen.admission_notice.is_some() {
+                return Render::Hide;
+            }
+            if screen.send_block.is_none()
+                && let Some(line) = files
+                    .state()
+                    .prompt_wait_line(input.session_id.as_deref(), read.info().size.0)
             {
                 return Render::Show(Node::text([Span::new(line).bold()]));
             }
-            let screen = files.state().snapshot();
             if let Some(reason) = screen.send_block
                 && screen.active.as_ref().is_some_and(|a| {
                     input

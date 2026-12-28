@@ -161,6 +161,28 @@ pub(super) fn expose_guarded_commands(
             .priority(2)
             .command(project_menu(&ui, source.clone()));
         if matches!(&*route, Route::Session { .. }) {
+            // The plugin host defers set_enabled. The first loss frame can
+            // already offer the tap when the user opens the palette.
+            let window = ui.weak();
+            let mut reconnect = replace(
+                &ui,
+                Command::new("switchboard.reconnect", move |_| {
+                    if let Some(ui) = window.upgrade() {
+                        dispatch(&ui, "switchboard.reconnect.tap");
+                    }
+                }),
+            );
+            if reconnect.data.is_some() {
+                let current = ui.weak();
+                reconnect.enabled = opentui::keymap::Condition::when(move || {
+                    current.upgrade().is_some_and(|ui| {
+                        matches!(&*ui.route(), Route::Session{id} if
+                            agstui_switchboard_plugin::PluginHandle::for_window()
+                            .is_some_and(|handle| handle.state().reconnect_available(id.as_str())))
+                    })
+                });
+                layer = layer.command(reconnect);
+            }
             let window = ui.weak();
             layer = layer.command(replace(
                 &ui,

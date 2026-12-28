@@ -25,6 +25,19 @@ fn bridge() -> RouterReadBridge {
 
 #[tokio::test]
 async fn removing_a_live_binding_ends_the_active_follow_as_not_admitted() {
+    binding_change(None).await;
+}
+
+#[tokio::test]
+async fn a_binding_outage_ends_the_old_follow_and_requires_a_complete_snapshot() {
+    for delay in [500, 40_000] {
+        for moved in [false, true] {
+            binding_change(Some((delay, moved))).await;
+        }
+    }
+}
+
+async fn binding_change(outage: Option<(u64, bool)>) {
     use crate::router_workspace_binding::RouterWorkspaceBindingClient;
     use agentstudio_link_quiche::ManualLinkClock;
     use agentstudio_router_broker::{
@@ -43,7 +56,7 @@ async fn removing_a_live_binding_ends_the_active_follow_as_not_admitted() {
 
     let root = tempfile::tempdir().unwrap();
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let path = root.path().canonicalize().unwrap().join("broker.sock");
+    let path = root.path().canonicalize().unwrap().join("s");
     let broker = UnixListener::bind(&path).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let endpoint = BrokerEndpoint {
@@ -63,10 +76,19 @@ async fn removing_a_live_binding_ends_the_active_follow_as_not_admitted() {
     let directory = Arc::new(RouterWorkspaceBindingClient::default());
     let mut changes = directory.subscribe_changes().unwrap();
     let client = directory.clone();
-    let subscription = tokio::spawn(async move {
-        let clock = ManualLinkClock::at_unix_ms(1000);
-        client.subscribe_once(&endpoint, machine, &clock).await
-    });
+    let clock = Arc::new(ManualLinkClock::at_unix_ms(1000));
+    let endpoint = Arc::new(endpoint);
+    let subscribe = || {
+        let clock = clock.clone();
+        let client = client.clone();
+        let endpoint = endpoint.clone();
+        tokio::spawn(async move {
+            client
+                .subscribe_once(&endpoint, machine, clock.as_ref())
+                .await
+        })
+    };
+    let subscription = subscribe();
     let (mut feed, _) = broker.accept().await.unwrap();
     assert!(matches!(read_control(&mut feed).await.unwrap(),
         BrokerOpeningRequest::SubscribeSessionWorkspaceBindings { machine_id, protocol_version: 1 } if machine_id == machine));
@@ -159,6 +181,52 @@ async fn removing_a_live_binding_ends_the_active_follow_as_not_admitted() {
     while lock(&bridge.places).get(&place) != Some(&live) {
         assert!(!task.is_finished(), "follow stopped before its first event");
         tokio::task::yield_now().await;
+    }
+    if let Some((delay, moved)) = outage {
+        drop(feed);
+        assert!(subscription.await.unwrap().is_err());
+        assert_eq!(task.await.unwrap(), FollowEnd::Stop);
+        clock.advance(std::time::Duration::from_millis(delay));
+        assert_eq!(
+            bridge.follow_binding(&key.session),
+            WorkspaceBinding::Unavailable
+        );
+        let replacement = subscribe();
+        let (mut feed, _) = broker.accept().await.unwrap();
+        assert!(
+            matches!(read_control(&mut feed).await.unwrap(), BrokerOpeningRequest::SubscribeSessionWorkspaceBindings { machine_id, protocol_version: 1 } if machine_id == machine)
+        );
+        let next = if moved { fresh_id(1010) } else { workspace };
+        let snapshot = WorkspaceBindingBrokerEvent::SnapshotChunk {
+            broker_epoch: fresh_id(1020),
+            revision: 1,
+            chunk_index: 0,
+            last: true,
+            bindings: vec![Binding {
+                workspace_id: Some(next),
+                ..binding
+            }],
+        };
+        write_frame(&mut feed, &snapshot, MAX_BROKER_FEED_FRAME_BYTES)
+            .await
+            .unwrap();
+        while directory.workspace_of(&key.session).is_none() {
+            changes.changed().await.unwrap();
+        }
+        assert_eq!(
+            directory.workspace_of(&key.session).unwrap().as_bytes(),
+            next.as_bytes()
+        );
+        if moved {
+            bridge.follow_in_workspace(&key, EventNumber(1), Some(&ticket), Some(admitted));
+            assert_eq!(
+                bridge.follows.remove(&key).unwrap().await.unwrap(),
+                FollowEnd::NotAdmitted
+            );
+        }
+        drop(feed);
+        assert!(replacement.await.unwrap().is_err());
+        return;
     }
     let removal = WorkspaceBindingBrokerEvent::BindingChanged {
         broker_epoch,

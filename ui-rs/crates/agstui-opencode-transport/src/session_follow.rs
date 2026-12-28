@@ -61,6 +61,37 @@ impl SwitchboardTransport {
         }
         Ok(())
     }
+    // A partial or failed list cannot prove removal. Only ask for another
+    // admission while this same attachment is still on screen.
+    async fn check_membership(&self, generation: u64, target: &SessionRef) -> Result<(), String> {
+        if self.with_projection(|p| p.revoked()) != Some(true) {
+            return Ok(());
+        }
+        self.refresh_sessions().await;
+        let mut state = self.lock();
+        if state.generation != generation || state.focused.as_ref() != Some(target) {
+            return Err("session changed".into());
+        }
+        if let agstui_driving_core::SessionListViewState::Loaded {
+            sessions,
+            partial: false,
+            ..
+        } = state.core.session_list()
+            && !sessions.iter().any(|row| {
+                row.session_id == target.session_id
+                    && row.endpoint.as_ref() == Some(&target.endpoint)
+            })
+            && let Some(a) = state.attachment.as_mut()
+            && a.projection.revoked()
+        {
+            a.removed_from_directory = true;
+            drop(state);
+            self.notify_change();
+            return Err("session removed".into());
+        }
+        Ok(())
+    }
+
     async fn observe_session(
         &self,
         generation: u64,
@@ -68,6 +99,7 @@ impl SwitchboardTransport {
         retrying: bool,
         live_since: &mut Option<agentstudio_link_core::LinkInstant>,
     ) -> Result<(), String> {
+        self.check_membership(generation, &target).await?;
         let mut stream = run_with_budget(
             self.clock.as_ref(),
             METADATA_CALL_BUDGET,

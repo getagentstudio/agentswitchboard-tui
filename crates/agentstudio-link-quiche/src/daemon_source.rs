@@ -16,6 +16,13 @@ use agentstudio_link_wire::{
 };
 use workspace_capability_ticket::WorkspaceId;
 
+/// A follow can distinguish an incomplete directory from a definitive absence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceBinding {
+    Unavailable,
+    Ready(Option<WorkspaceId>),
+}
+
 /// The daemon's own number for one accepted connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LinkSerial(pub u64);
@@ -74,6 +81,9 @@ pub trait ScriptedSource: Send + 'static {
     fn cancel_read(&mut self, request: RequestId);
     /// The events after `after` a follow starts with.
     fn follow_from(&mut self, session: &SessionRef, after: EventNumber) -> Vec<SourceEvent>;
+    fn follow_binding(&self, session: &SessionRef) -> WorkspaceBinding {
+        WorkspaceBinding::Ready(self.session_workspace(session))
+    }
     /// The workspace a session belongs to, which a ticket must grant before
     /// any read of it; `None` admits no read when the daemon checks tickets.
     fn session_workspace(&self, _session: &SessionRef) -> Option<WorkspaceId> {

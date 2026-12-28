@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use agentstudio_link_quiche::daemon_source::WorkspaceBinding;
 use agentstudio_link_quiche::{
     CommandAnswer, CommandKey, DaemonCommand, DaemonHandle, FollowKey, LinkSerial, ReadKey,
     ScriptedSource, SourceEvent, SourcePage,
@@ -295,19 +296,34 @@ impl RouterReadBridge {
         let key = follow.clone();
         let directory = self.directory.clone();
         let updates = directory.subscribe_changes();
+        // Only clearing the table advances the epoch. Watch may coalesce a
+        // disconnect and the entire next snapshot before this task runs.
+        let epoch = updates.as_ref().map(|rx| *rx.borrow());
         let task = self.runtime.spawn(async move {
             let revoked = async {
                 let Some(mut updates) = updates else {
-                    return std::future::pending::<()>().await;
+                    return std::future::pending::<FollowEnd>().await;
                 };
-                while admitted.is_some() && directory.workspace_of(&key.session) == admitted {
-                    if updates.changed().await.is_err() {
-                        break;
+                loop {
+                    let replaced = Some(*updates.borrow_and_update()) != epoch;
+                    match directory.follow_binding(&key.session) {
+                        WorkspaceBinding::Unavailable => return FollowEnd::Stop,
+                        WorkspaceBinding::Ready(current) if admitted.is_none() || current != admitted => return FollowEnd::NotAdmitted,
+                        WorkspaceBinding::Ready(_) => {}
+                    }
+                    if replaced || updates.changed().await.is_err() {
+                        return FollowEnd::Stop;
                     }
                 }
             };
             let end = tokio::select! {biased;
-                ()=revoked=>FollowEnd::NotAdmitted,
+                end=revoked=>{
+                    if end == FollowEnd::NotAdmitted {
+                        Self::send(&daemon, DaemonCommand::BindingRevokedOn { follow: key.clone() });
+                        return end;
+                    }
+                    end
+                },
                 end=relay_follow(&client,&body,&credential,&reader,&key,&daemon,&places)=>end
             };
             Self::send(&daemon, DaemonCommand::EndFollowOn { follow: key, end });
@@ -451,6 +467,10 @@ impl ScriptedSource for RouterReadBridge {
 
     fn follow_from(&mut self, _session: &SessionRef, _after: EventNumber) -> Vec<SourceEvent> {
         Vec::new()
+    }
+
+    fn follow_binding(&self, session: &SessionRef) -> WorkspaceBinding {
+        self.directory.follow_binding(session)
     }
 
     fn session_workspace(&self, session: &SessionRef) -> Option<WorkspaceId> {

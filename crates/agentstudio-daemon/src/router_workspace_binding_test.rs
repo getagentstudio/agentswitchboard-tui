@@ -23,6 +23,10 @@ fn snapshot_is_atomic_and_deltas_are_contiguous() {
         bindings,
     };
     apply(chunk(0, false, vec![binding.clone()])).unwrap();
+    assert_eq!(
+        client.follow_binding(&session),
+        WorkspaceBinding::Unavailable
+    );
     assert!(client.workspace_of(&session).is_none());
     apply(chunk(1, true, vec![])).unwrap();
     assert_eq!(
@@ -39,6 +43,16 @@ fn snapshot_is_atomic_and_deltas_are_contiguous() {
     };
     assert!(apply(change(3)).is_err());
     apply(change(2)).unwrap();
+    assert_eq!(
+        client.follow_binding(&session),
+        WorkspaceBinding::Ready(None)
+    );
+    assert!(client.workspace_of(&session).is_none());
+    client.clear();
+    assert_eq!(
+        client.follow_binding(&session),
+        WorkspaceBinding::Unavailable
+    );
     assert!(client.workspace_of(&session).is_none());
 }
 

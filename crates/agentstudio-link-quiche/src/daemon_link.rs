@@ -413,7 +413,7 @@ impl DaemonLink {
         let admitted = if searching {
             self.admit_search(stream_id)
         } else {
-            self.admit_read(stream_id, &request.session, source)
+            self.admit_read(stream_id, source.session_workspace(&request.session))
         };
         let answer = match admitted {
             Ok(()) => source.read_page_on(read, &request, self.admitting_ticket()),
@@ -486,7 +486,13 @@ impl DaemonLink {
         {
             return;
         }
-        if let Err(refusal) = self.admit_read(stream_id, &request.session, source) {
+        let crate::daemon_source::WorkspaceBinding::Ready(workspace) =
+            source.follow_binding(&request.session)
+        else {
+            self.end_refused_follow(stream_id, &agentstudio_link_wire::PageEnd::Cancelled);
+            return;
+        };
+        if let Err(refusal) = self.admit_read(stream_id, workspace) {
             // A follow refused at admission ends at once.
             self.end_refused_follow(stream_id, &refusal);
             return;
