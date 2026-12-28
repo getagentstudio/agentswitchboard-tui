@@ -14,6 +14,7 @@ pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
     // Below the plugin's admission/refresh layer and the loading gates.
     let mut layer = Layer::new();
     for name in [
+        "agent.list",
         "model.list",
         "variant.list",
         "variant.cycle",
@@ -32,13 +33,24 @@ pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
                 return false;
             }
             match name {
+                "agent.list" => {
+                    if session(&ui.route()).is_none() {
+                        return false;
+                    }
+                    modes(&ui, &source);
+                }
                 "model.list" => models(&ui, &source),
                 "variant.list" => efforts(&ui, &source),
                 "variant.cycle" => {
                     let variants = ui.local.variants();
                     if !variants.is_empty() {
                         let names = variants.iter().map(String::as_str).collect::<Vec<_>>();
-                        let next = cycle_variant(ui.local.variant().as_deref(), &names);
+                        let next =
+                            cycle_variant(ui.local.variant().as_deref(), &names).or_else(|| {
+                                (!names.contains(&"default"))
+                                    .then(|| variants.first().cloned())
+                                    .flatten()
+                            });
                         pick_effort(&ui, &source, next.as_deref());
                     }
                 }
@@ -72,7 +84,15 @@ fn pick_effort(ui: &Tui, source: &SwitchboardTransport, value: Option<&str>) {
 }
 
 fn pick_model(ui: &Tui, source: &SwitchboardTransport, model: &Model, recent: bool) {
-    source.pick_model(session(&ui.route()), &model.provider_id, &model.model_id);
+    let Some(info) = ui.local.model_info(model) else {
+        return;
+    };
+    source.pick_model(
+        session(&ui.route()),
+        &model.provider_id,
+        &model.model_id,
+        &info.name,
+    );
     ui.local.set(model, recent);
 }
 
@@ -102,6 +122,59 @@ fn cycle_model(ui: &Tui, source: &SwitchboardTransport, favorite: bool, reverse:
     if let Some(model) = choices.get(next) {
         pick_model(ui, source, model, favorite);
     }
+}
+
+pub(crate) fn pick_agent(ui: &Tui, source: &SwitchboardTransport, label: &str) {
+    if let Some(id) = session(&ui.route()) {
+        source.pick_mode(id, label);
+    }
+    ui.local.set_agent(label);
+}
+
+fn modes(ui: &Tui, source: &Arc<SwitchboardTransport>) {
+    let route = ui.route();
+    let weak = ui.weak();
+    let source = source.clone();
+    let rows: Vec<_> = ui
+        .local
+        .agents()
+        .into_iter()
+        .map(|agent| {
+            let row = SelectOption::new(agent.id.0.clone(), agent.id.0);
+            match agent.description {
+                Some(description) => row.description(description),
+                None => row,
+            }
+        })
+        .collect();
+    ui.dialogs.replace(
+        move |cx| {
+            let mut props = SelectProps::new("Select agent", rows.clone());
+            props.search_in_title = true;
+            props.title_placeholder = Some("Search agents".into());
+            props.current = weak
+                .upgrade()
+                .and_then(|ui| ui.local.agent())
+                .map(|a| a.id.0);
+            let weak = weak.clone();
+            let source = source.clone();
+            let route = route.clone();
+            props.on_select = Some(Rc::new(move |row| {
+                let Some(ui) = weak.upgrade() else { return };
+                if ui.route() == route
+                    && ui.local.agents().iter().any(|a| a.id.as_str() == row.value)
+                {
+                    pick_agent(&ui, &source, &row.value);
+                } else {
+                    ui.toasts.error("The choices changed. Choose again.");
+                }
+                ui.dialogs.clear();
+            }));
+            select::select(cx, props).0
+        },
+        None,
+        DialogOptions::default(),
+    );
 }
 
 fn efforts(ui: &Tui, source: &Arc<SwitchboardTransport>) {

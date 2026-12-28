@@ -2,8 +2,13 @@
 
 #[derive(Default)]
 pub(crate) struct HomeChoice {
-    pub(crate) model: Option<String>,
+    pub(crate) model: Option<HomeModel>,
     pub(crate) effort: Option<String>,
+}
+
+pub(crate) struct HomeModel {
+    pub(crate) id: String,
+    pub(crate) name: String,
 }
 
 #[derive(Default)]

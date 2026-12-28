@@ -84,13 +84,14 @@ async fn sequence(case: TestCase, reach: &mut ReachTracker, counts: &mut [usize;
             3 | 4 => {
                 if step == 3 {
                     model = if model == "a" { "b" } else { "a" };
-                    transport.pick_model(Some("ses_demo"), "claude", model);
+                    transport.pick_model(Some("ses_demo"), "claude", model, model);
                 } else {
                     agent = if agent == "Claude · Code" {
                         "Claude · Plan"
                     } else {
                         "Claude · Code"
                     };
+                    transport.pick_mode("ses_demo", agent);
                 }
                 // A model preference can be empty or an unrelated saved value.
                 local = variant(EFFORTS[case.draw(draw::integers::<usize>().max_value(2))]);

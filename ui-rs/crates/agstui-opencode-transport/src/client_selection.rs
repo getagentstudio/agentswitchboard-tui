@@ -105,6 +105,7 @@ pub(crate) struct ClientSelection {
     pub model: crate::model_draft::ModelDraft,
     pub choices_read: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub effort: crate::effort_draft::EffortDraft,
+    /// Explicit picker or cycle input for the focused chat.
     pub mode: Option<(SessionRef, String)>,
     pub last_known: std::collections::HashMap<SessionRef, String>,
     pub stale_choices: Option<SessionRef>,

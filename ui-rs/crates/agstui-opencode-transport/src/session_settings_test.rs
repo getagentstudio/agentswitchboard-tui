@@ -24,6 +24,7 @@ async fn repeated_choices_cost_no_call_and_a_mode_and_effort_change_cost_one() {
         assert_eq!(send(&t, path, Some(input)).await.status, 204);
     }
     assert!(backend.tools.lock().unwrap().is_empty());
+    t.pick_mode("ses_demo", "Claude · Plan");
     assert_eq!(
         send(&t, "session/ses_demo/agent", Some(select("Plan")))
             .await
@@ -286,7 +287,7 @@ async fn an_unanswered_read_and_change_have_distinct_outcomes() {
             .unwrap_err(),
         "The Mac didn't answer. Try again."
     );
-    t.pick_model(Some("ses_demo"), "claude", "b");
+    t.pick_model(Some("ses_demo"), "claude", "b", "B");
     let model = json!({"model":{"providerID":"claude","id":"b"}});
     let response = send(&t, "session/ses_demo/model", Some(model)).await;
     assert_eq!(response.status, 400);

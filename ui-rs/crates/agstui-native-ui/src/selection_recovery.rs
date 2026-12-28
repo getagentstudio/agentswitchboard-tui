@@ -35,6 +35,7 @@ pub(super) fn restore_refused(
 
 #[path = "choice_commands.rs"]
 mod choice_commands;
+pub(super) use choice_commands::pick_agent;
 
 // Catalog delivery can interleave with a location change or arrive twice.
 // Every notification projects intent again. None can create a pick.
@@ -111,7 +112,7 @@ fn restore_home(
     missing: &std::cell::RefCell<Option<String>>,
 ) {
     let (model, effort) = source.home_choice(provider).unwrap_or_default();
-    if apply_home_choice(tui, provider, model, effort) {
+    if apply_home_choice(tui, provider, model, effort).is_some() {
         if source.home_offers_agent(&tui.local.agent().map(|a| a.id.0).unwrap_or_default())
             == Some(true)
             && missing.borrow().as_deref() != Some(provider)
@@ -125,20 +126,24 @@ fn restore_home(
     }
 }
 
-// Returns whether a choice is unavailable in the displayed list.
+pub(super) enum MissingChoice {
+    Model,
+    Effort,
+}
+
 pub(super) fn apply_home_choice(
     tui: &Tui,
     provider: &str,
     model: Option<String>,
     effort: Option<String>,
-) -> bool {
+) -> Option<MissingChoice> {
     use opencode_local::model_pref::Model;
     let mut desired = Model::new(provider, model.as_deref().unwrap_or("default"));
     let unavailable = tui.local.model_info(&desired).is_none();
     if unavailable {
         desired.model_id = "default".into();
         if tui.local.model_info(&desired).is_none() {
-            return false;
+            return model.map(|_| MissingChoice::Model);
         }
     }
     if tui.local.current().as_ref() != Some(&desired) {
@@ -150,5 +155,9 @@ pub(super) fn apply_home_choice(
     if tui.local.variant().as_deref() != applicable {
         tui.local.set_variant(applicable);
     }
-    unavailable || applicable != effort
+    if unavailable {
+        Some(MissingChoice::Model)
+    } else {
+        (applicable != effort).then_some(MissingChoice::Effort)
+    }
 }

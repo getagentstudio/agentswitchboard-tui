@@ -1,5 +1,4 @@
-//! OpenCode commits mode first, then model before every send. Only the second
-//! step can send a complete settings change to the Router.
+//! Only the model commit can send a complete settings change to the Router.
 use crate::{
     SwitchboardTransport,
     client_catalog::denied,
@@ -45,7 +44,27 @@ impl SwitchboardTransport {
             })
         }
     }
-    pub fn pick_model(&self, session: Option<&str>, program: &str, model: &str) {
+    pub fn pick_mode(&self, session: &str, label: &str) {
+        let mut screen = self.lock();
+        if let Some(target) = screen
+            .focused
+            .clone()
+            .filter(|t| t.session_id == screen.selection.resolve(session))
+        {
+            screen.selection.mode = Some((target, label.into()));
+        }
+    }
+
+    pub fn reset_home_choice(&self, program: &str) -> Option<String> {
+        self.lock()
+            .selection
+            .home_choices
+            .remove(program)?
+            .model
+            .map(|model| model.name)
+    }
+
+    pub fn pick_model(&self, session: Option<&str>, program: &str, model: &str, name: &str) {
         let mut screen = self.lock();
         if let Some(id) = session {
             if screen
@@ -56,12 +75,15 @@ impl SwitchboardTransport {
                 screen.selection.model.pick(model);
             }
         } else {
-            screen
+            let choice = screen
                 .selection
                 .home_choices
                 .entry(program.into())
-                .or_default()
-                .model = Some(model.into());
+                .or_default();
+            choice.model = Some(crate::model_draft::HomeModel {
+                id: model.into(),
+                name: name.into(),
+            });
         }
     }
 
@@ -89,7 +111,10 @@ impl SwitchboardTransport {
     pub fn home_choice(&self, program: &str) -> Option<(Option<String>, Option<String>)> {
         let screen = self.lock();
         let choice = screen.selection.home_choices.get(program)?;
-        Some((choice.model.clone(), choice.effort.clone()))
+        Some((
+            choice.model.as_ref().map(|model| model.id.clone()),
+            choice.effort.clone(),
+        ))
     }
     /// Reconcile the local model with the latest report before applying effort.
     pub fn composer_model(
@@ -196,6 +221,7 @@ impl SwitchboardTransport {
                 .is_some_and(|t| t.session_id == screen.selection.resolve(id))
             {
                 screen.selection.restore_selection = screen.focused.clone();
+                screen.selection.mode = None;
                 screen.selection.effort = Default::default();
                 screen.selection.model = Default::default();
             }
@@ -261,41 +287,55 @@ impl SwitchboardTransport {
                     switch_model(body)
                 });
             };
-            if agent {
-                screen.selection.mode = None;
-                let requested = serde_json::from_slice::<Mode>(body)
-                    .map_err(|_| denied("Failed to switch agent: Choose an agent."))?;
+            let unknown = matches!(
+                screen.selection.confirmations.get(&target),
+                Some(crate::mode_change::Confirmation::Unknown(_))
+            );
+            let picked = screen
+                .selection
+                .mode
+                .as_ref()
+                .filter(|(t, _)| t == &target)
+                .map(|(_, label)| label.as_str());
+            let resolve = |label: &str| {
                 let mode = mode_id(
-                    &requested.agent,
+                    label,
                     caps.agent_program,
                     &caps.modes,
                     caps.current.mode.as_deref(),
                 )
+                .filter(|id| {
+                    picked.is_none() || *id == "auto" || caps.modes.iter().any(|m| m.id == *id)
+                })
                 .ok_or_else(|| {
                     let reason = words::setting(SettingReason::NotOffered, "");
                     denied(&format!("Failed to switch agent: {reason}"))
                 })?;
                 if crate::client_selection::needs_approval(caps.agent_program, mode)
-                    && caps.current.mode.as_deref() != Some(mode)
+                    && (unknown || caps.current.mode.as_deref() != Some(mode))
                 {
                     return Err(denied(&words::setting(SettingReason::NeedsApproval, "")));
                 }
-                screen.selection.mode = Some((target, mode.to_owned()));
+                Ok(mode.to_owned())
+            };
+            // OpenCode can echo a stale label or skip /agent altogether.
+            // Validate the echo, but only a person's pick can change the mode.
+            if agent {
+                let requested = serde_json::from_slice::<Mode>(body)
+                    .map_err(|_| denied("Failed to switch agent: Choose an agent."))?;
+                if picked.is_some_and(|label| label != requested.agent) {
+                    return Err(denied(&words::setting(SettingReason::NotOffered, "")));
+                }
+                if !unknown || picked.is_some() {
+                    resolve(&requested.agent)?;
+                }
                 return Ok(unchanged());
             }
-            let mode = screen
-                .selection
-                .mode
-                .take()
-                .filter(|(t, _)| t == &target)
-                .map(|(_, m)| m)
-                .filter(|m| {
-                    m != caps.current.mode.as_deref().unwrap_or("auto")
-                        || matches!(
-                            screen.selection.confirmations.get(&target),
-                            Some(crate::mode_change::Confirmation::Unknown(_))
-                        )
-                });
+            let mode = picked
+                .map(resolve)
+                .transpose()?
+                .filter(|m| unknown || m != caps.current.mode.as_deref().unwrap_or("auto"));
+            screen.selection.mode = None;
             let request = serde_json::from_slice::<Selection>(body)
                 .map_err(|_| denied("Choose a model."))?
                 .model;

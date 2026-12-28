@@ -53,6 +53,7 @@ async fn lost_during_change_returns_unconfirmed_and_recovers_after_the_write() {
     open(&t).await;
     let target = t.lock().focused.clone().unwrap();
     let generation = t.lock().generation;
+    t.pick_mode("ses_demo", "Claude · Plan");
     let model = || {
         send(
             &t,

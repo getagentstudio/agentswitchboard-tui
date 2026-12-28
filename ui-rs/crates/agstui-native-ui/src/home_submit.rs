@@ -152,7 +152,16 @@ impl ShownChoice {
         // A list can remove or restore the model between Enter and submit.
         // Resolve intent against the joined list, never replay a fallback.
         let (model, effort) = source.home_choice(&self.provider).unwrap_or_default();
-        crate::selection_recovery::apply_home_choice(ui, &self.provider, model, effort);
+        if let Some(crate::selection_recovery::MissingChoice::Model) =
+            crate::selection_recovery::apply_home_choice(ui, &self.provider, model, effort)
+        {
+            let name = source
+                .reset_home_choice(&self.provider)
+                .unwrap_or_else(|| "That choice".into());
+            return Err(format!(
+                "{name} isn't offered now. Choose a model, or press Enter to use the agent's own choice."
+            ));
+        }
         Ok(())
     }
 }
@@ -526,6 +535,12 @@ pub(super) fn install(
                 .get(next)
                 .is_some_and(|choice| catalog.mode_requires_approval(choice.id.as_str()))
             {
+                if matches!(&*ui.route(), Route::Session { .. })
+                    && let Some(choice) = choices.get(next)
+                {
+                    crate::selection_recovery::pick_agent(&ui, &catalog, choice.id.as_str());
+                    return true;
+                }
                 return false;
             }
             if catalog.catalog_notice().is_some() {
@@ -535,7 +550,7 @@ pub(super) fn install(
                 if let Some(choice) = choices.get((index + step * distance) % choices.len())
                     && !catalog.mode_requires_approval(choice.id.as_str())
                 {
-                    ui.local.set_agent(choice.id.as_str());
+                    crate::selection_recovery::pick_agent(&ui, &catalog, choice.id.as_str());
                     break;
                 }
             }

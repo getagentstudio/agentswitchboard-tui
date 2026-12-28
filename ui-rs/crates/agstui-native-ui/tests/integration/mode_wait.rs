@@ -18,6 +18,11 @@ enum Ending {
     StopRetry,
     Same,
     Changed,
+    Unnamed,
+    Unlisted,
+    Locked,
+    Failed,
+    Pick,
 }
 struct Asked;
 struct SilentMode {
@@ -32,12 +37,19 @@ impl Script for SilentMode {
     }
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
         if name == "session_settings_change" {
+            if self.ending == Ending::Pick && self.peer.settings == 1 {
+                assert_eq!(args["mode"], "plan");
+                self.peer.settings += 1;
+                return Some(
+                    json!({"current":{"model":"sonnet-id","mode":"plan","effort":"high"},"applied":{"mode":"plan"}}),
+                );
+            }
             self.hold = true;
             assert!(self.proxy.send(Asked).is_ok());
         }
         if name == "session_command_submit" {
             assert!(
-                matches!(self.ending, Ending::Same | Ending::Changed),
+                !matches!(self.ending, Ending::Escape | Ending::StopRetry),
                 "Escape sent the prompt"
             );
             assert_eq!(args["request"]["action"]["settings"], json!({}));
@@ -46,6 +58,21 @@ impl Script for SilentMode {
         if name == "session_capabilities" {
             if self.peer.settings > 0 && self.ending == Ending::Changed {
                 response["current"]["mode"] = json!("plan");
+            }
+            if self.peer.settings > 0 {
+                match self.ending {
+                    Ending::Failed => return Some(json!({"kind":"refused"})),
+                    Ending::Locked => {
+                        response["current"]["mode"] = Value::Null;
+                        response["can"]["changeSettings"] = json!({"no":"agentCannot"});
+                    }
+                    Ending::Pick if self.peer.settings == 2 => {
+                        response["current"]["mode"] = json!("plan")
+                    }
+                    Ending::Pick | Ending::Unnamed => response["current"]["mode"] = Value::Null,
+                    Ending::Unlisted => response["current"]["mode"] = json!("other"),
+                    _ => {}
+                }
             }
             let Some(modes) = response["modes"].as_array_mut() else {
                 panic!("the test peer lost its modes")
@@ -157,6 +184,11 @@ fn exercise(ending: Ending) {
                             &[]
                         }
                     }
+                    6 if ending == Ending::Failed && !screen.contains("Mode not known") => {
+                        clock.advance(Duration::from_secs(1));
+                        cx.app().request_redraw();
+                        return;
+                    }
                     6 if ending == Ending::Changed
                         && screen.contains("Claude · Plan")
                         && screen.contains("The mode is now Plan. Press Enter to send.")
@@ -169,9 +201,32 @@ fn exercise(ending: Ending) {
                         assert_eq!(sent.get(), 0);
                         &["enter"]
                     }
-                    6 | 7 if sent.get() == 1 => {
+                    6 if screen.contains("Mode not known") && screen.contains("Press Enter to") => {
+                        assert_eq!(sent.get(), 0);
+                        if ending == Ending::Pick {
+                            &["shift+tab"]
+                        } else {
+                            // A stale host draft forces OpenCode to commit /agent before /model.
+                            // No picker or cycle command ran after recovery.
+                            ui.local.set_agent("Claude · Plan");
+                            assert_eq!(ui.local.agent().unwrap().id.as_str(), "Claude · Plan");
+                            &["enter"]
+                        }
+                    }
+                    7 if ending == Ending::Pick && screen.contains("Claude · Code") => {
+                        &["shift+tab"]
+                    }
+                    8 if ending == Ending::Pick && screen.contains("Claude · Plan") => &["enter"],
+                    6 | 7 | 9 if sent.get() == 1 => {
                         assert!(if ending == Ending::Changed {
                             phase == 7 && screen.contains("Claude · Plan")
+                        } else if ending == Ending::Pick {
+                            phase == 9
+                        } else if matches!(
+                            ending,
+                            Ending::Unnamed | Ending::Unlisted | Ending::Locked | Ending::Failed
+                        ) {
+                            phase == 7 && screen.contains("Mode not known")
                         } else {
                             ending == Ending::Same && screen.contains("Claude · Code")
                         });
@@ -217,11 +272,28 @@ fn exercise(ending: Ending) {
     assert_eq!(
         counts,
         (
-            1,
-            usize::from(matches!(ending, Ending::Same | Ending::Changed))
+            if ending == Ending::Pick { 2 } else { 1 },
+            usize::from(!matches!(ending, Ending::StopRetry | Ending::Escape))
         )
     );
     assert!(done.get());
+}
+#[test]
+fn unknown_retry_sends_once() {
+    exercise(Ending::Unnamed);
+    exercise(Ending::Unlisted);
+}
+#[test]
+fn unknown_after_failed_reads() {
+    exercise(Ending::Failed);
+}
+#[test]
+fn unknown_locked() {
+    exercise(Ending::Locked);
+}
+#[test]
+fn unknown_pick() {
+    exercise(Ending::Pick);
 }
 #[test]
 fn escape_keeps_the_prompt_unsent() {

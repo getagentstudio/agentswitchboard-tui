@@ -397,6 +397,7 @@ async fn settings_then_prompt_after_a_large_directory_keeps_the_question_and_sto
         .unwrap();
         event(&mut events, "switchboard.sessions.updated").await;
         assert_eq!(central.approval_calls.load(Ordering::SeqCst), 1);
+        client.pick_mode("ses_demo", "Claude · Plan");
         assert_eq!(
             send(
                 &client,
