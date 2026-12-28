@@ -9,6 +9,6 @@ export const commands = {
   "delete": "Delete queued prompt",
   "pull": "Pull back queued prompt",
   "rename": "Rename Switchboard session",
-  "reconnect": "Reconnect (F8)"
+  "reconnect": "Reconnect"
 } as const;
 export type CommandTitle = (typeof commands)[keyof typeof commands];

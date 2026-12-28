@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { until } from "./fixture-terminal.ts";
 import { encodeTerminalKeys } from "./wterm-key-encoder.ts";
+import { terminalTap } from "./terminal-tap.ts";
 import { renderOriginal } from "./wterm-original-capture.ts";
 import type { ManagedPty } from "./wterm-pty-session.ts";
 import {
@@ -103,6 +104,10 @@ export class CommandDriver {
   /** 120 columns docks the side chat. The two narrow grids give it the whole screen. */
   get split(): boolean {
     return this.context.grid.columns >= 120;
+  }
+
+  tap(label: string): void {
+    this.send("-l", terminalTap(this.screen().raw, label));
   }
 
   send(...keys: string[]): void {
@@ -218,7 +223,7 @@ export class CommandDriver {
 
   /** Escape on a bare transcript arms the interrupt, so only a visible overlay gets one. */
   private async dismissOverlays(): Promise<void> {
-    const overlay = /Sessions F6|Search sessions|Fork session|Archive this chat/;
+    const overlay = /Sessions|Search sessions|Fork session|Archive this chat/;
     for (let attempt = 0; attempt < 4 && overlay.test(this.screen().all); attempt++) {
       this.send("Escape");
       await Bun.sleep(300);

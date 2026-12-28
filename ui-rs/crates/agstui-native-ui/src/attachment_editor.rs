@@ -151,10 +151,7 @@ pub(super) fn install(
             && (key.matches("escape")
                 || matches!(
                     ui.dialogs.key().as_deref(),
-                    Some(
-                        "switchboard.agstui/switchboard.approvals"
-                            | "switchboard.agstui/switchboard.confirm_stop"
-                    )
+                    Some("switchboard.agstui/switchboard.approvals")
                 ))
         {
             cx.prevent_default();
@@ -194,12 +191,6 @@ pub(super) fn install(
             return;
         }
         if ui.keymap.mode() != "base" {
-            return;
-        }
-        if key.matches("f4") && sender.file_line().is_some() && !sender.uploading() {
-            sender.clear_returned_files();
-            cx.prevent_default();
-            cx.stop_propagation();
             return;
         }
         if matches!(&*ui.route(), Route::Home) {

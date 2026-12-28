@@ -186,7 +186,9 @@ impl QuestionForm {
         footer.push(Node::input(self.draft()).with_id("answer"));
         footer.push(grid.row(
             "submit",
-            if self.index + 1 < fields.len() {
+            if fields.len() == 1 {
+                "Enter send"
+            } else if self.index + 1 < fields.len() {
                 "Tab next · Shift+Tab back"
             } else {
                 "Enter review · ← back"
@@ -256,7 +258,7 @@ impl QuestionForm {
             return None;
         }
         let answer = self.validate(fields)?;
-        if self.reviewing {
+        if self.reviewing || fields.len() == 1 {
             return Some(GatewayApprovalAnswer::Question { answer });
         }
         if self.index + 1 < fields.len() {

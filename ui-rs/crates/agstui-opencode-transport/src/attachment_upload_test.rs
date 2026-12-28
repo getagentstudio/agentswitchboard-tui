@@ -141,7 +141,7 @@ async fn returned_files_are_session_scoped_expire_or_are_consumed_once() {
                 send(&t, PATH, Some(json!({"text":"draft"}))).await.status,
                 200
             );
-            t.clear_returned_files();
+            t.remove_files_for(&target);
         } else {
             assert_eq!(
                 send(&t, PATH, Some(json!({"text":"draft"}))).await.status,
@@ -197,7 +197,7 @@ async fn already_expired_grant_never_becomes_sendable() {
         400
     );
     assert!(b.commands.lock().unwrap().is_empty());
-    t.clear_returned_files();
+    t.remove_files_for(&target);
     assert!(t.file_line().is_none());
 }
 
@@ -343,11 +343,11 @@ fn returned_file_line_preserves_the_count_and_the_remove_hint() {
     };
     assert_eq!(
         line(vec!["a.png", "b.png", "c.png"]),
-        "3 files: a.png, b.png and 1 more · F4 Remove files"
+        "3 files: a.png, b.png and 1 more"
     );
     let name = format!("a\u{202e}\u{e0001}{}", "a".repeat(185));
     let all = line(vec![&name; 32]);
-    assert!(all.starts_with("32 files: ") && all.ends_with(" and 30 more · F4 Remove files"));
+    assert!(all.starts_with("32 files: ") && all.ends_with(" and 30 more"));
     assert!(!all.contains(['\u{202e}', '\u{e0001}']) && all.chars().count() <= 90);
 }
 

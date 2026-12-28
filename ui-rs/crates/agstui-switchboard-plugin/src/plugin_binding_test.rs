@@ -40,29 +40,45 @@ fn setup_requires_a_scoped_binding_and_registers_controls() {
             "{name}"
         );
     }
-    assert_eq!(registry.surfaces().len(), 5);
-    assert!(
-        registry
-            .surfaces()
-            .iter()
-            .any(|s| s.name == "switchboard.confirm_stop")
-    );
+    assert_eq!(registry.surfaces().len(), 4);
     assert_eq!(
         registry.renders().next().unwrap().1.path,
         "session.composer.top"
     );
     assert!(commands.contains(&"switchboard.waiting_prompts"));
-    let keys = registry
-        .layers()
-        .iter()
-        .find(|(layer, _)| layer.keys.iter().any(|b| b.key == "f8"))
-        .unwrap()
-        .0
-        .keys
-        .iter()
-        .map(|b| b.key.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(keys, ["f6", "f7", "f8", "ctrl+f", "/"]);
+    let mut extra = Vec::new();
+    for (layer, _) in registry.layers() {
+        for binding in &layer.keys {
+            if binding.command.is_none() && binding.key != "ctrl+p" {
+                extra.push(binding.key.clone());
+            }
+        }
+    }
+    for surface in registry.surfaces() {
+        for binding in surface.layers.iter().flat_map(|layer| &layer.keys) {
+            if !matches!(
+                binding.key.as_str(),
+                "up" | "down"
+                    | "left"
+                    | "right"
+                    | "tab"
+                    | "enter"
+                    | "escape"
+                    | "home"
+                    | "end"
+                    | "pageup"
+                    | "pagedown"
+            ) {
+                extra.push(format!("{} {}", surface.name, binding.key));
+            }
+        }
+    }
+    for (command, _) in registry.commands() {
+        if command.keybind.is_some() {
+            extra.push(command.name.clone());
+        }
+    }
+    assert!(extra.is_empty(), "{extra:?}");
 }
 
 #[test]
@@ -89,7 +105,7 @@ fn nested_and_parallel_scopes_restore_their_own_instance() {
 }
 
 #[test]
-fn f8_uses_the_displayed_loss_before_the_command_palette_wakes() {
+fn reconnect_uses_the_displayed_loss_before_the_command_palette_wakes() {
     use crate::{
         PluginAction,
         fixture::{Fixture, active},
@@ -101,17 +117,8 @@ fn f8_uses_the_displayed_loss_before_the_command_palette_wakes() {
     });
     // The command was disabled at setup. A render can see loss before
     // the separate command-enable effect has reached the host.
-    let key = serde_json::from_value(serde_json::json!({"type":"key","key":"f8"})).unwrap();
-    let press = || {
-        (fixture
-            .registry
-            .layers()
-            .iter()
-            .find(|(layer, _)| layer.keys.iter().any(|b| b.key == "f8"))
-            .unwrap()
-            .1)(Registered::new("host", None).setup().host(), &key)
-    };
-    assert_eq!(press(), Handled::Consume);
+    let press = || fixture.command("switchboard.reconnect");
+    assert_eq!(press(), Handled::Pass);
     assert!(fixture.actions.try_recv().is_err());
     let mut chat = active();
     chat.connection
@@ -125,7 +132,7 @@ fn f8_uses_the_displayed_loss_before_the_command_palette_wakes() {
     chat.connection
         .lose(2, agstui_driving_core::LossCause::Relay);
     fixture.screen.lock().unwrap().active = Some(chat);
-    assert_eq!(press(), Handled::Consume);
+    assert_eq!(press(), Handled::Pass);
     assert!(fixture.actions.try_recv().is_err());
 }
 

@@ -60,7 +60,7 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
             let refusal = refusal.map_or_else(Vec::new, |reason| grid.wrap(&reason));
             let room = grid
                 .rows
-                .saturating_sub(rows.len() + 1 + usize::from(latest) + refusal.len());
+                .saturating_sub(rows.len() + 2 + usize::from(latest) + refusal.len());
             for index in cursor.window(room, hits.len()) {
                 if let Some(hit) = hits.get(index) {
                     let selected = cursor.position == index;
@@ -73,6 +73,12 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
                     ));
                 }
             }
+            if !hits.is_empty() && refusal.is_empty() {
+                rows.push(crate::dialog_layout::tappable(
+                    "through-hit",
+                    grid.row("through-label", "Open through latest", true),
+                ));
+            }
             for (index, line) in refusal.iter().enumerate() {
                 rows.push(grid.row(format!("too-deep-{index}"), line, true));
             }
@@ -80,7 +86,7 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
     }
     if latest {
         rows.push(
-            grid.row("latest", "Reload live tail  Ctrl+L", true)
+            grid.row("latest", "Reload live tail", true)
                 .on_click(Click::new(Action::command(LATEST))),
         );
     }
@@ -116,7 +122,7 @@ fn submit(state: &SwitchboardPluginState, index: usize, through: bool) -> bool {
         });
         return true;
     }
-    if ui.query.trim().is_empty() || matches!(ui.search, SearchState::Loading { .. }) {
+    if through || ui.query.trim().is_empty() || matches!(ui.search, SearchState::Loading { .. }) {
         return false;
     }
     let Some(active) = active else {
@@ -160,10 +166,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         })
         .mounts()
         .layers(vec![{
-            let mut keys = layer(
-                LayerScope::Surface,
-                &["up", "down", "enter", "ctrl+o", "ctrl+l", "tab"],
-            );
+            let mut keys = layer(LayerScope::Surface, &["up", "down", "enter", "tab"]);
             keys.any = true;
             keys.paste = true;
             keys
@@ -215,6 +218,12 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     return Handled::Consume;
                 }
             }
+            if crate::dialog_layout::tapped(event) == Some("through-hit") {
+                if submit(state, cursor.borrow().position, true) {
+                    close(host, NAME);
+                }
+                return Handled::Consume;
+            }
             let key = match event {
                 Event::Closed { .. } => {
                     let mut ui = state.interaction();
@@ -236,12 +245,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 },
             };
             match key {
-                "enter" | "ctrl+o" => {
-                    if submit(state, cursor.borrow().position, key == "ctrl+o") {
+                "enter" => {
+                    if submit(state, cursor.borrow().position, false) {
                         close(host, NAME);
                     }
                 }
-                "ctrl+l" => host.dispatch(LATEST, None),
                 "tab" => host.focus("query"),
                 "j" | "k" | "home" | "end" | "backspace" => return Handled::Pass,
                 _ if cursor.borrow_mut().navigate(key) => {}

@@ -166,7 +166,7 @@ fn newer_reports_reach_the_composer_without_overriding_a_pick() {
                 let keys: &[&str] = match phase {
                     0 if raw.contains("Claude · Plan · Sonnet") && tab.contains("Garden plans") => {
                         assert!(!tab.contains("Second line"));
-                        &["f6"]
+                        &["/", "s","e","s","s","i","o","n","s","enter"]
                     }
                     1 if open && raw.contains("> Garden plans") => &["escape"],
                     2 if !open => {

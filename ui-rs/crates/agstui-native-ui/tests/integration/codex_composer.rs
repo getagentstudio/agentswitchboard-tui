@@ -246,7 +246,7 @@ fn every_blocked_codex_action_explains_the_missing_log() {
         "session.compact",
         "session.fork",
         "switchboard.btw",
-        "f7",
+        "switchboard.approvals",
         "image",
         "pdf",
         "@",
@@ -295,7 +295,7 @@ fn every_blocked_codex_action_explains_the_missing_log() {
                 waiting = true;
                 cx.app().defer(move |cx| {
                     match action {
-                        "f7" | "@" => {
+                        "@" => {
                             cx.app()
                                 .dispatch(Event::Key(KeyEvent::from_shortcut(action).unwrap()));
                         }

@@ -1,5 +1,5 @@
 use super::{ApprovalListState, NAME, PluginAction, PluginHandle, open};
-pub(crate) fn open_approvals(host: &dyn opencode_plugin_abi::Host, handle: &PluginHandle) {
+fn open_approvals(host: &dyn opencode_plugin_abi::Host, handle: &PluginHandle) {
     let state = handle.state();
     if let Some(active) = state.snapshot().active
         && !active.approvals_paused()
@@ -33,8 +33,18 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     setup.command(
         opencode_plugin_abi::Command::new(NAME)
             .title("Review approvals and questions")
-            .palette(),
-        move |host, _| open_approvals(host, &opener),
+            .palette()
+            .slash("requests"),
+        move |host, _| {
+            if let Some(message) = opener.state().snapshot().send_block {
+                host.toast(opencode_plugin_abi::Toast::new(
+                    opencode_plugin_abi::Variant::Info,
+                    message,
+                ));
+            } else {
+                open_approvals(host, &opener);
+            }
+        },
     );
     let dialog = Rc::new(RefCell::new(ApprovalDialog::default()));
     let renderer = dialog.clone();
@@ -67,7 +77,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         }
     });
     let source = handle.clone();
-    let keys = [NAVIGATION, &["f7", "left", "right", "enter", "tab"]].concat();
+    let keys = [NAVIGATION, &["left", "right", "enter", "tab"]].concat();
     setup.surface(
         Surface::new(NAME, Place::Dialog(NAME.into()), move |view| {
             renderer.borrow_mut().render(
@@ -98,16 +108,6 @@ fn route_input(
     if matches!(event, Event::Closed { .. }) {
         dialog.leave();
         return Handled::Pass;
-    }
-    if key_name(event) == Some("f8")
-        && let Some(session) = &active
-        && !session.connection.live()
-        && !session.connection.relay_closed()
-    {
-        handle
-            .state()
-            .send(PluginAction::Reconnect(session.target.clone()));
-        return Handled::Consume;
     }
     let bound = matches!(event, Event::Change { .. } | Event::Submit { .. })
         || key_name(event).is_some_and(|k| keys.contains(&k) || k.len() == 1 || k == "space");
@@ -159,7 +159,20 @@ fn route_input(
         handle.state().refresh();
         return Handled::Consume;
     }
-    if dialog.select(event) {
+    let next = Some(super::Decision::Next);
+    let request_next = crate::dialog_layout::tapped(event) == Some("next-request")
+        || (dialog.selected == next && key_name(event) == Some("enter"));
+    if request_next && dialog.visible.contains(&super::Decision::Next) {
+        if let Display::Showing { count, .. } = dialog.display
+            && count > 1
+        {
+            dialog.move_to = Some((dialog.index + 1) % count);
+            dialog.selected = None;
+            handle.state().refresh();
+        }
+        return Handled::Consume;
+    }
+    if (!question || matches!(event, Event::Pointer(_))) && dialog.select(event) {
         handle.state().refresh();
         return Handled::Consume;
     }
@@ -188,11 +201,13 @@ fn route_input(
             return Handled::Consume;
         }
         if matches!(key, "tab" | "right") {
-            if reviewing {
+            if reviewing
+                || matches!(&request.offer, Offer::ProviderQuestion{fields,..} if fields.len()==1)
+            {
                 return Handled::Consume;
             }
             key = "enter";
-        } else if !matches!(key, "f7" | "down" | "pageup" | "pagedown" | "home" | "end") {
+        } else if !matches!(key, "down" | "pageup" | "pagedown" | "home" | "end") {
             if focused && !reviewing {
                 return Handled::Pass;
             }
@@ -204,16 +219,6 @@ fn route_input(
         }
     }
     if dialog.scroll.navigate(key) {
-        return Handled::Consume;
-    }
-    if key == "f7" {
-        if let Display::Showing { count, .. } = dialog.display
-            && count > 1
-        {
-            dialog.move_to = Some((dialog.index + 1) % count);
-            dialog.selected = None;
-            handle.state().refresh();
-        }
         return Handled::Consume;
     }
     if let Some(active) = active

@@ -400,7 +400,7 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
         let body: Value = serde_json::from_slice(&refused.bytes().await.unwrap()).unwrap();
         assert_eq!(
             body,
-            json!({"error":"decide this request in the approval dialog (F7)"})
+            json!({"error":"decide this request in the approval dialog"})
         );
     }
     assert!(backend.answers.lock().unwrap().is_empty());

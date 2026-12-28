@@ -194,7 +194,7 @@ export function checkRefusedNewest(log: string, raw: string): void {
   adopted(!/fixture-observe-close|gateway-observation-close/.test(log), "oversize closed the follow");
   adopted((log.match(/fixture-read-page /g) ?? []).length === 1, "oversize retried a page without a change");
   adopted(!/Connection lost|Trying again/.test(raw), "oversize triggered a reconnect");
-  adopted(raw.includes(newestTooLarge) && raw.includes("Ready") && raw.includes("F8 Refresh"), "missing persistent refusal or controls");
+  adopted(raw.includes(newestTooLarge) && raw.includes("Ready") && raw.includes("Refresh"), "missing persistent refusal or controls");
   adopted(!/x{20}/.test(raw), "part of the refused item is on screen");
 }
 
@@ -213,7 +213,7 @@ export const refusedItem: Scenario = {
       // A list read follows snapshotEnd. The previous client instead closed the stream.
       await rig.logged("observation settled", 0, /fixture-observe-open[\s\S]*?(?:gateway-dispatch tool=session_approvals_list|fixture-observe-close|gateway-observation-close)/);
       adopted(!/fixture-observe-close|gateway-observation-close/.test(rig.gatewayLog()), "oversize closed the follow");
-      await screen.visible("refusal-ready", newestTooLarge, "Ready", "F8 Refresh");
+      await screen.visible("refusal-ready", newestTooLarge, "Ready", "Refresh");
       const settled = await screen.settle("refusal-settled");
       checkRefusedNewest(rig.gatewayLog(), settled);
       await rig.capture(screen, "item-over-limit");
@@ -368,9 +368,10 @@ export const refusedActions: Scenario = {
       screen.send("Enter");
       await rig.logged("archived", offset, /action=archiveSession/);
       await screen.visible("archived", "Archived.");
-      screen.send("F6");
+      screen.send("-l", "/sessions", "Enter");
       await screen.visible("row-hidden", "Show archived");
-      screen.send("a","Home");
+      screen.tap("Show archived");
+      screen.send("Home");
       await screen.visible("show-archived", primaryTitle, "· ended");
       screen.send("Enter");
       await screen.gone("read-archived", "Hide archived");

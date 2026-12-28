@@ -2,7 +2,7 @@
 use super::*;
 
 #[test]
-fn take_back_shows_files_until_the_deadline_and_f4_keeps_the_text() {
+fn take_back_shows_files_until_the_deadline_and_removal_keeps_the_text() {
     take_back(Case::TakeBack, Default::default(), false);
 }
 
@@ -12,7 +12,7 @@ fn search_covers_a_confirmed_pull_until_the_editor_returns() {
 }
 
 #[test]
-fn expired_file_shows_the_removal_key_at_48_columns_without_advancing_time() {
+fn expired_file_shows_the_removal_action_at_48_columns_without_advancing_time() {
     take_back(
         Case::ExpiredReturn,
         opentui::app::HeadlessOptions {
@@ -72,8 +72,7 @@ fn take_back(case: Case, options: opentui::app::HeadlessOptions, cover: bool) {
                             "visible queue must accept pull-back immediately"
                         );
                         if cover {
-                            cx.app()
-                                .dispatch(Event::Key(KeyEvent::from_shortcut("ctrl+f").unwrap()));
+                            crate::shell_schedule::tap_word(cx.app(), "Search");
                         }
                     }),
                     2 if cover && tui.dialogs.is_open() && screen.contains("1 file: one.png") => {
@@ -101,12 +100,10 @@ fn take_back(case: Case, options: opentui::app::HeadlessOptions, cover: bool) {
                     }
                     2 | 3 if screen.contains("expired") && draft == "recovered text" => {
                         assert_eq!(phase, if case == Case::ExpiredReturn { 2 } else { 3 });
-                        assert!(screen.contains("F4"));
+                        assert!(screen.contains("Remove files"));
                         phase = 3;
-                        cx.app().defer(|cx| {
-                            cx.app()
-                                .dispatch(Event::Key(KeyEvent::from_shortcut("f4").unwrap()))
-                        })
+                        cx.app()
+                            .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "Remove files"))
                     }
                     4 if !screen.contains("expired")
                         && !screen.contains("one.png")

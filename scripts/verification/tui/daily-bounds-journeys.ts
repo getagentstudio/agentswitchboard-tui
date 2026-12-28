@@ -58,12 +58,12 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
       await rig.startGateway([...twoSessions, "--approvals-fixture", "--daily-use-spoof-approval"]);
       const screen = await rig.openScreen("ui", grid);
       await screen.pickSession(primaryTitle);
-      await screen.visible("waiting", "F7 Review requests");
+      await screen.visible("waiting", "Review requests");
       await screen.settle("waiting-settled");
       const outside = screen.flat();
       const beforeReading = rig.gatewayLog().length;
-      screen.send("F7");
-      await screen.visible("dialog", approvalHeading, "[a] Allow once", "[d] Decline");
+      screen.tap("Review requests");
+      await screen.visible("dialog", approvalHeading, "Allow once", "Decline");
       await rig.capture(screen, "approval-spoof");
       let rows: readonly string[] = [];
       let locked = 0;
@@ -75,9 +75,10 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
           adopted(shown !== undefined, "the dialog has no divider before the choices");
           rows = addPage(rows, shown.body);
           if (shown.below === 0) break;
-          adopted(screen.flat().includes("[a] Allow once ·"), "Allow is offered before the end");
+          adopted(screen.flat().includes("Allow once ·"), "Allow is offered before the end");
           locked++;
-          screen.send("-l", "a");
+          screen.tap("Allow once");
+          screen.send("Enter");
           screen.send("PageDown");
           await screen.observe(
             `page-${page}`,
@@ -86,7 +87,7 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
         }
         adopted(locked > 0, "the whole request fits, so nothing was held back");
         // The divider and the choices can arrive in two chunks. Fails if Allow stays held.
-        await screen.gone("allow-open", "[a] Allow once ·");
+        await screen.gone("allow-open", "Allow once ·");
         const early = rig.gatewayLog().slice(beforeReading);
         adopted(!early.includes("approval_decide"), "a decision left before the end was shown");
       });
@@ -114,14 +115,15 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
       await cases.check(`DEL-11.decided-${grid}`, async () => {
         const offset = rig.gatewayLog().length;
         await screen.observe("read-at-end", shownForDecision(approvalHeading, driverNow));
-        screen.send("-l", "a");
+        screen.tap("Allow once");
+        screen.send("Enter");
         await decidedWith(rig, offset, {
           target: primarySession,
           requestId: firstRequest,
           offered,
           optionId: allowOnce,
         });
-        await screen.gone("decided", approvalHeading, "F7 Review requests", "No waiting requests");
+        await screen.gone("decided", approvalHeading, "Review requests", "No waiting requests");
       });
       await screen.exitCleanly();
     },
@@ -275,17 +277,18 @@ export const separateApprovals: Scenario = {
     await rig.startGateway([...twoSessions, "--approvals-fixture"]);
     const screen = await rig.openScreen();
     await screen.pickSession(primaryTitle);
-    await screen.visible("primary-waiting", "F7 Review requests");
+    await screen.visible("primary-waiting", "Review requests");
     await cases.check("J5.decision-stays", async () => {
       const before = await waitingRequests(rig, primarySession);
       adopted(!before.includes(secondRequest), "the primary lists the other session's request");
       const offset = rig.gatewayLog().length;
-      screen.send("F7");
+      screen.tap("Review requests");
       const dialog = await screen.visible("primary-dialog", "Approval 1/3", "Run the test suite");
       adopted(!dialog.includes("secondary session"), "the other session's request is in this dialog");
       const reviewed = await screen.observe("read-primary", shownForDecision("Run the test suite", driverNow));
       adopted(!reviewed.includes("secondary session"), "the reviewed dialog contains another session’s request");
-      screen.send("-l", "a");
+      screen.tap("Allow once");
+      screen.send("Enter");
       await decidedWith(rig, offset, {
         target: primarySession,
         requestId: firstRequest,
@@ -300,7 +303,7 @@ export const separateApprovals: Scenario = {
       screen.send("Escape");
       await screen.gone("dialog-closed", "Approval 1/2");
       await screen.pickSession(secondTitle);
-      screen.send("F7");
+      screen.tap("Review requests");
       await screen.visible("second-dialog", "Approval 1/1", "Check secondary session permissions");
       await rig.capture(screen, "separate-approvals");
       screen.send("Escape");
@@ -310,24 +313,25 @@ export const separateApprovals: Scenario = {
       await screen.pickSession(primaryTitle);
       const before = await waitingRequests(rig, primarySession);
       const offset = rig.gatewayLog().length;
-      screen.send("F7");
-      await screen.visible("decline-dialog", "Approval 1/2", "Edit the agent settings", "[d] Decline");
+      screen.tap("Review requests");
+      await screen.visible("decline-dialog", "Approval 1/2", "Edit the agent settings", "Decline");
       await screen.observe("read-settings", shownForDecision("Edit the agent settings", driverNow));
-      screen.send("-l", "d");
+      screen.tap("Decline");
+      screen.send("Enter");
       await decidedWith(rig, offset, {
         target: primarySession,
         requestId: settingsRequest,
         offered,
         optionId: reject,
       });
-      await screen.visible("one-left", "Question 1/1");
+      await screen.visible("one-left", "Question 1 of 5");
       const after = await waitingRequests(rig, primarySession);
       adopted(
         after.join() === before.filter((id) => id !== settingsRequest).join(),
         `left waiting: [${after.join(", ")}]`,
       );
       screen.send("Escape");
-      await screen.gone("declined-closed", "Question 1/1");
+      await screen.gone("declined-closed", "Question 1 of 5");
     });
     await cases.check("J5.cross-session-refused", async () => {
       const before = await waitingRequests(rig, primarySession);

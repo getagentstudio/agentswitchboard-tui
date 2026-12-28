@@ -24,8 +24,8 @@ const COMMANDS: [(&str, &str); 5] = [
     (STOP, "Interrupt turn"),
     (CHECK, "Check status"),
     (RESTORE, "Restore composer"),
-    (LATEST, "Reload live tail · End"),
-    (RECONNECT, "Reconnect (F8)"),
+    (LATEST, "Reload live tail"),
+    (RECONNECT, "Reconnect"),
 ];
 
 #[path = "command_status.rs"]
@@ -182,11 +182,9 @@ impl<'a> Controls<'a> {
             ApprovalListState::Unavailable { reason, .. }
                 if self.active.connection.live() && reason != NO_APPROVAL_SOURCE =>
             {
-                Some("F7 Requests not readable")
+                Some("Requests not readable")
             }
-            ApprovalListState::Ready { items, .. } if !items.is_empty() => {
-                Some("F7 Review requests")
-            }
+            ApprovalListState::Ready { items, .. } if !items.is_empty() => Some("Review requests"),
             ApprovalListState::Unknown
             | ApprovalListState::Unavailable { .. }
             | ApprovalListState::Ready { .. } => None,
@@ -235,9 +233,9 @@ impl<'a> Controls<'a> {
                     && self.active.newest_too_large
                     && self.active.connection.live()
                 {
-                    "F8 Refresh"
+                    "Refresh"
                 } else if name == RECONNECT {
-                    "F8 Refresh · Reconnect"
+                    "Refresh · Reconnect"
                 } else {
                     title
                 };
@@ -280,7 +278,14 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
             let Some(turn) = controls.turn else {
                 return Handled::Pass;
             };
-            crate::stop_confirmation::open(host, state, &active, turn);
+            let mut ui = state.interaction();
+            ui.armed = None;
+            ui.interrupted = Some((active.target.clone(), turn.into()));
+            drop(ui);
+            state.send(PluginAction::Interrupt {
+                target: active.target.clone(),
+                turn_id: turn.into(),
+            });
         }
         CHECK => {
             for command in active.commands.iter().filter(|c| pollable(&c.lifecycle)) {
@@ -313,12 +318,6 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
     Handled::Consume
 }
 
-// A status paint can precede the host's queued command-enable effect.
-// Use the same live guards as the command even during that interval.
-pub(crate) fn reconnect_from_key(host: &dyn Host, state: &SwitchboardPluginState) {
-    let _ = activate(host, state, RECONNECT);
-}
-
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     // Setup::slot accepts first-generation nodes. Keep its clickable actions
     // beside a keyed v2 claim for the changing command label.
@@ -326,19 +325,14 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     setup.layer(
         crate::dialog_layout::layer(
             opencode_plugin_abi::interact::LayerScope::Global,
-            &["end", "ctrl+l", "ctrl+p"],
+            &["ctrl+p"],
         ),
         move |host, event| {
-            match crate::dialog_layout::key_name(event) {
-                Some("end" | "ctrl+l") => activate(host, latest.state(), LATEST),
-                Some("ctrl+p") => {
-                    // The loss can paint before its wake. The palette takes a
-                    // snapshot of enabled commands as it opens.
-                    update_commands(host, latest.state());
-                    Handled::Pass
-                }
-                _ => Handled::Pass,
+            if crate::dialog_layout::key_name(event) == Some("ctrl+p") {
+                // Refresh the palette before the host snapshots enabled commands.
+                update_commands(host, latest.state());
             }
+            Handled::Pass
         },
     );
     let status = handle.clone();
@@ -473,16 +467,6 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         }
         Controls::read(&active, source.state()).actions()
     });
-    let activity = handle.clone();
-    setup.slot(Placement::append("session.composer.top"), move |_, _, _| {
-        activity
-            .state()
-            .snapshot()
-            .waiting_line()
-            .map_or(Render::Hide, |text| {
-                Render::Show(Node::text([Span::new(text).bold()]))
-            })
-    });
     let files = handle.clone();
     setup.slot(
         Placement::append("session.composer.top"),
@@ -517,10 +501,21 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         .is_none_or(|id| *id == a.target.session_id)
                 })
             {
-                return Render::Show(Node::text([Span::new(
-                    SanitizedText::sanitize(&line).as_str(),
-                )
-                .bold()]));
+                let label = Node::text([Span::new(SanitizedText::sanitize(&line).as_str()).bold()]);
+                return if screen.can_remove_files {
+                    let width = if input.width == 0 {
+                        read.info().size.0
+                    } else {
+                        input.width
+                    };
+                    Render::Show(super::navigation_actions::with_removal(
+                        label,
+                        width,
+                        read.measure(&line).cells,
+                    ))
+                } else {
+                    Render::Show(label)
+                };
             }
             Render::Hide
         },
@@ -537,7 +532,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         } else if let Some(line) = home.state().prompt_wait_line(None, read.info().size.0) {
             Render::Show(Node::text([Span::new(line).bold()]))
         } else if let Some(label) = screen.start_location {
-            let mut rows=vec![Node::text([Span::new(label)])];
+            let mut rows=vec![Node::text([Span::new(label)]).on_click(Click::command("switchboard.folder"))];
             if read.model().is_some_and(|m|screen.empty_home_catalogs.contains(&m.provider_id.as_str())){
                 let words="Models and modes appear after the first chat. Until then the agent uses its own.";
                 if read.info().size.0<84{
@@ -552,7 +547,13 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     });
     for (name, title) in COMMANDS {
         let handler = handle.clone();
-        setup.command(Command::new(name).title(title).palette(), move |host, _| {
+        let command = Command::new(name).title(title).palette();
+        let command = match name {
+            RECONNECT => command.slash("reconnect"),
+            LATEST => command.slash("latest"),
+            _ => command,
+        };
+        setup.command(command, move |host, _| {
             activate(host, handler.state(), name)
         });
     }

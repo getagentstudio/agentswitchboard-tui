@@ -164,9 +164,9 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
             await screen.visible("waiting","1 waiting");
             await screen.command(commands.pull);
             if (state === "file-expiry") {
-              await screen.visible("expired","files have expired","describe","F4");
+              await screen.visible("expired","files have expired","describe","Remove files");
             } else {
-              await screen.visible("returned","1 file: sample.png","describe","F4");
+              await screen.visible("returned","1 file: sample.png","describe","Remove files");
             }
           } else {
             await screen.visible("recorded","describe",...(state === "file-pdf" ? [] : ["[file: sample.png]"]),
@@ -183,7 +183,7 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
         }
         await rig.capture(screen,state,true);
         if (queued) {
-          screen.send("F4");
+          screen.tap("Remove files");
           await screen.gone("removed","1 file:","files have expired");
           await screen.visible("text-kept","describe");
         }

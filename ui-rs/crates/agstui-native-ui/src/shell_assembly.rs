@@ -11,7 +11,7 @@ use opencode_local::cli_config::{Info, Resolved, Session, Verbosity, Visibility}
 use opencode_tui::{Args, Deps, Route, Tui, routes::session::form::FORM_MODE};
 use opentui::{
     app::App,
-    keymap::{Binding, Condition, Disposer, Layer},
+    keymap::{Condition, Layer},
 };
 use std::{rc::Rc, sync::Arc};
 
@@ -100,22 +100,6 @@ fn mount_with_transport(
     tui.terminals.set_connector(Arc::new(RefusingPtyConnector));
     app.defer(|_| opencode_plugin::contain::filter_panics());
     Ok(tui)
-}
-
-// A plugin's global key layer is limited to base mode. The inline question
-// can own input for as long as it waits, so the keys that leave it are bound there too.
-fn bind_form_navigation(tui: &Tui) -> Disposer {
-    let weak = tui.weak();
-    tui.keymap.keymap().register_layer(
-        Layer::new()
-            .enabled(Condition::when(move || {
-                weak.upgrade()
-                    .is_some_and(|tui| !tui.dialogs.is_open() && tui.keymap.mode() == FORM_MODE)
-            }))
-            .binding(Binding::new("f6").cmd("switchboard.sessions"))
-            .binding(Binding::new("f7").cmd("switchboard.approvals"))
-            .binding(Binding::new("ctrl+f").cmd("switchboard.search")),
-    )
 }
 
 // The inline editor consumes Ctrl+C as clear or dismiss. The first press
@@ -297,7 +281,6 @@ fn run_with_adapter(
                 true
             },
         );
-        let _form_navigation = bind_form_navigation(&tui);
         let _reopen = crate::reopen_chat::bind(&tui, transport.clone());
         let _slash_commands = crate::slash_commands::bind(&tui, transport.clone(), handle.clone());
         let _home_submit = crate::home_submit::install(&tui, transport.clone(), handle.clone());

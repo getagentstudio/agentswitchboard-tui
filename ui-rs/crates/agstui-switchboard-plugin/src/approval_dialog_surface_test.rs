@@ -365,9 +365,6 @@ fn invalid_reply_reopens_question_for_correction() {
     );
     fixture.view(NAME, (48, 12));
     fixture.event(NAME, json!({"type":"submit","node":"answer","text":"old"}));
-    assert!(text(&fixture.view(NAME, (80, 30))).contains("Review answers"));
-    assert!(fixture.actions.try_recv().is_err());
-    fixture.key(NAME, "enter");
     let PluginAction::Decide { key, answer } = fixture.actions.try_recv().unwrap() else {
         panic!("missing first submission")
     };
@@ -410,13 +407,8 @@ fn invalid_reply_reopens_question_for_correction() {
             && frame.contains("Type your answer")
             && frame.contains("old")
     );
-    fixture.key(NAME, "enter");
     assert!(fixture.actions.try_recv().is_err());
-    fixture.key(NAME, "left");
     fixture.event(NAME, json!({"type":"submit","node":"answer","text":"new"}));
-    assert!(text(&fixture.view(NAME, (80, 30))).contains("Review answers"));
-    assert!(fixture.actions.try_recv().is_err());
-    fixture.key(NAME, "enter");
     let PluginAction::Decide { answer, .. } = fixture.actions.try_recv().unwrap() else {
         panic!("missing correction")
     };

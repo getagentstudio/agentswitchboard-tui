@@ -128,10 +128,10 @@ impl SwitchboardTransport {
     }
     pub fn start_location(&self) -> String {
         let Some(home) = self.home_context() else {
-            return "Choose a folder (F5)".into();
+            return "Choose a folder".into();
         };
         self.start_folder().map_or_else(
-            || "Choose a folder (F5)".into(),
+            || "Choose a folder".into(),
             |_| {
                 let mac = agstui_projection::SanitizedText::sanitize(&home.label);
                 format!("on {}", mac.as_str())

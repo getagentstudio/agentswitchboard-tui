@@ -105,8 +105,9 @@ impl Picker {
     }
 
     fn render(&mut self, screen: &ScreenSnapshot, grid: Grid<'_>) -> Node {
-        let mut rows = vec![grid.row("heading", "Sessions  F6", true)];
+        let mut rows = vec![grid.row("heading", "Sessions", true)];
         let mut keys = "Enter switch · Esc close".to_owned();
+        let mut archived_toggle = false;
         match &screen.sessions {
             SessionListViewState::Idle => {
                 rows.push(grid.row("idle", "Session list not loaded", false))
@@ -170,10 +171,11 @@ impl Picker {
                     .iter()
                     .filter(|s| s.session_state.as_deref() == Some("ended"))
                     .count();
+                archived_toggle = self.show_archived || archived != 0;
                 if self.show_archived {
-                    keys = "[a] Hide archived · Enter · Esc".into();
+                    keys = "Hide archived · Enter · Esc".into();
                 } else if archived != 0 {
-                    keys = format!("[a] Show archived ({archived}) · Enter · Esc");
+                    keys = format!("Show archived ({archived}) · Enter · Esc");
                 }
                 let sessions = self.visible(sessions).collect::<Vec<_>>();
                 self.painted = sessions.iter().copied().cloned().collect();
@@ -212,17 +214,26 @@ impl Picker {
                 }
             }
         }
-        rows.push(grid.row(
-            "keys",
+        let footer = grid.row(
+            "keys-text",
             match screen.sessions {
                 SessionListViewState::Error { .. } | SessionListViewState::Idle => {
-                    "[r] Refresh · Esc close"
+                    "Refresh · Esc close"
                 }
                 SessionListViewState::Loading { .. } => "Esc close",
                 SessionListViewState::Loaded { .. } => &keys,
             },
             false,
-        ));
+        );
+        rows.push(match screen.sessions {
+            SessionListViewState::Idle | SessionListViewState::Error { .. } => {
+                crate::dialog_layout::tappable("refresh-list", footer)
+            }
+            SessionListViewState::Loaded { .. } if archived_toggle => {
+                crate::dialog_layout::tappable("toggle-archived", footer)
+            }
+            _ => footer,
+        });
         Node::column(rows).with_id(NAME)
     }
 
@@ -283,7 +294,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         .mounts()
         .layers(vec![layer(
             LayerScope::Surface,
-            &[NAVIGATION, &["enter", "r", "a"]].concat(),
+            &[NAVIGATION, &["enter"]].concat(),
         )])
         .on(move |host, event| {
             if let Event::Mount { mounted: true, .. } = event {
@@ -293,19 +304,20 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     .select_focused(&handle.state().snapshot());
                 return Handled::Pass;
             }
-            let Some(key) = key_name(event) else {
+            let Some(key) = crate::dialog_layout::tapped(event).or_else(|| key_name(event)) else {
                 return Handled::Pass;
             };
             match key {
-                "a" => {
+                "toggle-archived" => {
                     let mut picker = picker.borrow_mut();
                     picker.show_archived = !picker.show_archived;
                     picker.select_focused(&handle.state().snapshot());
                 }
-                "r" if matches!(
-                    handle.state().snapshot().sessions,
-                    SessionListViewState::Idle | SessionListViewState::Error { .. }
-                ) =>
+                "refresh-list"
+                    if matches!(
+                        handle.state().snapshot().sessions,
+                        SessionListViewState::Idle | SessionListViewState::Error { .. }
+                    ) =>
                 {
                     handle.state().send(PluginAction::RefreshSessions)
                 }

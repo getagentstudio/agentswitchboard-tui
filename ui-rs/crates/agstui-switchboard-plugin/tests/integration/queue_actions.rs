@@ -557,5 +557,7 @@ fn queue_controls_cannot_appear_before_their_commands_are_enabled() {
     );
 }
 
+#[path = "navigation_actions_test.rs"]
+mod navigation_actions;
 #[path = "queue_recovery_test.rs"]
 mod queue_recovery;

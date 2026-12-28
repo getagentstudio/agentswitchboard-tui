@@ -11,7 +11,7 @@ import {
   type ScreenView,
 } from "./slice3-command-driver.ts";
 
-const picker = "Sessions F6";
+const picker = "Sessions";
 const primary = "Daily fixture";
 const second = "Second daily session";
 const prompt = "Verify native wterm prompt roundtrip";
@@ -56,7 +56,7 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     await driver.logged("live batch", offset, /fixture-live-batch items=/);
   };
   const openPicker = async (label: string): Promise<ScreenView> => {
-    driver.send("F6");
+    driver.send("-l", "/sessions", "Enter");
     return driver.visible(label, picker);
   };
   const switchTo = async (title: string, ready: (view: ScreenView) => boolean): Promise<void> => {
@@ -126,7 +126,7 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
 
   await driver.step("Core transcript after search and prompt", ["14-core-transcript"], async () => {
     await switchTo(primary, (view) => view.all.includes("Wterm assistant reply #520"));
-    driver.send("C-f");
+    driver.send("-l", "/search", "Enter");
     await driver.visible("search", commands.search);
     driver.send("-l", searchNeedle);
     await driver.visible("search-query", searchNeedle);
@@ -137,9 +137,9 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
       "search-jump",
       (view) => !view.all.includes(commands.search) && view.all.includes("checkpoint #120"),
     );
-    driver.send("C-f");
+    driver.send("-l", "/search", "Enter");
     await driver.visible("reload", commands.search, trimLabel);
-    driver.send("C-l");
+    driver.tap("Reload live tail");
     await driver.observe(
       "reloaded",
       (view) => view.all.includes(commands.search) && !view.all.includes(trimLabel),
@@ -247,7 +247,7 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
 
   await driver.step("Picker shows it on request", ["13-picker-archived-shown"], async () => {
     if (!driver.screen().all.includes(picker)) await openPicker("archived-picker-again");
-    driver.send("a");
+    driver.tap("Show archived");
     await driver.capture(
       "13-picker-archived-shown",
       ({ raw, all }) => all.includes("Hide archived") && /Daily fixture.*· ended/.test(raw),

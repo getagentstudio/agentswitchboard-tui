@@ -3,19 +3,8 @@
 #[path = "../support/shell_schedule.rs"]
 mod shell_schedule;
 
-#[test]
-#[ignore = "release-only, requires the pinned video-disabled archive"]
-fn decoder_reports_unavailable() {
-    crate::shell_schedule::one_worker!();
-    let app = opentui::app::App::headless(Default::default()).unwrap();
-    crate::shell_schedule::schedule_ui(&app);
-    let video = opentui::widget::VideoView::new(&app);
-    assert!(video.open("unavailable.mp4").is_err());
-    assert_eq!(
-        video.last_error().as_deref(),
-        Some("video decoding is unavailable on this target")
-    );
-}
+#[path = "video_decoder_test.rs"]
+mod video_decoder;
 
 mod attachment_prompt;
 mod daemon_return;
@@ -112,7 +101,7 @@ mod native_shell {
                     let screen = (0..frame.height).map(|y|frame.row(y)).collect::<String>();
                     let key = match step {
                         0 if screen.contains("Native test") => "enter",
-                        1 if screen.contains("Native transcript") && screen.contains("F7 Review requests") => "f7",
+                        1 if screen.contains("Native transcript") && screen.contains("Review requests") => "tap:Review requests",
                         2 if screen.contains("Read notebook") && screen.contains("Allow once") => {
                             // A second pending prompt is also absent from the next authoritative list.
                             let question: V2Event = serde_json::from_value(serde_json::json!({
@@ -139,7 +128,7 @@ mod native_shell {
                     };
                     eprintln!("approval frame {step}: dispatch {key}");
                     step+=1;
-                    cx.app().defer(move |cx|cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap())));
+                    cx.app().defer(move |cx|if let Some(word)=key.strip_prefix("tap:"){crate::shell_schedule::tap_word(cx.app(),word)} else {cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()))});
                 });
                 let _watchdog = tui.app.set_timeout(Duration::from_secs(10), |cx| cx.quit());
             },
@@ -151,7 +140,7 @@ mod native_shell {
     }
 
     #[test]
-    fn the_navigation_keys_work_while_an_inline_form_owns_input() {
+    fn the_navigation_commands_work_while_an_inline_form_owns_input() {
         use adapter_api::generated::V2Event;
         use opencode_tui::routes::session::form::{FORM_MODE, FormPrompt};
         use opentui::widget::Container;
@@ -184,14 +173,22 @@ mod native_shell {
                 let prompt = FormPrompt::new(tui, form);
                 tui.app.root().add(prompt.root());
                 for (key, dialog) in [
-                    ("f6", "switchboard.agstui/switchboard.sessions"),
-                    ("ctrl+f", "switchboard.agstui/switchboard.search"),
-                    ("f7", "switchboard.agstui/switchboard.approvals"),
+                    (
+                        "switchboard.sessions",
+                        "switchboard.agstui/switchboard.sessions",
+                    ),
+                    (
+                        "switchboard.search",
+                        "switchboard.agstui/switchboard.search",
+                    ),
+                    (
+                        "switchboard.approvals",
+                        "switchboard.agstui/switchboard.approvals",
+                    ),
                 ] {
                     assert_eq!(tui.keymap.mode(), FORM_MODE, "{key}");
                     assert!(!tui.dialogs.is_open(), "{key}");
-                    tui.app
-                        .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                    tui.keymap.dispatch(key, None);
                     assert_eq!(tui.dialogs.key().as_deref(), Some(dialog), "{key}");
                     tui.dialogs.clear();
                 }
@@ -343,9 +340,9 @@ mod native_shell {
                 }
                 (false, 1)
                     if screen.contains("Native transcript")
-                        && screen.contains("F7 Review requests") =>
+                        && screen.contains("Review requests") =>
                 {
-                    &["f7"]
+                    &["tap:Review requests"]
                 }
                 (false, 2)
                     if screen.contains("Approval 1/2")
@@ -353,7 +350,7 @@ mod native_shell {
                         && screen.contains("Allow once")
                         && !screen.contains("Allow always") =>
                 {
-                    &["f7"]
+                    &["tap:Next"]
                 }
                 (false, 3)
                     if screen.contains("Which notebook?") && screen.contains("Question 1 of 1") =>
@@ -364,7 +361,7 @@ mod native_shell {
                     if screen.contains("Native transcript")
                         && !screen.contains("Question 1 of 1") =>
                 {
-                    &["f6"]
+                    &["tap:Chats"]
                 }
                 (false, 5) if screen.contains("Partial list") && screen.contains("Native test") => {
                     &["escape"]
@@ -372,7 +369,7 @@ mod native_shell {
                 (false, 6)
                     if screen.contains("Native transcript") && !screen.contains("Partial list") =>
                 {
-                    &["ctrl+f"]
+                    &["tap:Search"]
                 }
                 (false, 7) if screen.contains("Search sessions") => &["paste-needle"],
                 (false, 8) if screen.contains("Search sessions") && screen.contains("needle") => {
@@ -398,13 +395,13 @@ mod native_shell {
                     assert_eq!(anchor.message, "saved:book:item:m120");
                     assert_eq!(anchor.screen_y, 2.0);
                     assert!(!screen.contains("History row 150"));
-                    &["ctrl+f"]
+                    &["tap:Search"]
                 }
                 (false, 11)
                     if screen.contains("Reload live tail")
                         && screen.contains("Search sessions") =>
                 {
-                    &["ctrl+l"]
+                    &["tap:Reload live tail"]
                 }
                 (false, 12)
                     if screen.contains("Search sessions")
@@ -448,6 +445,10 @@ mod native_shell {
             } else {
                 cx.app().defer(move |cx| {
                     for key in keys {
+                        if let Some(word) = key.strip_prefix("tap:") {
+                            crate::shell_schedule::tap_word(cx.app(), word);
+                            continue;
+                        }
                         if *key == "paste-needle" {
                             cx.app().dispatch(Event::Paste("needle".into()));
                             continue;

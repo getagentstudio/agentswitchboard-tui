@@ -62,7 +62,7 @@ pub(crate) struct ReturnedFiles {
 impl ReturnedFiles {
     pub fn line(&self, now: u64) -> String {
         if now >= self.until {
-            return "The files have expired. Attach them again. F4 removes them.".into();
+            return "The files have expired. Attach them again.".into();
         }
         let mut names = self
             .files
@@ -76,7 +76,7 @@ impl ReturnedFiles {
             names.push_str(&format!(" and {} more", count - 2));
         }
         let noun = if count == 1 { "file" } else { "files" };
-        format!("{count} {noun}: {names} · F4 Remove files")
+        format!("{count} {noun}: {names}")
     }
 }
 pub(crate) struct UploadFile<'a> {

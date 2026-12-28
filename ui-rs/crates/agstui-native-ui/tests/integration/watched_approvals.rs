@@ -1,4 +1,4 @@
-//! The actual picker, /new, follow and F7 over a scripted FD 3 gateway.
+//! The actual picker, /new, follow and requests over a scripted FD 3 gateway.
 use super::{
     relay_server::{self, SESSION, WORKSPACE},
     watched_turn::Follow,
@@ -367,7 +367,7 @@ fn exercise(child: bool, arrival: Arrival) {
                             assert!(!raw.contains(stale),"{raw}");
                         }
                         println!("mid-turn loss {raw}");
-                        if arrival==Arrival::Lost{clock.clock.advance(Duration::from_secs(1));&[]}else{&["f8"]}
+                        if arrival==Arrival::Lost{clock.clock.advance(Duration::from_secs(1));&[]}else{&["tap:Reconnect"]}
                     }
                     11 if matches!(arrival,Arrival::Lost|Arrival::Resumed) && !raw.contains("Connection lost") && raw.contains("draft")
                         && (arrival==Arrival::Lost && ready && raw.contains("Answer during the restart") || arrival==Arrival::Resumed && running && raw.contains("Interrupt turn"))=>{
@@ -376,18 +376,18 @@ fn exercise(child: bool, arrival: Arrival) {
                         return;
                     }
                     8 if running => {
-                        assert!(!raw.contains("F7 Review requests"));
+                        assert!(!raw.contains("Review requests"));
                         clock.hinted.store(true, Ordering::SeqCst);
                         if matches!(arrival, Arrival::Manual | Arrival::Unavailable|Arrival::Empty) {
                             phase = 9;
-                            &["f7"]
+                            &["/","r","e","q","u","e","s","t","s","enter"]
                         } else {
                             let hint = json!({"kind":"approvalsChanged"});
                             stream.as_mut().unwrap().send(hint);
                             &[]
                         }
                     }
-                    9 if matches!(arrival,Arrival::Joining|Arrival::LostRead|Arrival::SlowTyping|Arrival::LoadingTyping) && stalled.get() => &["f7"],
+                    9 if matches!(arrival,Arrival::Joining|Arrival::LostRead|Arrival::SlowTyping|Arrival::LoadingTyping) && stalled.get() => &["/","r","e","q","u","e","s","t","s","enter"],
                     10 if arrival==Arrival::LoadingTyping && raw.contains("Refreshing approvals")=>&["d","o","space","a"],
                     11 if arrival==Arrival::SlowTyping && raw.contains("Trying again.")=>&["d","o","space","a"],
                     11|12 if matches!(arrival,Arrival::LoadingTyping|Arrival::SlowTyping) && !tui.dialogs.is_open() && tui.textarea.borrow().as_ref().is_some_and(|area|area.text()=="do a")=>{
@@ -408,12 +408,12 @@ fn exercise(child: bool, arrival: Arrival) {
                         assert!(!raw.contains("Loading approvals"),"{raw}");
                         clock.clock.advance(Duration::from_secs(55)); &[]
                     }
-                    9 if raw.contains("F7 Review requests") => &["f7"],
+                    9 if raw.contains("Review requests") => &["tap:Review requests"],
                     10 if arrival == Arrival::Pair && raw.contains("Approval 1/2") => {
                         assert!(raw.contains("Read guide"), "{raw}");
                         assert_eq!(clock.now_unix_ms(), 3100);
                         println!("First request {raw}");
-                        &["f7"]
+                        &["tap:Next"]
                     }
                     11 if arrival == Arrival::Pair && raw.contains("Approval 2/2") => {
                         assert!(raw.contains("Read plan"), "{raw}");
@@ -471,6 +471,7 @@ fn exercise(child: bool, arrival: Arrival) {
                 phase += 1;
                 cx.app().defer(move |cx| {
                     for key in keys {
+                        if let Some(word)=key.strip_prefix("tap:"){crate::shell_schedule::tap_word(cx.app(),word);continue;}
                         if *key == "paste" {cx.app().dispatch(Event::Paste("make it quick".into()));continue;}
                         let mut event = KeyEvent::from_shortcut(key.trim_start_matches("repeat:")).unwrap();
                         if key.starts_with("repeat:") {event.kind=opentui::input::KeyEventKind::Repeat;}
@@ -527,16 +528,16 @@ fn failed_first_read_gets_the_delayed_request() {
     exercise(true, Arrival::FailedOnce);
 }
 #[test]
-fn manual_f7_reads_the_new_session() {
+fn manual_requests_reads_the_new_session() {
     exercise(true, Arrival::Manual);
 }
 #[test]
-fn manual_f7_does_not_call_an_unavailable_list_empty() {
+fn manual_requests_does_not_call_an_unavailable_list_empty() {
     exercise(true, Arrival::Unavailable);
 }
 
 #[test]
-fn f7_joins_the_stalled_hint_and_the_dialog_recovers_on_retry() {
+fn requests_joins_the_stalled_hint_and_the_dialog_recovers_on_retry() {
     exercise(true, Arrival::Joining);
 }
 
@@ -556,7 +557,7 @@ fn a_lost_link_has_one_notice_and_keeps_the_draft_mid_turn() {
 }
 
 #[test]
-fn f8_recovers_the_open_turn_and_its_controls() {
+fn reconnect_recovers_the_open_turn_and_its_controls() {
     exercise(false, Arrival::Resumed)
 }
 #[test]
@@ -572,7 +573,7 @@ fn an_external_decision_returns_typing_to_the_composer() {
     exercise(false, Arrival::Elsewhere)
 }
 #[test]
-fn follow_closing_while_f7_waits_restarts_the_list_after_the_ten_second_notice() {
+fn follow_closing_while_requests_waits_restarts_the_list_after_the_ten_second_notice() {
     exercise(false, Arrival::LostRead)
 }
 

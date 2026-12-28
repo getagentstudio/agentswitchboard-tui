@@ -91,7 +91,7 @@ pub(super) fn install(
             ui.navigate(Route::Session { id: real.into() });
         } else {
             opencode_tui::tabs::open(ui, &real);
-            ui.toasts.error("Chat ready · F6");
+            ui.toasts.error("Chat ready");
         }
     }
 }

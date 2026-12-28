@@ -64,11 +64,11 @@ pub(super) fn bind(
                     ui.toasts.error("Write your question after /btw.");
                     return;
                 }
-                if let Some(cmd) = ui.keymap.commands().into_iter().find(|cmd| {
+                if let Some(cmd) = ui.keymap.commands().into_iter().filter(|cmd| {
                     cmd.slash
                         .as_ref()
                         .is_some_and(|s| s.name == name || s.aliases.contains(&name))
-                }) {
+                }).min_by_key(|cmd| matches!(name.as_str(), "sessions" | "search" | "find") && !cmd.id.starts_with("switchboard.")) {
                     if cmd.slash.is_some_and(|s| s.arguments) {
                         ui.keymap.dispatch("prompt.submit", None);
                     } else if bare {

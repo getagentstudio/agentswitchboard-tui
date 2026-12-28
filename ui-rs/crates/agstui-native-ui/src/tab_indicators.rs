@@ -1,4 +1,4 @@
-//! Observe OpenCode's open roots; F6 and the status line read the same sample.
+//! Observe OpenCode's open roots; The picker and the status line read the same sample.
 use agstui_opencode_transport::{SwitchboardTransport, TabStore};
 use agstui_switchboard_plugin::PluginHandle;
 use opencode_tui::Tui;

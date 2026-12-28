@@ -10,6 +10,7 @@ import { ManagedProcessGroup, type SignedArtifact } from "./native-tui-harness.t
 import { noticeText } from "./interface-words.ts";
 import { flatten } from "./slice3-command-driver.ts";
 import { encodeBracketedPaste, encodeTerminalKeys } from "./wterm-key-encoder.ts";
+import { terminalTap } from "./terminal-tap.ts";
 import { renderOriginal } from "./wterm-original-capture.ts";
 import { ManagedPty } from "./wterm-pty-session.ts";
 import {
@@ -24,7 +25,7 @@ import {
 const denyPasteboard =
   '(version 1)(allow default)(deny mach-lookup (global-name "com.apple.pasteboard.1"))';
 
-export const pickerTitle = "Sessions  F6";
+export const pickerTitle = "Sessions";
 
 export interface RigArtifacts {
   readonly ui: SignedArtifact;
@@ -96,6 +97,10 @@ export class NativeScreen {
   async started(): Promise<void> {
     this.uiPid = await until("native UI process", () => this.group.trackUi(this.pty.proc));
     await this.pty.corePromise;
+  }
+
+  tap(label: string): void {
+    this.send("-l", terminalTap(this.raw(), label));
   }
 
   send(...keys: string[]): void {
@@ -184,7 +189,7 @@ export class NativeScreen {
 
   async pickSession(title: string): Promise<void> {
     if (!this.raw().includes(pickerTitle)) {
-      this.send("F6");
+      this.send("-l", "/sessions", "Enter");
       await this.observe("picker", (_flat, raw) => raw.includes(pickerTitle));
     }
     const row = (): string => /> (.*)/.exec(this.raw())?.[1] ?? "";

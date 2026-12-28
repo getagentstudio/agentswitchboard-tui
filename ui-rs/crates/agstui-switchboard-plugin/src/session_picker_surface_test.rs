@@ -31,7 +31,7 @@ fn archived_rows_keep_ended_visible_before_long_metadata_at_narrow_widths() {
         },
         ..Default::default()
     });
-    fixture.key(NAME, "a");
+    fixture.tap(NAME, "toggle-archived");
     for width in [44, 48, 50] {
         let view = fixture.view(NAME, (width, 24));
         let rows: Vec<_> = view
@@ -74,7 +74,7 @@ fn archived_toggle_filters_the_action_target_and_handles_an_empty_active_list() 
         ..Default::default()
     });
     let rows = || text(&fixture.view(NAME, (48, 24)));
-    assert!(rows().contains("[a] Show archived (1)") && !rows().contains("> old"));
+    assert!(rows().contains("Show archived (1)") && !rows().contains("> old"));
     let view = fixture.view(NAME, (48, 24));
     let Some(opencode_plugin_abi::Action::Command { name, input }) =
         view.children().iter().find_map(|row| match row {
@@ -117,8 +117,8 @@ fn archived_toggle_filters_the_action_target_and_handles_an_empty_active_list() 
     assert!(rows().contains("No sessions"));
     fixture.key(NAME, "enter");
     assert!(fixture.actions.try_recv().is_err());
-    fixture.key(NAME, "a");
-    assert!(rows().contains("> old") && rows().contains("[a] Hide archived"));
+    fixture.tap(NAME, "toggle-archived");
+    assert!(rows().contains("> old") && rows().contains("Hide archived"));
     fixture.key(NAME, "enter");
     assert!(matches!(fixture.actions.try_recv(),Ok(PluginAction::Focus(s)) if s.session_id=="old"));
 }
@@ -133,14 +133,14 @@ fn loading_and_error_are_distinct_from_no_matches() {
         ..Default::default()
     });
     assert!(text(&fixture.view(NAME, (32, 24))).contains("Loading sessions..."));
-    fixture.key(NAME, "r");
+    fixture.tap(NAME, "refresh-list");
     assert!(fixture.actions.try_recv().is_err());
     fixture.screen.lock().unwrap().sessions = SessionListViewState::Error {
         generation: 1,
         message: "\x1b[31moffline".into(),
     };
     assert!(text(&fixture.view(NAME, (32, 24))).contains("Sessions unavailable:offline"));
-    fixture.key(NAME, "r");
+    fixture.tap(NAME, "refresh-list");
     assert!(matches!(
         fixture.actions.try_recv(),
         Ok(PluginAction::RefreshSessions)
@@ -207,7 +207,7 @@ fn idle_is_not_a_pending_load() {
     let fixture = Fixture::new(ScreenSnapshot::default());
     let frame = text(&fixture.view(NAME, (48, 12)));
     assert!(frame.contains("Session list not loaded") && frame.contains("Refresh"));
-    fixture.key(NAME, "r");
+    fixture.tap(NAME, "refresh-list");
     assert!(matches!(
         fixture.actions.try_recv(),
         Ok(PluginAction::RefreshSessions)
@@ -378,7 +378,7 @@ fn waits_come_first_on_every_grid_and_enter_uses_the_painted_target() {
         ]
         .into(),
     );
-    assert_eq!(snap.waiting_line().unwrap(), "“review” needs you · F6");
+    assert_eq!(snap.waiting_line().unwrap(), "“review” needs you");
     let fixture = Fixture::new(snap);
     for grid in [(48, 24), (80, 30), (120, 36)] {
         let frame = text(&fixture.view(NAME, grid));
@@ -399,7 +399,7 @@ fn waits_come_first_on_every_grid_and_enter_uses_the_painted_target() {
             ]
             .into(),
         );
-        assert_eq!(snap.waiting_line().unwrap(), "2 chats need you · F6");
+        assert_eq!(snap.waiting_line().unwrap(), "2 chats need you");
     }
     fixture.key(NAME, "enter");
     assert!(

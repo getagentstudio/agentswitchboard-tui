@@ -80,10 +80,10 @@ pub(super) fn advance(
         }
         1 if screen.contains("Transcript ses_two") && status.runs() => {}
         2 if status.unread.is_some() && !status.runs() => {}
-        3 if status.attention.is_some() && screen.contains("needs you · F6") => {
+        3 if status.attention.is_some() && screen.contains("needs you") => {
             assert!(!tui.dialogs.is_open());
         }
-        4 if status.attention.is_none() && !screen.contains("needs you · F6") && status.runs() => {
+        4 if status.attention.is_none() && !screen.contains("needs you") && status.runs() => {
             app.defer(move |_| tui.show_session(FIRST.into()));
         }
         5 if screen.contains("Transcript ses_one") && screen.contains("Ready") => {

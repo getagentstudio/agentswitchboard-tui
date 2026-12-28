@@ -184,7 +184,7 @@ fn exercise(case: Case) {
                 cx.app().defer(move |_|resume.send(()).unwrap());
             }
             if case == Case::Activity {
-                eprintln!("activity phase={phase} samples={:?} busy={} unread={} attention={} notice={} transcript={}", observed.lock().unwrap().activity,tui.tabs.status(&tui,FIRST).runs(),tui.tabs.status(&tui,FIRST).unread.is_some(),tui.tabs.status(&tui,FIRST).attention.is_some(),screen.contains("needs you · F6"), screen.contains("Transcript ses_two"));
+                eprintln!("activity phase={phase} samples={:?} busy={} unread={} attention={} notice={} transcript={}", observed.lock().unwrap().activity,tui.tabs.status(&tui,FIRST).runs(),tui.tabs.status(&tui,FIRST).unread.is_some(),tui.tabs.status(&tui,FIRST).attention.is_some(),screen.contains("needs you"), screen.contains("Transcript ses_two"));
                 if super::background_tabs::advance(cx.app(), tui, &screen, &mut phase, &timer) {
                     finished.set(true);
                     cx.quit();
@@ -205,7 +205,7 @@ fn exercise(case: Case) {
                 {
                     phase = 60;
                     cx.app().defer(move |cx| {
-                        key(cx.app(), "ctrl+f");
+                        crate::shell_schedule::tap_word(cx.app(),"Search");
                         type_text(cx.app(), "build");
                     });
                 }
@@ -438,7 +438,7 @@ fn exercise(case: Case) {
                     });
                 }
                 2 if matches!(case, Case::Typing | Case::Erased)
-                    && screen.contains("Side chat ready · F6") =>
+                    && screen.contains("Side chat ready") =>
                 {
                     assert_eq!(tui.tabs.current(&tui).as_deref(), Some(FIRST));
                     assert_eq!(

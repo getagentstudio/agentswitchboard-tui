@@ -12,13 +12,13 @@ mod driving_status_surface;
 mod fixture;
 mod folder_dialog;
 mod interrupt_gesture;
+mod navigation_actions;
 mod plugin_binding;
 mod plugin_state;
 mod question_fields;
 mod search_dialog_surface;
 mod session_controls;
 mod session_picker_surface;
-mod stop_confirmation;
 mod tool_request_lines;
 
 use opencode_plugin_abi::{Plugin, Setup};
@@ -43,33 +43,11 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
     approval_notices::register(setup, handle.clone());
     search_dialog_surface::register(setup, handle.clone());
     driving_status_surface::register(setup, handle.clone());
-    let approvals = handle.clone();
-    setup.layer(
-        dialog_layout::layer(LayerScope::Global, &["f6", "f7", "f8", "ctrl+f", "/"]),
-        move |host, event| {
-            let name = match dialog_layout::key_name(event) {
-                Some("f6") => session_picker_surface::NAME,
-                Some("f7") => {
-                    if let Some(message) = approvals.state().snapshot().send_block {
-                        host.toast(opencode_plugin_abi::Toast::new(
-                            opencode_plugin_abi::Variant::Info,
-                            message,
-                        ));
-                        return Handled::Consume;
-                    }
-                    approval_dialog_surface::open_approvals(host, &approvals);
-                    return Handled::Consume;
-                }
-                Some("f8") => {
-                    driving_status_surface::reconnect_from_key(host, approvals.state());
-                    return Handled::Consume;
-                }
-                Some("ctrl+f" | "/") => search_dialog_surface::NAME,
-                _ => return Handled::Pass,
-            };
-            dialog_layout::open(host, name);
-            Handled::Consume
-        },
+    navigation_actions::register(
+        setup,
+        handle.clone(),
+        session_picker_surface::NAME,
+        search_dialog_surface::NAME,
     );
     if let Some(paste) = handle.composer_paste.clone() {
         let mut layer = dialog_layout::layer(LayerScope::Composer, &[]);
@@ -80,7 +58,6 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
         });
     }
     folder_dialog::register(setup, handle.clone());
-    stop_confirmation::register(setup, handle.clone());
     interrupt_gesture::register(setup, handle.clone());
     session_controls::register(setup, handle);
     Ok(())

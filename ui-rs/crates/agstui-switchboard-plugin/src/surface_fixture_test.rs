@@ -131,6 +131,9 @@ impl Fixture {
     pub fn key(&self, name: &str, key: &str) -> Handled {
         self.event(name, json!({"type":"key","key":key}))
     }
+    pub fn tap(&self, name: &str, node: &str) {
+        self.event(name,json!({"type":"pointer","kind":"down","button":"left","node":node,"x":0,"y":0,"screen_x":0,"screen_y":0}));
+    }
     pub fn tap_and_confirm(&self, name: &str, choice: &str) {
         self.event(
             name,

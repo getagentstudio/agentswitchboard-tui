@@ -139,10 +139,8 @@ fn bar(active: &ActiveSession, width: u16) -> Render {
     } else {
         title
     };
-    let mut rows = vec![
-        Node::text([Span::new(format!("{title} · F9")).bold()])
-            .on_click(Click::new(Action::command(WAITING))),
-    ];
+    let mut rows =
+        vec![Node::text([Span::new(title).bold()]).on_click(Click::new(Action::command(WAITING)))];
     if count == 0 {
         return Render::Show(Node::column(rows));
     }
@@ -403,34 +401,13 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         },
     );
     setup.sized(Placement::append("session.composer.top"));
-    let keys = handle.clone();
-    setup.layer(
-        crate::dialog_layout::layer(opencode_plugin_abi::interact::LayerScope::Global, &["f9"]),
-        move |host, event| {
-            let action = match crate::dialog_layout::key_name(event) {
-                Some("f9") => WAITING,
-                _ => return Handled::Pass,
-            };
-            if let Route::Session { id } = host.route()
-                && keys
-                    .state()
-                    .snapshot()
-                    .active
-                    .is_some_and(|a| a.target.session_id == id && enabled(&a, action))
-            {
-                host.dispatch(action, None);
-                Handled::Consume
-            } else {
-                Handled::Pass
-            }
-        },
-    );
     let tasks = setup.tasks();
     for (name, title) in COMMANDS {
         let tasks = tasks.clone();
         let source = handle.clone();
         let command = Command::new(name).title(title).group("Session").palette();
         let command = match name {
+            WAITING => command.slash("waiting"),
             FORK => command.slash("btw").arguments(),
             CLOSE => command.slash("close"),
             ARCHIVE => command.slash("archive"),

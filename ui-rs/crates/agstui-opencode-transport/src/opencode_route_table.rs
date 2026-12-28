@@ -165,10 +165,9 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
         ("POST", ["", "api", "session", session, "form", request, "reply"]) => {
             Route::FormAnswer { session, request }
         }
-        ("POST", ["", "api", "session", _, "permission", _, "reply"]) => Route::Static(refusal(
-            409,
-            "decide this request in the approval dialog (F7)",
-        )),
+        ("POST", ["", "api", "session", _, "permission", _, "reply"]) => {
+            Route::Static(refusal(409, "decide this request in the approval dialog"))
+        }
         ("GET", ["", "api", "event"]) => Route::Events,
         ("GET", ["", "api", "form"]) => Route::Approvals { form: true },
         ("GET", ["", "api", "permission", "request"]) => Route::Approvals { form: false },
