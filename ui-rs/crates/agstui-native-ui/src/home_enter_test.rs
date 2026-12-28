@@ -44,10 +44,60 @@ fn double_enter_before_first_options_sends_once_to_first_folder() {
     before_options(2, EarlyAction::Send);
 }
 
+#[test]
+fn append_while_waiting() {
+    before_options(1, EarlyAction::Append);
+}
+#[test]
+fn undo_while_waiting() {
+    before_options(1, EarlyAction::Undo);
+}
+#[test]
+fn remount_while_waiting() {
+    before_options(1, EarlyAction::Remount);
+}
+#[test]
+fn paste_while_waiting() {
+    before_options(1, EarlyAction::Paste);
+}
+#[test]
+fn unchanged_refresh_while_waiting() {
+    before_options(1, EarlyAction::Refresh);
+}
+
+#[test]
+fn start_picker_owns_enter() {
+    ENDINGS.take();
+    shell_at(peer(Order::Picker(1)), Route::Home, |ui, _, calls, _| {
+        let owner = ui.weak();
+        let mut selected = false;
+        ui.app.on_headless_frame(move |cx, frame| {
+            let ui = owner.upgrade().unwrap();
+            if !selected && ui.dialogs.is_open() && frame.text().contains("Notebook 0") {
+                selected = true;
+                cx.app().defer(|cx| {
+                    cx.app()
+                        .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
+                });
+            } else if selected && !ui.dialogs.is_open() {
+                assert!(ENDINGS.take().is_empty());
+                let calls = calls.lock().unwrap();
+                let peer = calls.home.as_ref().unwrap();
+                assert!(peer.prompts.is_empty() && peer.creates.is_empty());
+                cx.quit();
+            }
+        });
+    });
+}
 #[derive(Clone, Copy)]
 enum EarlyAction {
     Send,
     Edit,
+    Append,
+    Undo,
+    Remount,
+    Paste,
+    Refresh,
     Timeout,
     Refused,
 }
@@ -56,16 +106,22 @@ enum EarlyAction {
 fn generated_early_enter_endings() {
     use agentstudio_test_support::{ReachTracker, campaign_settings};
     use hegel::{Hegel, generators as draw};
-    let mut reach = ReachTracker::new(&["sent", "edit", "timeout", "refused"]);
+    let mut reach = ReachTracker::new(&[
+        "sent", "edit", "append", "undo", "remount", "paste", "timeout", "refused",
+    ]);
     Hegel::new(|case| {
         let count = case.draw(draw::integers::<usize>().min_value(1).max_value(3));
         let mut actions = [
             (EarlyAction::Send, "sent"),
             (EarlyAction::Edit, "edit"),
+            (EarlyAction::Append, "append"),
+            (EarlyAction::Undo, "undo"),
+            (EarlyAction::Remount, "remount"),
+            (EarlyAction::Paste, "paste"),
             (EarlyAction::Timeout, "timeout"),
             (EarlyAction::Refused, "refused"),
         ];
-        actions.rotate_left(case.draw(draw::integers::<usize>().max_value(3)));
+        actions.rotate_left(case.draw(draw::integers::<usize>().max_value(7)));
         for (action, name) in actions {
             before_options(count, action);
             reach.mark(name);
@@ -85,7 +141,7 @@ fn before_options(count: usize, action: EarlyAction) {
         Order::Late
     });
     script.hold_options = Some((started, wait));
-    shell_at(script, Route::Home, move |ui, _, calls, clock| {
+    shell_at(script, Route::Home, move |ui, source, calls, clock| {
         let window = ui.weak();
         ENDINGS.take();
         let mut answer = Some(answer);
@@ -107,7 +163,7 @@ fn before_options(count: usize, action: EarlyAction) {
                 0 if editor_state(&ui).is_some() && ready.get() => {
                     phase = 1;
                     cx.app().defer(move |cx| {
-                        type_text(cx.app(), "go");
+                        if matches!(action, EarlyAction::Paste) { cx.app().dispatch(Event::Paste("go".into())); } else { type_text(cx.app(), "go"); }
                         for _ in 0..count {
                             cx.app()
                                 .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
@@ -118,20 +174,45 @@ fn before_options(count: usize, action: EarlyAction) {
                     assert!(screen.contains("Waiting for"), "{screen}");
                     phase = 2;
                     match action {
+                        EarlyAction::Refresh => {
+                            let source = source.clone();
+                            let release = answer.take().unwrap();
+                            ready.set(false);
+                            let refreshed = ready.clone();
+                            ui.app.spawn(async move {
+                                let (ok, ()) = tokio::join!(biased; source.refresh_sessions(), async { release.send(()).unwrap() });
+                                ok
+                            }, move |cx, ok| {
+                                assert!(ok);
+                                refreshed.set(true);
+                                cx.app().request_redraw();
+                            });
+                        }
                         EarlyAction::Timeout => clock.advance(std::time::Duration::from_secs(15)),
-                        EarlyAction::Edit => {
+                        EarlyAction::Edit | EarlyAction::Append | EarlyAction::Undo | EarlyAction::Remount => {
                             let answer = answer.take().unwrap();
                             cx.app().defer(move |cx| {
-                                type_text(cx.app(), "x");
+                                let epoch = crate::composer_navigation::edit_epoch(&ui);
+                                match action {
+                                    EarlyAction::Remount => {ui.navigate(Route::Home);}
+                                    EarlyAction::Edit => cx.app().dispatch(Event::Key(KeyEvent::from_shortcut("backspace").unwrap())),
+                                    EarlyAction::Undo => {
+                                        type_text(cx.app(), "x");
+                                        cx.app().dispatch(Event::Key(KeyEvent::from_shortcut("backspace").unwrap()));
+                                        assert_ne!(epoch, crate::composer_navigation::edit_epoch(&ui));
+                                        assert_eq!(editor_state(&ui).unwrap().0,"go");
+                                    }
+                                    _ => type_text(cx.app(), "xyz"),
+                                }
                                 answer.send(()).unwrap();
                             });
                         }
                         _ => answer.take().unwrap().send(()).unwrap(),
                     }
                 }
-                2 if !matches!(action, EarlyAction::Send) && !screen.contains("Waiting for") => {
+                2 if matches!(action, EarlyAction::Edit | EarlyAction::Timeout | EarlyAction::Refused) && !screen.contains("Waiting for") => {
                     let expected = match action {
-                        EarlyAction::Edit => "gox",
+                        EarlyAction::Edit => "g",
                         EarlyAction::Refused if screen.contains("Only the owner") => "go",
                         EarlyAction::Timeout if screen.contains("didn't answer") => "go",
                         _ => return,
@@ -145,7 +226,7 @@ fn before_options(count: usize, action: EarlyAction) {
                     assert_eq!(events.len(), count);
                     assert!(events[..count-1].iter().all(|event| *event == HomeEnd::Replaced));
                     match action {
-                        EarlyAction::Edit => assert_eq!(events.last(), Some(&HomeEnd::LeftByPerson)),
+                        EarlyAction::Edit => assert_eq!(events.last(), Some(&HomeEnd::Refused("Not sent: the text changed. Press Enter again.".into()))),
                         _ => assert!(matches!(events.last(), Some(HomeEnd::Refused(reason)) if !reason.is_empty())),
                     }
                     let calls = calls.lock().unwrap();
@@ -153,7 +234,7 @@ fn before_options(count: usize, action: EarlyAction) {
                     assert!(peer.creates.is_empty() && peer.prompts.is_empty());
                     cx.quit();
                 }
-                2 if screen.contains("Transcript ses_two") => {
+                2 if ready.get() && screen.contains("Transcript ses_two") => {
                     let calls = calls.lock().unwrap();
                     let peer = calls.home.as_ref().unwrap();
                     assert_eq!(peer.creates.len(), 1);
@@ -164,6 +245,8 @@ fn before_options(count: usize, action: EarlyAction) {
                     assert_eq!(peer.creates[0]["workspaceId"], WORKSPACE);
                     assert_eq!(peer.creates[0]["agentProgram"], "claude");
                     assert_eq!(peer.prompts.len(), 1);
+                    assert_eq!(peer.prompts[0]["request"]["action"]["parts"][0]["text"], "go");
+                    assert_eq!(editor_state(&ui).unwrap().0, if matches!(action, EarlyAction::Append) {"xyz"} else {""});
                     cx.quit();
                 }
                 _ => {}
@@ -251,6 +334,10 @@ fn program_history(turns: usize, count: usize, expected: &'static str) {
                         let mut outcomes = vec![HomeEnd::Replaced; count - 1];
                         outcomes.push(HomeEnd::Sent);
                         assert_eq!(ENDINGS.take(), outcomes);
+                        assert_eq!(
+                            peer.prompts[0]["request"]["action"]["parts"][0]["text"],
+                            "go"
+                        );
                         let args = &peer.creates[0];
                         assert_eq!(args["agentProgram"], expected);
                         assert_eq!(
@@ -318,7 +405,11 @@ fn program_history(turns: usize, count: usize, expected: &'static str) {
                         phase = 3;
                         assert_eq!(ui.local.current().unwrap().provider_id, expected);
                         cx.app().defer(move |cx| {
-                            type_text(cx.app(), "go");
+                            if turns % 2 == 0 {
+                                cx.app().dispatch(Event::Paste("go".into()));
+                            } else {
+                                type_text(cx.app(), "go");
+                            }
                             for _ in 0..count {
                                 cx.app().dispatch(Event::Key(
                                     KeyEvent::from_shortcut("enter").unwrap(),

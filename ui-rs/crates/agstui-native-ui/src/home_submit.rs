@@ -9,9 +9,7 @@ use std::{
 };
 
 struct Pending {
-    route: Rc<Route>,
     shown: Option<ShownChoice>,
-    epoch: Option<u64>,
     wait: Rc<crate::prompt_wait::PromptWait>,
     target: Option<HomeTarget>,
 }
@@ -24,6 +22,7 @@ struct HomeSend {
     handle: agstui_switchboard_plugin::PluginHandle,
     pending: RefCell<Option<Rc<Pending>>>,
     replaying: Cell<bool>,
+    notice: RefCell<Option<String>>,
     rejected: RefCell<Option<RejectedChoice>>,
 }
 type Hold = Rc<HomeSend>;
@@ -178,7 +177,6 @@ impl ShownChoice {
 pub(crate) enum HomeEnd {
     Sent,
     Replaced,
-    LeftByPerson,
     Refused(String),
 }
 
@@ -201,7 +199,14 @@ impl HomeSend {
     fn end(&self, ui: Option<&Tui>, end: HomeEnd) {
         if let Some(send) = self.pending.take() {
             send.wait.finish();
-            end.report(ui);
+            if let HomeEnd::Refused(reason) = &end
+                && ui.is_some_and(|ui| ui.dialogs.is_open() || !matches!(*ui.route(), Route::Home))
+            {
+                self.notice.replace(Some(reason.clone()));
+                end.report(None);
+            } else {
+                end.report(ui);
+            }
         }
     }
 
@@ -224,19 +229,7 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     if text.trim().is_empty() {
         return;
     }
-    let replaced = hold
-        .pending
-        .borrow()
-        .as_ref()
-        .is_some_and(|send| send.wait.active());
-    hold.end(
-        Some(ui),
-        if replaced {
-            HomeEnd::Replaced
-        } else {
-            HomeEnd::LeftByPerson
-        },
-    );
+    hold.end(Some(ui), HomeEnd::Replaced);
     if let Some(reason) = hold
         .rejected
         .borrow()
@@ -251,8 +244,6 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
         wait: crate::prompt_wait::PromptWait::begin(ui, source, &hold.handle, text),
         target: source.home_target(),
         shown: ShownChoice::capture(ui, source),
-        route: ui.route(),
-        epoch: crate::composer_navigation::edit_epoch(ui),
     });
     hold.pending.replace(Some(pending.clone()));
     read_choices(ui, source, hold, pending, source.home_list_deadline());
@@ -294,19 +285,23 @@ fn read_choices(
         move |_, answer| {
             if hold.owns(&pending) {
                 let Some(ui) = window.upgrade() else {
-                    return hold.end(None, HomeEnd::LeftByPerson);
+                    return hold.end(
+                        None,
+                        HomeEnd::Refused("Not sent: the window closed.".into()),
+                    );
                 };
                 let text = ui.textarea.borrow().as_ref().map(|area| area.text());
-                let end = if !pending.wait.active()
-                    || !matches!(&*ui.route(), Route::Home)
-                    || ui.dialogs.is_open()
-                    || text.as_ref().is_some_and(|text| text != &pending.wait.text)
-                    || (Rc::ptr_eq(&pending.route, &ui.route())
-                        && pending.epoch != crate::composer_navigation::edit_epoch(&ui))
-                {
-                    HomeEnd::LeftByPerson
+                let end = if !matches!(*ui.route(), Route::Home) || ui.dialogs.is_open() {
+                    HomeEnd::Refused(INTERRUPTED.into())
                 } else if let Some(reason) = source.prompt_loss_reason(None) {
                     HomeEnd::Refused(reason)
+                } else if !pending.wait.active() {
+                    HomeEnd::Refused(INTERRUPTED.into())
+                } else if text
+                    .as_ref()
+                    .is_some_and(|value| !value.starts_with(&pending.wait.text))
+                {
+                    HomeEnd::Refused(CHANGED.into())
                 } else if text.is_none() {
                     HomeEnd::Refused(READ_FAILED.into())
                 } else if let Some((complete, deadline)) = answer {
@@ -345,7 +340,10 @@ fn read_choices(
     );
 }
 
-fn submit_ready(ui: &Tui, source: &SwitchboardTransport, hold: &HomeSend, pending: &Pending) {
+const CHANGED: &str = "Not sent: the text changed. Press Enter again.";
+const INTERRUPTED: &str = "Not sent: the wait ended. Press Enter again.";
+
+fn submit_ready(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &HomeSend, pending: &Pending) {
     apply_home_agent(ui, source, hold);
     if let Some(shown) = &pending.shown
         && let Err(reason) = shown.restore(ui, source)
@@ -355,15 +353,37 @@ fn submit_ready(ui: &Tui, source: &SwitchboardTransport, hold: &HomeSend, pendin
     if !ui.local.catalog_ready() || ui.local.agent().is_none() || ui.local.selection().is_none() {
         return hold.end(Some(ui), HomeEnd::Refused(READ_FAILED.into()));
     }
+    let Some(area) = ui.textarea.borrow().clone() else {
+        return hold.end(Some(ui), HomeEnd::Refused(READ_FAILED.into()));
+    };
+    let draft = area.text();
+    let Some(rest) = draft.strip_prefix(&pending.wait.text) else {
+        return hold.end(Some(ui), HomeEnd::Refused(CHANGED.into()));
+    };
+    if !rest.is_empty() {
+        use opencode_tui_ui::prompt_input::{end, offset_at, replace};
+        let split = offset_at(&area, pending.wait.text.len());
+        replace(&area, split, end(&area), "");
+        if area.text() != pending.wait.text {
+            area.set_text(&draft);
+            return hold.end(Some(ui), HomeEnd::Refused(CHANGED.into()));
+        }
+    }
     // Dispatch can synchronously leave Home. Detach before the route observer runs.
     hold.pending.take();
     pending.wait.finish();
     hold.replaying.set(true);
     let sent = ui.keymap.dispatch("prompt.submit", None);
     hold.replaying.set(false);
-    let outcome = if sent == opentui::keymap::RunResult::Ok {
+    let outcome = if sent == opentui::keymap::RunResult::Ok && area.text().is_empty() {
+        if !rest.is_empty() {
+            crate::prompt_delivery::carry_typing(ui, source.clone(), rest.to_owned());
+        }
         HomeEnd::Sent
     } else {
+        if !rest.is_empty() {
+            area.insert(rest);
+        }
         HomeEnd::Refused(READ_FAILED.into())
     };
     outcome.report(Some(ui));
@@ -379,18 +399,19 @@ pub(super) fn install(
         agent: Default::default(),
         pending: Default::default(),
         replaying: Default::default(),
+        notice: Default::default(),
         rejected: Default::default(),
     });
     let window = tui.weak();
     let cancel = hold.clone();
     let leave = tui.keymap.keymap().on_state(move || {
-        if window
-            .upgrade()
-            .is_none_or(|ui| !matches!(&*ui.route(), Route::Home) || ui.dialogs.is_open())
-        {
-            cancel.end(None, HomeEnd::LeftByPerson);
+        let Some(ui) = window.upgrade() else { return };
+        if !matches!(*ui.route(), Route::Home) || ui.dialogs.is_open() {
+            cancel.end(Some(&ui), HomeEnd::Refused(INTERRUPTED.into()));
             cancel.agent.take();
             cancel.rejected.take();
+        } else if let Some(reason) = cancel.notice.take() {
+            ui.toasts.error(reason);
         }
     });
     let window = tui.weak();
@@ -415,21 +436,24 @@ pub(super) fn install(
                 return;
             }
             if let Some(reason) = source.prompt_loss_reason(None) {
-                if source.relay_is_closed()
-                    || ui.dialogs.is_open()
-                    || !matches!(&*ui.route(), Route::Home)
-                {
-                    pending.end(None, HomeEnd::Refused(reason));
-                } else {
-                    pending.end(Some(&ui), HomeEnd::Refused(reason));
-                }
+                pending.end(Some(&ui), HomeEnd::Refused(reason));
             } else if pending.pending.borrow().as_ref().is_some_and(|send| {
                 send.target
                     .as_ref()
                     .zip(source.home_target().as_ref())
                     .is_some_and(|(before, now)| before.chosen_another(now))
             }) {
-                pending.end(None, HomeEnd::LeftByPerson);
+                pending.end(
+                    Some(&ui),
+                    HomeEnd::Refused("The destination changed. Choose again.".into()),
+                );
+            } else if pending
+                .pending
+                .borrow()
+                .as_ref()
+                .is_some_and(|send| !send.wait.active())
+            {
+                pending.end(Some(&ui), HomeEnd::Refused(INTERRUPTED.into()));
             }
         });
     // On Home there is no running turn. Queue does what Enter would do,

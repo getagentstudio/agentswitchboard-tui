@@ -34,16 +34,21 @@ impl PromptWait {
         Rc::new_cyclic(|weak: &Weak<Self>| {
             let key = weak.clone();
             let paste = weak.clone();
-            let mut handlers = vec![
-                ui.app.on_key_capture(move |cx, _| {
-                    let current = key.clone();
-                    cx.app().defer(move |_| Self::check(&current));
-                }),
-                ui.app.on_paste(move |cx, _| {
-                    let current = paste.clone();
-                    cx.app().defer(move |_| Self::check(&current));
-                }),
-            ];
+            // Home reconciles the full draft at replay, including edits followed by undo.
+            let mut handlers = if session.is_some() {
+                vec![
+                    ui.app.on_key_capture(move |cx, _| {
+                        let current = key.clone();
+                        cx.app().defer(move |_| Self::check(&current));
+                    }),
+                    ui.app.on_paste(move |cx, _| {
+                        let current = paste.clone();
+                        cx.app().defer(move |_| Self::check(&current));
+                    }),
+                ]
+            } else {
+                Vec::new()
+            };
             if let Some(id) = session {
                 let client = source.clone();
                 let current = weak.clone();

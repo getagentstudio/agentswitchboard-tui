@@ -148,3 +148,22 @@ pub(super) fn block_disconnected(
         .binding(Binding::new("enter").cmd("prompt.submit"));
     [commands, enter].map(|layer| ui.keymap.keymap().register_layer(layer))
 }
+
+// OpenCode defers navigation to the provisional chat until after dispatch.
+// Put subsequent typing in the new composer without overwriting a restored draft.
+pub(super) fn carry_typing(
+    ui: &Tui,
+    source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
+    text: String,
+) {
+    let owner = ui.weak();
+    ui.app.defer(move |_| {
+        let Some(ui) = owner.upgrade() else { return };
+        let field = ui.textarea.borrow().clone();
+        if let Some(area) = field.filter(|a| a.text().is_empty()) {
+            area.insert(&text);
+        } else {
+            source.defer_home_text(text);
+        }
+    });
+}

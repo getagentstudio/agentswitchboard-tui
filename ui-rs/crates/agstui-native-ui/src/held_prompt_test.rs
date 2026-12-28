@@ -225,25 +225,15 @@ fn run(case: Case) {
                 {
                     assert_eq!(editor_state(&ui).unwrap().0, "go");
                     if matches!(case, Case::Escape | Case::Escape48 | Case::Escape80) {
-                        // Retain the actual colored cells for local headless proof.
                         let cells = frame
                             .cells
                             .iter()
                             .enumerate()
-                            .filter(|(_, cell)| {
-                                !cell.symbol.trim().is_empty() || cell.bg != frame.cells[0].bg
+                            .filter(|(_, c)| {
+                                !c.symbol.trim().is_empty() || c.bg != frame.cells[0].bg
                             })
-                            .map(|(i, cell)| {
-                                json!([
-                                    i,
-                                    cell.symbol,
-                                    cell.fg.r,
-                                    cell.fg.g,
-                                    cell.fg.b,
-                                    cell.bg.r,
-                                    cell.bg.g,
-                                    cell.bg.b
-                                ])
+                            .map(|(i, c)| {
+                                json!([i, c.symbol, c.fg.r, c.fg.g, c.fg.b, c.bg.r, c.bg.g, c.bg.b])
                             })
                             .collect::<Vec<_>>();
                         println!("wait-frame {}", json!([frame.width, frame.height, cells]));
@@ -263,7 +253,7 @@ fn run(case: Case) {
                             return;
                         }
                         Case::Replace => &["x", "enter"],
-                        Case::Edit => &["x"],
+                        Case::Edit => &["backspace"],
                         Case::ChangeOnly
                         | Case::MacOnly
                         | Case::WorkspaceOnly
@@ -348,7 +338,9 @@ fn run(case: Case) {
                 }
                 6 if matches!(case, Case::HomeDialog | Case::SessionDialog) => {
                     assert!(!ui.dialogs.is_open(), "one Escape must close the dialog");
-                    assert!(ui.toasts.current().is_none());
+                    if case == Case::SessionDialog {
+                        assert!(ui.toasts.current().is_none());
+                    }
                     phase = 3;
                     cx.app().request_redraw();
                     return;
@@ -380,7 +372,7 @@ fn run(case: Case) {
                 3 if !matches!(
                     case,
                     Case::Replace | Case::Folder | Case::Mac | Case::Workspace
-                ) && !screen.contains("Waiting for ") =>
+                ) && (case == Case::Edit || !screen.contains("Waiting for ")) =>
                 {
                     let at = opencode_tui::features::location::active(&ui);
                     let tasks = opencode_tui::prompt::metadata::sync(&ui.data, &at);
@@ -400,15 +392,28 @@ fn run(case: Case) {
                     );
                     return;
                 }
-                4 if settled.get() => {
-                    assert!(
-                        ui.toasts.current().is_none(),
-                        "{case:?} unexpected notice {:?}",
-                        ui.toasts.current().map(|n| n.message)
-                    );
+                4 if settled.get() && !screen.contains("Waiting for ") => {
+                    let notice = ui.toasts.current().map(|n| n.message);
+                    match case {
+                        Case::SessionEscape | Case::SessionDialog | Case::Picker => {
+                            assert_eq!(notice, None)
+                        }
+                        Case::Edit => assert_eq!(
+                            notice.as_deref(),
+                            Some("Not sent: the text changed. Press Enter again.")
+                        ),
+                        Case::ChangeOnly | Case::MacOnly | Case::WorkspaceOnly => assert_eq!(
+                            notice.as_deref(),
+                            Some("The destination changed. Choose again.")
+                        ),
+                        _ => assert!(
+                            notice.is_some_and(|text| text.starts_with("Not sent")),
+                            "{case:?}"
+                        ),
+                    }
                     assert_eq!(
                         editor_state(&ui).unwrap().0,
-                        if case == Case::Edit { "gox" } else { "go" }
+                        if case == Case::Edit { "g" } else { "go" }
                     );
                     assert!(!screen.contains("Waiting for "));
                     &[]
@@ -532,7 +537,6 @@ fn session_escape() {
 fn folder() {
     run(Case::Folder);
 }
-
 #[test]
 fn changed_mac_replaces_the_first_destination() {
     run(Case::Mac);
@@ -541,7 +545,6 @@ fn changed_mac_replaces_the_first_destination() {
 fn changed_workspace_replaces_the_first_destination() {
     run(Case::Workspace);
 }
-
 #[test]
 fn dialog_cancels_home_hold() {
     run(Case::HomeDialog);
@@ -559,7 +562,7 @@ fn relay_loss_explains_the_held_enter_before_any_list_reply() {
     run(Case::LostRelay);
 }
 #[test]
-fn changed_folder_without_enter_ends_silently() {
+fn changed_folder_without_enter_explains_refusal() {
     run(Case::ChangeOnly);
 }
 #[test]
@@ -581,11 +584,11 @@ fn escape_at_80_columns() {
 }
 
 #[test]
-fn changed_mac_without_enter_ends_silently() {
+fn changed_mac_without_enter_explains_refusal() {
     run(Case::MacOnly);
 }
 #[test]
-fn changed_workspace_without_enter_ends_silently() {
+fn changed_workspace_without_enter_explains_refusal() {
     run(Case::WorkspaceOnly);
 }
 

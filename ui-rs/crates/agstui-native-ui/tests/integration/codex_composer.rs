@@ -432,6 +432,32 @@ fn home_explains_codex_without_offering_a_start_and_translates_host_errors() {
     assert!(done.get());
 }
 
+// A capability failure can show the outage before the watch has even failed.
+// Advance the shared clock only after the first follow retry has a deadline.
+struct RetryScheduled;
+struct FollowClock {
+    clock: ManualLinkClock,
+    proxy: AppProxy,
+}
+impl agentstudio_link_core::LinkClock for FollowClock {
+    fn now(&self) -> agentstudio_link_core::LinkInstant {
+        self.clock.now()
+    }
+    fn now_unix_ms(&self) -> u64 {
+        self.clock.now_unix_ms()
+    }
+    fn sleep_until(
+        &self,
+        at: agentstudio_link_core::LinkInstant,
+    ) -> agentstudio_link_core::LinkSleep {
+        let sleep = self.clock.sleep_until(at);
+        if at == self.now().after(Duration::from_secs(1)) {
+            let _ = self.proxy.send(RetryScheduled);
+        }
+        sleep
+    }
+}
+
 struct Retried;
 struct Unavailable {
     base: MissingLog,
@@ -484,7 +510,16 @@ fn codex_outage_keeps_the_draft_and_retries_even_if_the_directory_said_reachable
             signal.set(true);
             cx.app().request_redraw();
         });
-        let clock = Arc::new(ManualLinkClock::new());
+        let scheduled = Rc::new(Cell::new(false));
+        let ready = scheduled.clone();
+        app.on_message(move |cx, _: &RetryScheduled| {
+            ready.set(true);
+            cx.app().request_redraw();
+        });
+        let clock = Arc::new(FollowClock {
+            clock: ManualLinkClock::new(),
+            proxy: app.proxy(),
+        });
         let done = Rc::new(Cell::new(false));
         let seen = done.clone();
         let result = run_with_stream(
@@ -512,8 +547,11 @@ fn codex_outage_keeps_the_draft_and_retries_even_if_the_directory_said_reachable
                                 }
                             });
                         }
-                        1 if text.contains("draft") && text.contains("Your text is still here") => {
-                            clock.advance(Duration::from_secs(1));
+                        1 if scheduled.get()
+                            && text.contains("draft")
+                            && text.contains("Your text is still here") =>
+                        {
+                            clock.clock.advance(Duration::from_secs(1));
                         }
                         2 if retried.get()
                             && text.contains("draft")
