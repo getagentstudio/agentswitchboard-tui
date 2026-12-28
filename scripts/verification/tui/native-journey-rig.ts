@@ -188,6 +188,8 @@ export class NativeScreen {
   }
 
   async pickSession(title: string): Promise<void> {
+    // Two chats open the picker at startup. Typing before it is painted would filter it instead.
+    if (!this.frames) await this.observe("startup-picker", (_flat, raw) => raw.includes(pickerTitle));
     if (!this.raw().includes(pickerTitle)) {
       this.send("-l", "/sessions", "Enter");
       await this.observe("picker", (_flat, raw) => raw.includes(pickerTitle));

@@ -26,6 +26,10 @@ pub(super) fn exercise_question(ui: &Tui, parent: SessionRef) {
         parent,
         question: "quick question".into(),
     };
+    exercise_action(ui, action);
+}
+#[cfg(test)]
+pub(super) fn exercise_action(ui: &Tui, action: PluginAction) {
     assert!(
         ui.app
             .proxy()

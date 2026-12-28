@@ -102,12 +102,22 @@ fn take_back(case: Case, options: opentui::app::HeadlessOptions, cover: bool) {
                         assert_eq!(phase, if case == Case::ExpiredReturn { 2 } else { 3 });
                         assert!(screen.contains("Remove files"));
                         phase = 3;
-                        cx.app()
-                            .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "Remove files"))
+                        cx.app().defer(move |cx| {
+                            crate::shell_schedule::tap_word(cx.app(), "Remove files");
+                            assert!(!tui.dialogs.is_open());
+                            for key in ["end", "x", "y", "z"] {
+                                cx.app()
+                                    .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                            }
+                            assert_eq!(
+                                tui.textarea.borrow().as_ref().unwrap().text(),
+                                "recovered textxyz"
+                            );
+                        })
                     }
                     4 if !screen.contains("expired")
                         && !screen.contains("one.png")
-                        && draft == "recovered text" =>
+                        && draft == "recovered textxyz" =>
                     {
                         seen.set(true);
                         cx.quit();

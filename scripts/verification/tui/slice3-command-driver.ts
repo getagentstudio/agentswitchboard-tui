@@ -16,10 +16,8 @@ import {
 } from "./wterm-terminal-core.ts";
 
 export const commandStates = [
-  "01-btw-empty",
-  "02-btw-fork",
-  "03-btw-prompt",
-  "04-btw-error",
+  "01-unserved-command",
+  "04-archived-prompt",
   "06-compact-success",
   "07-compact-busy",
   "08-fork-success",
@@ -240,7 +238,3 @@ export class CommandDriver {
   }
 }
 
-export function sourceChatVisible(raw: string, question: string): boolean {
-  const transcript = flatten(raw.split("\n").slice(1).join("\n"));
-  return transcript.includes("Daily fixture assistant reply") && !transcript.includes(question);
-}

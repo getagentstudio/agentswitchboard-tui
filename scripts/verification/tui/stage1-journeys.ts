@@ -332,7 +332,7 @@ export const refusedActions: Scenario = {
   outcomes: {
     "V11.fork-refused": "/fork is refused as unsupported and says so (L5)",
     "V11.rewind-refused": "/rewind is refused as unsupported and says so (L5)",
-    "V11.archived-read-only": "/btw in an archived session is refused as read-only, keeping the question (L5)",
+    "V11.archived-read-only": "An archived session opens to be read; a prompt in it is refused, keeping the text (L5)",
     "V11.search-page": "The search command in the palette opens the search page",
   },
   async run(rig, cases) {
@@ -342,7 +342,7 @@ export const refusedActions: Scenario = {
       const offset = rig.gatewayLog().length;
       await ask();
       await rig.logged(action, offset, new RegExp(`fixture-refused reason=${action}Unsupported`));
-      await screen.visible(action, action === "fork" ? "This agent can't copy a session." : "Undo isn't available for this agent yet.", "Message #20 ");
+      await screen.visible(action, "This agent can't copy a session.", "Message #20 ");
     };
     await cases.check("V11.fork-refused", () =>
       refused("fork", async () => {
@@ -351,7 +351,13 @@ export const refusedActions: Scenario = {
         screen.send("Enter");
       }).then(() => rig.capture(screen, "fork-refused")),
     );
-    await cases.check("V11.rewind-refused", () => refused("rewind", () => screen.send("C-x", "u")));
+    await cases.check("V11.rewind-refused", async () => {
+      const offset = rig.gatewayLog().length;
+      screen.send("C-x", "u");
+      await screen.visible("rewind", "Rewind is unavailable. Your files and history are unchanged.", "Message #20 ");
+      await screen.settle("rewind-settled");
+      adopted(!/tool=session_command/.test(rig.gatewayLog().slice(offset)), "an unserved undo was sent");
+    });
     await rig.capture(screen, "refused-actions");
     await cases.check("V11.search-page", async () => {
       await screen.command(commands.search);
@@ -375,7 +381,8 @@ export const refusedActions: Scenario = {
       await screen.visible("show-archived", primaryTitle, "· ended");
       screen.send("Enter");
       await screen.gone("read-archived", "Hide archived");
-      const question = "/btw Is this archived?";
+      await screen.visible("archived-history", "Message #20 ");
+      const question = "Is this archived?";
       await screen.type(question);
       const asked = rig.gatewayLog().length;
       screen.send("Enter");

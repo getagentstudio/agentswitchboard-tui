@@ -123,9 +123,7 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
     (s) => s.includes("This agent can't copy a session.") && log().includes("action=forkSession"),
   );
   send("C-x", "u");
-  await observe(
-    "rewind-refusal",
-    (s) => s.includes("Undo isn't available for this agent yet.") && log().includes("action=rewindSession"),
-  );
+  await visible("rewind-refusal", "Rewind is unavailable.");
+  assert(!log().includes("action=rewindSession"), "an unserved undo was sent");
   completed.push("Live title, fork and rewind refusal");
 }

@@ -55,6 +55,11 @@ pub(super) fn bind(
                 if ui.keymap.mode() == "autocomplete" {
                     ui.keymap.dispatch("prompt.autocomplete.hide", None);
                 }
+                if !bare && let opencode_tui::Route::Session {id} = &*ui.route()
+                    && let Some(reason) = source.send_block(id.as_str()) {
+                    crate::prompt_reason::refuse(&ui, reason);
+                    return;
+                }
                 if name == "remove-files" {
                     remove_files(&ui, &text);
                     return;

@@ -76,7 +76,7 @@ impl SwitchboardTransport {
         }
         // A deliberate reopen can discover that Codex has connected since
         // the previous probe. Blocked actions never start probes themselves.
-        if self.send_block(id).is_some() {
+        if self.codex_disconnected(id) {
             self.lock().selection.codex_probe = Default::default();
         }
         self.complete_navigation(id);

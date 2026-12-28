@@ -362,7 +362,7 @@ impl SwitchboardTransport {
         if screen.connection.relay_closed() {
             return None;
         }
-        screen.selection.send_block(target)
+        screen.action_block(target)
     }
 
     pub fn catalog_notice(&self) -> Option<String> {

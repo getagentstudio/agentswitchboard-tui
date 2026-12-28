@@ -105,10 +105,10 @@ pub(super) fn block_disconnected(
     // The host builds the palette after it moves focus to the dialog.
     let mut commands = Layer::new()
         .priority(7)
-        .enabled(Condition::when(disconnected.clone()))
-        .command(Command::new("prompt.submit", |_| true))
-        .command(Command::new("prompt.queue", |_| true));
+        .enabled(Condition::when(disconnected.clone()));
     for name in [
+        "prompt.submit",
+        "prompt.queue",
         "session.compact",
         "session.fork",
         "switchboard.btw",
@@ -127,10 +127,14 @@ pub(super) fn block_disconnected(
                 return false;
             };
             ui.dialogs.clear();
-            ui.toasts.error(message);
+            crate::prompt_reason::refuse(&ui, message);
             true
         });
-        commands = commands.command(crate::host_commands::replace(ui, action));
+        commands = commands.command(if matches!(name, "prompt.submit" | "prompt.queue") {
+            action
+        } else {
+            crate::host_commands::replace(ui, action)
+        });
     }
     let editor = ui.weak();
     let enter = Layer::new()

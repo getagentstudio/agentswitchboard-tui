@@ -9,7 +9,7 @@ const expected = new Map<string, string>([
   ["lost-gateway", "Disconnect the gateway. The loss time and the last transcript stay visible."],
   ["text-only-refusal", "Paste an image and send. The notice names the file and the draft remains."],
   ["queue-paused", "Restart with three waiting prompts. Each visible prompt says why it waits."],
-  ["archived-read-only", "Ask a side question in an archive. The draft remains available."],
+  ["archived-read-only", "Write in an archived chat. Its history is shown and the text stays."],
   ["item-at-limit", "Open the largest supported item. Its last line is visible."],
   ["item-over-limit", "Open an oversized item. The screen explains the interruption."],
   ["changed-while-away", "Switch back after a change. The refreshed transcript is visible."],
@@ -35,9 +35,8 @@ expected.set("workspace-choice","Open /folder. The list lets you select the work
 expected.set("start-waiting","Enter holds the first prompt while the Mac answers. Escape keeps the draft.");
 expected.set("start-unknown","Lose the first reply. Enter asks again with the same operation.");
 const captions = [
-  "Open side chat. The question field is empty.", "Ask a question. The answer is pending.",
-  "Wait for the answer. It appears beside the transcript.", "Ask in an archive. The question stays.",
-  "Copy the answer. The copy notice appears.", "Compact an idle session. The transcript confirms compaction.",
+  "Type a command that is not served yet. The text stays, with the reason.", "Write in an archive. The text stays, with the reason.",
+  "Compact an idle session. The transcript confirms compaction.",
   "Compact during a turn. The notice explains when to retry.", "Copy a session. Its child opens.",
   "Request an unsupported copy. The parent remains open.", "Close a session. It can be reopened.",
   "Request archive. Cancel is selected and no filter appears.", "Open /sessions. Archived sessions are hidden.",

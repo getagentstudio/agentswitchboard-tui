@@ -11,16 +11,15 @@ use agstui_driving_core::SessionListViewState;
 impl Screen {
     // A directory refresh is discovery. Only the row that actually supplied
     // this accepted focus can stand in for it during a failed or incomplete read.
-    pub(crate) fn accepted_row(&self, id: &str) -> Option<&ListedSession> {
+    pub(crate) fn focused_row(&self, id: &str) -> Option<&ListedSession> {
         let target = self
             .focused
             .as_ref()
             .filter(|target| target.session_id == id)?;
-        if self.is_archived(target)
-            || self
-                .attachment
-                .as_ref()
-                .is_some_and(|a| a.target != *target || a.projection.revoked())
+        if self
+            .attachment
+            .as_ref()
+            .is_some_and(|a| a.target != *target || a.projection.revoked())
         {
             return None;
         }
@@ -28,6 +27,13 @@ impl Screen {
             .last
             .as_ref()
             .filter(|row| row.session_id == id && row.endpoint.as_ref() == Some(&target.endpoint))
+    }
+
+    pub(crate) fn action_block(&self, target: &SessionRef) -> Option<&'static str> {
+        if self.is_archived(target) {
+            return Some("This session is archived.");
+        }
+        self.selection.send_block(target)
     }
 
     pub(crate) fn listed_info(&self, session: &ListedSession) -> serde_json::Value {
@@ -65,6 +71,14 @@ impl Screen {
 }
 
 impl SwitchboardTransport {
+    pub(crate) fn codex_disconnected(&self, id: &str) -> bool {
+        let screen = self.lock();
+        !screen.connection.relay_closed()
+            && screen.focused.as_ref().is_some_and(|target| {
+                target.session_id == id && screen.selection.send_block(target).is_some()
+            })
+    }
+
     pub(crate) fn name_list(&self, state: &mut Screen, rows: &mut [ListedSession]) {
         for row in rows {
             let Some(endpoint) = row.endpoint.clone() else {
@@ -199,7 +213,7 @@ impl SwitchboardTransport {
             if let Some(a) = screen.attachment.as_ref()
                 && a.target.session_id == id
                 && screen.selection.listed_codex(&a.target)
-                && screen.selection.send_block(&a.target).is_none()
+                && screen.action_block(&a.target).is_none()
                 && !screen.connection.relay_closed()
                 && a.projection.as_of().is_some()
                 && !a.projection.revoked()
@@ -224,7 +238,7 @@ impl SwitchboardTransport {
         let missing = {
             let state = self.lock();
             if let Some(id) = session
-                && state.accepted_row(id).is_some()
+                && state.focused_row(id).is_some()
             {
                 return None;
             }
@@ -342,13 +356,13 @@ impl SwitchboardTransport {
     /// The authoritative selection and location before the session composer mounts.
     pub fn focused_info(&self, id: &str) -> Option<adapter_api::generated::SessionInfo> {
         let state = self.lock();
-        let row = state.accepted_row(id)?;
+        let row = state.focused_row(id)?;
         serde_json::from_value(state.listed_info(row)).ok()
     }
     /// The Mac that holds the focused session or its only matching listing.
     pub fn session_machine(&self, id: &str) -> Option<String> {
         let state = self.lock();
-        if let Some(row) = state.accepted_row(id) {
+        if let Some(row) = state.focused_row(id) {
             return Some(row.machine_id.clone());
         }
         let SessionListViewState::Loaded { sessions, .. } = state.core.session_list() else {

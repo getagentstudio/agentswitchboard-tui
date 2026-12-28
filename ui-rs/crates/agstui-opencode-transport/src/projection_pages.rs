@@ -151,7 +151,7 @@ impl SwitchboardTransport {
         state.attachment = Some(attachment);
         // Show existing history without waiting on the model picker. An
         // unprobed Codex session may have no Router log to follow.
-        if blocked.is_none() && !state.selection.awaiting_codex(&target) {
+        if state.action_block(&target).is_none() && !state.selection.awaiting_codex(&target) {
             self.attached.send_replace(Some((state.generation, target)));
         }
         Ok((PageJob::new(PageGoal::Newest), PageStep::Read(request)))
@@ -208,7 +208,7 @@ impl SwitchboardTransport {
             MessageRoute::Message(id, message_id) => self.message(id, message_id),
             MessageRoute::Page(id) => {
                 if let PageQuery::Oldest { limit } = query
-                    && self.send_block(id).is_none()
+                    && !self.codex_disconnected(id)
                     && let Some(reply) = self.first_page(id, limit).await
                 {
                     return reply;
@@ -262,7 +262,8 @@ impl PageJob {
                 return Err(refusal(409, "session changed"));
             }
             let codex_disconnected = state.selection.send_block(&target).is_some();
-            let can_follow = !codex_disconnected
+            let can_follow = !state.is_archived(&target)
+                && !codex_disconnected
                 && !state.selection.awaiting_codex(&target)
                 && !state.connection.relay_closed();
             let live = state.connection.live();

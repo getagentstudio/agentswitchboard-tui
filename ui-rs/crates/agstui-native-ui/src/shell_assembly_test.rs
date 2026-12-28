@@ -208,6 +208,8 @@ fn mounted_terminal_refuses_without_dialing() {
 const FIRST: &str = "ses_one";
 const SECOND: &str = "ses_two";
 
+#[path = "archived_chat_test.rs"]
+mod archived_chat;
 #[path = "home_lists_test.rs"]
 mod home_lists;
 
@@ -221,6 +223,7 @@ type ReplyGate = (
 
 #[derive(Default, Debug)]
 struct TabCalls {
+    archived_first: bool,
     central_down: bool,
     fork_history: Option<tab_relay::ForkAnswer>,
     outage: Option<central_outage::Peer>,
@@ -289,20 +292,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             assert_eq!(args["targets"][0]["sessionId"], FIRST);
             json!({"rows":[{"target":args["targets"][0],"activity":state}]})
         }
-        "session_list" => {
-            let sessions = [FIRST,SECOND].map(|id|json!({
-                "sessionId": id,"machineId":"desktop","title":id,
-                "endpoint":{"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"}
-            }));
-            let mut list = json!({"partial":false,"sessions":sessions});
-            if calls.activity.is_some() || calls.outage.is_some() {
-                list["machines"] = json!([{"machineId":"desktop","endpoints":[sessions[0]["endpoint"]],"thisMac":true,"reachable":true}]);
-            }
-            if calls.child_hidden {
-                list["sessions"] = json!([sessions[0]]);
-            }
-            list
-        }
+        "session_list" => archived_chat::session_list(calls),
         "session_command_status" if calls.lost_question.is_some() => {
             assert_eq!(session(), SECOND);
             assert_eq!(args["commandId"], calls.lost_question.as_deref().unwrap());
@@ -331,7 +321,10 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
                 );
             }
             let ending = match action["kind"].as_str().unwrap() {
-                "archiveSession" => json!({"kind":"archived","eventNumber":4}),
+                "archiveSession" => {
+                    calls.archived_first |= session() == FIRST;
+                    json!({"kind":"archived","eventNumber":4})
+                }
                 "closeSession" => {
                     calls.closed = true;
                     json!({"kind":"closed","eventNumber":1})
