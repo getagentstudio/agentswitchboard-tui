@@ -125,6 +125,24 @@ impl SessionProjection {
     pub fn retained(&self) -> Option<RetainedWindowSummary> {
         self.window.summary()
     }
+    /// Preserve a bounded page for edits while the live tail moves on. The
+    /// reader owns no follow, in-flight read, or continuation of the live pin.
+    pub fn reading_window(&self, open_id: u64) -> Option<Self> {
+        if self.revoked || self.needs_fresh_cut || self.newest_too_large {
+            return None;
+        }
+        let first = self.messages().first()?;
+        let (mut reader, ticket, _) = Self::open(self.target.clone(), open_id, self.limits).ok()?;
+        reader.cancel_in_flight(ticket);
+        reader.as_of = Some(self.as_of.clone()?);
+        reader.window = self.window.clone();
+        if !matches!(self.older, OlderEdge::Exhausted) {
+            reader.older = OlderEdge::UnpinnedAround {
+                from: first.position,
+            };
+        }
+        Some(reader)
+    }
     /// A fresh observation owns turn and request state. A reader away from the
     /// tail keeps the old rows and their matching page boundary together.
     pub fn retain_reading_window(&mut self, previous: &mut Self) -> bool {

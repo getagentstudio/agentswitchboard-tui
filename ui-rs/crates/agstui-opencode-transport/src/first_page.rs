@@ -50,7 +50,7 @@ impl Attachment {
         limits: ProjectionLimits,
     ) -> Result<WalkStep, Response> {
         if holds_whole_session(&self.projection) {
-            self.first_window = None;
+            self.remember_displayed_page();
             self.abandon_page();
             return Ok(WalkStep::Ready(self.ascending_page(0, limit)));
         }

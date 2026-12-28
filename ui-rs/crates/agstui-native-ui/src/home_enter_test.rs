@@ -501,9 +501,12 @@ fn carry_case(missing: bool) {
         |ui, source, _, _| {
             let weak = ui.weak();
             let mut scheduled = false;
-            ui.app.on_headless_frame(move |cx, _| {
+            ui.app.on_headless_frame(move |cx, frame| {
                 let ui = weak.upgrade().unwrap();
-                if scheduled || ui.textarea.borrow().is_none() {
+                if scheduled
+                    || ui.textarea.borrow().is_none()
+                    || !frame.text().contains("Transcript ses_one")
+                {
                     return;
                 }
                 scheduled = true;

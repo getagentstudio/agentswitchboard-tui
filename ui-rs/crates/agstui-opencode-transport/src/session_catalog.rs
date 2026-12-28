@@ -257,6 +257,9 @@ impl SwitchboardTransport {
         };
         missing.then(|| {
             self.catalog_notice()
+                // A metadata read can finish after the Home Mac disappeared.
+                // Its generic failure says less than the directory already did.
+                .filter(|reason| session.is_some() || reason != crate::READ_FAILED)
                 .unwrap_or_else(|| crate::DISCONNECTED.into())
         })
     }

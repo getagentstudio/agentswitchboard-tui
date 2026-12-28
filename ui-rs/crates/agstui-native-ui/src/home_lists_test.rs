@@ -340,7 +340,8 @@ fn exercise(order: Order, early: bool) {
                 .local
                 .agent()
                 .is_some_and(|a| a.id.as_str() == "Claude · Auto");
-            let models = ui.local.models(|ms| ms.iter().any(|m| m.id == "opus"));
+            let models = ui.local.models(|ms| ms.iter().any(|m| m.id == "opus"))
+                && (order != Order::Mismatch || ui.local.provider("cursor").is_some());
             if phase == 1
                 && home
                 && arrived.get() == BOTH
@@ -542,8 +543,7 @@ fn exercise(order: Order, early: bool) {
     }
 }
 
-// Keep the original test paths for keys first. Exercise the same cases
-// again with the lists already available.
+// Exercise the same cases with keys first and lists first.
 macro_rules! cases {
     ($($name:ident => $case:ident;)*) => {
         $(

@@ -127,6 +127,18 @@ impl PageJob {
             PageGoal::Before { token, before } => {
                 let rows = a.rows(|_, message| message.position < *before);
                 if !rows.is_empty() || whole {
+                    // A tail refresh can walk back into a page the store
+                    // still shows. Keep the longer prefix for live edits.
+                    let extends_prefix = a.first_window.as_ref().is_none_or(|window| {
+                        let current = a.projection.messages().first();
+                        let held = window.messages.messages();
+                        !current.is_some_and(|row| {
+                            held.iter().skip(1).any(|m| m.identity == row.identity)
+                        })
+                    });
+                    if extends_prefix {
+                        a.remember_displayed_page();
+                    }
                     let token = token.clone();
                     return Ok(PageStep::Ready(a.page_response(rows, Some(&token))));
                 }

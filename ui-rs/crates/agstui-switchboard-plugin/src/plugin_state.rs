@@ -287,6 +287,8 @@ pub(crate) struct Interaction {
     pub generation: u64,
     pub armed: Option<crate::interrupt_gesture::FirstPress>,
     pub interrupted: Option<(SessionRef, String)>,
+    pub reconnect_enabled_in_host: bool,
+    pub interrupt_enabled_in_host: bool,
     pub questions: std::collections::HashSet<SessionRef>,
     pub checking_approvals: Option<SessionRef>,
     pub waker: Option<Waker>,

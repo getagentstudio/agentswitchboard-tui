@@ -36,12 +36,21 @@ impl LinkClock for Outage {
         self.clock.now_unix_ms()
     }
     fn sleep_until(&self, at: LinkInstant) -> LinkSleep {
-        let sleep = self.clock.sleep_until(at);
+        let mut sleep = self.clock.sleep_until(at);
         let delay = at.as_millis().saturating_sub(self.clock.now().as_millis());
         if self.away.load(Ordering::SeqCst)
             && matches!(delay, 1000 | 2000 | 4000 | 8000 | 16000 | 30000)
         {
-            let _ = self.proxy.send(Retry(Duration::from_millis(delay)));
+            let mut notice = Some((self.proxy.clone(), Retry(Duration::from_millis(delay))));
+            return Box::pin(std::future::poll_fn(move |cx| {
+                let result = sleep.as_mut().poll(cx);
+                if result.is_pending()
+                    && let Some((proxy, retry)) = notice.take()
+                {
+                    let _ = proxy.send(retry);
+                }
+                result
+            }));
         }
         sleep
     }
@@ -257,9 +266,9 @@ fn exercise(turn: Turn, seconds: u64) {
                             let left = Duration::from_secs(seconds)
                                 .saturating_sub(Duration::from_millis(clock.now_unix_ms()));
                             if left <= delay {
-                                clock.clock.advance(left);
+                                // At a tie the peer is back when the dial wakes.
                                 clock.away.store(false, Ordering::SeqCst);
-                                clock.clock.advance(delay - left);
+                                clock.clock.advance(delay);
                                 phase = 3;
                             } else {
                                 clock.clock.advance(delay);

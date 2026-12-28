@@ -61,6 +61,7 @@ impl Follow {
 }
 
 struct Peer {
+    page: super::list_order::ListGate,
     proxy: AppProxy,
     subscribed: bool,
     submitted: Arc<AtomicBool>,
@@ -73,6 +74,7 @@ impl relay_server::Script for Peer {
     }
     fn watch_opened(&mut self, id: u32, relay: &UnixStream) {
         self.subscribed = true;
+        self.page.allow_reply();
         assert!(
             self.proxy
                 .send(Follow {
@@ -160,7 +162,11 @@ fn live_claude_reopens_before_output_shows_requests_and_returns_to_ready() {
         let (ui, relay) = UnixStream::pair().unwrap();
         let waiting = Arc::new(AtomicBool::new(false));
         let submitted = Arc::new(AtomicBool::new(false));
+        // Exercise the follow's first read. The store independently fetches
+        // forms and permissions as soon as a page is available.
+        let page = super::list_order::ListGate::page_after_follow(&app);
         let mut peer = Peer {
+            page: page.clone(),
             proxy: app.proxy(),
             subscribed: false,
             submitted: submitted.clone(),
@@ -168,7 +174,14 @@ fn live_claude_reopens_before_output_shows_requests_and_returns_to_ready() {
             lists: 0,
         };
         let server = std::thread::spawn(move || {
-            relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+            relay_server::serve_ordered(
+                relay,
+                Arc::default(),
+                false,
+                None,
+                Some(&mut peer),
+                Some(page),
+            );
             peer.lists
         });
         let stream = Rc::new(RefCell::new(None));

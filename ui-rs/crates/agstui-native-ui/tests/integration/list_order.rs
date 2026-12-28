@@ -32,6 +32,12 @@ pub struct ListGate {
     pub order: Order,
 }
 impl ListGate {
+    pub fn page_after_follow(app: &App) -> Self {
+        let mut gate = Self::new(app, Order::KeysFirst, false, None);
+        gate.name = "session_read_page";
+        gate
+    }
+
     pub fn new(app: &App, order: Order, home: bool, timeout: Option<Arc<ManualLinkClock>>) -> Self {
         app.on_message(move |cx, _: &ListArrived| {
             if order == Order::ListsFirst
@@ -87,11 +93,14 @@ impl ListGate {
         state.released = false;
     }
     pub fn release(&self) {
+        assert!(self.arrived(), "the send must exercise a pending list");
+        self.allow_reply();
+    }
+    pub fn allow_reply(&self) {
         let mut state = self.state.lock().unwrap();
         if state.released {
             return;
         }
-        assert!(state.arrived, "the send must exercise a pending list");
         state.released = true;
         if let Some(mut writer) = state.writer.take() {
             for bytes in state.frames.drain(..) {

@@ -44,6 +44,15 @@ pub(crate) struct Attachment {
 }
 
 impl Attachment {
+    pub(crate) fn remember_displayed_page(&mut self) {
+        self.walks += 1;
+        let open_id = u64::MAX - self.walks;
+        self.first_window = self
+            .projection
+            .reading_window(open_id)
+            .map(|messages| FirstWindow { open_id, messages });
+    }
+
     pub(crate) fn queue_approval_refresh(&mut self) {
         if let Some(wake) = self
             .approval_wake

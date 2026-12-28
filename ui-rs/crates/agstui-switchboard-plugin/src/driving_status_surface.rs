@@ -191,7 +191,7 @@ impl<'a> Controls<'a> {
         }
     }
 
-    fn actions(&self) -> Render {
+    fn actions(&self, ui: &crate::plugin_state::Interaction) -> Render {
         if self.active.closed && !self.active.connection.relay_closed() {
             return Render::Hide;
         }
@@ -233,7 +233,11 @@ impl<'a> Controls<'a> {
             );
         }
         for (name, title) in COMMANDS {
-            if self.enabled(name) {
+            // A turn or loss can paint before the host receives its command update.
+            if self.enabled(name)
+                && (name != RECONNECT || ui.reconnect_enabled_in_host)
+                && (name != STOP || ui.interrupt_enabled_in_host)
+            {
                 let title = if name == RECONNECT
                     && self.active.newest_too_large
                     && self.active.connection.live()
@@ -265,7 +269,13 @@ fn update_commands(host: &dyn Host, state: &SwitchboardPluginState) {
         .as_ref()
         .map(|active| Controls::read(active, state));
     for (name, _) in COMMANDS {
-        host.set_enabled(name, controls.as_ref().is_some_and(|c| c.enabled(name)));
+        let enabled = controls.as_ref().is_some_and(|c| c.enabled(name));
+        host.set_enabled(name, enabled);
+        if name == RECONNECT {
+            state.interaction().reconnect_enabled_in_host = enabled;
+        } else if name == STOP {
+            state.interaction().interrupt_enabled_in_host = enabled;
+        }
     }
 }
 
@@ -466,7 +476,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         {
             return Render::Hide;
         }
-        Controls::read(&active, source.state()).actions()
+        Controls::read(&active, source.state()).actions(&source.state().interaction())
     });
     let files = handle.clone();
     setup.slot(

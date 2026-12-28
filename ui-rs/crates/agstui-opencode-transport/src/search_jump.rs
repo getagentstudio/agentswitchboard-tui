@@ -57,6 +57,7 @@ impl Attachment {
         reply: ReadPageReply,
     ) -> Result<(), JumpRefusal> {
         self.publish_page(ticket, reply)?;
+        self.remember_displayed_page();
         // Edges of the replaced window lead nowhere in this one.
         self.cursors.clear();
         self.record_older_edge(ticket);
