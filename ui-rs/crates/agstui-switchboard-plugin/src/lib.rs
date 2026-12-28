@@ -18,6 +18,7 @@ mod question_fields;
 mod search_dialog_surface;
 mod session_controls;
 mod session_picker_surface;
+mod stop_confirmation;
 mod tool_request_lines;
 
 use opencode_plugin_abi::{Plugin, Setup};
@@ -79,6 +80,7 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
         });
     }
     folder_dialog::register(setup, handle.clone());
+    stop_confirmation::register(setup, handle.clone());
     interrupt_gesture::register(setup, handle.clone());
     session_controls::register(setup, handle);
     Ok(())

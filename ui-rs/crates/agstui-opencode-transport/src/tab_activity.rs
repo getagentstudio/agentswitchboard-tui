@@ -55,7 +55,7 @@ impl SwitchboardTransport {
             let Ok((target, row)) = self.listed_on(&state, &resolved) else {
                 continue;
             };
-            if state.archived.contains(&target) {
+            if state.is_archived(&target) {
                 continue;
             }
             let mark = if local_machine(&row.machine_id) {
@@ -75,16 +75,14 @@ impl SwitchboardTransport {
             };
             marks.insert(target, mark);
         }
-        let left_running = local
-            .iter()
-            .find(|target| {
-                state.tabs.front.as_ref() == Some(&target.session_id)
-                    && state
-                        .executions
-                        .get(&target.session_id)
-                        .is_some_and(|e| e.running())
-            })
-            .cloned();
+        if let Some(target) = local.iter().find(|target| {
+            state.tabs.front.as_ref() == Some(&target.session_id)
+                && state.chats.get(*target).is_some_and(|chat| chat.running())
+        }) && !disconnected
+            && !state.tabs.unsupported
+        {
+            marks.insert(target.clone(), TabMark::Running);
+        }
         let tabs = &mut state.tabs;
         if tabs.front == front
             && tabs.local == local
@@ -92,10 +90,6 @@ impl SwitchboardTransport {
             && tabs.disconnected == disconnected
         {
             return false;
-        }
-        tabs.left_running.retain(|target| local.contains(target));
-        if let Some(target) = left_running {
-            tabs.left_running.insert(target);
         }
         tabs.front = front;
         tabs.marks = marks;
@@ -132,7 +126,7 @@ impl SwitchboardTransport {
                 };
                 let changed = {
                     let mut state = self.lock();
-                    let tabs = &mut state.tabs;
+                    let crate::opencode_transport::Screen { tabs, chats, .. } = &mut *state;
                     if matches!(result, Some(None)) {
                         tabs.unsupported = true;
                         for mark in tabs.marks.values_mut() {
@@ -140,7 +134,7 @@ impl SwitchboardTransport {
                                 *mark = TabMark::Unknown;
                             }
                         }
-                        tabs.left_running.clear();
+
                         drop(state);
                         self.notify_change();
                         break;
@@ -162,12 +156,23 @@ impl SwitchboardTransport {
                             .filter(|r| r.target == *target)
                             .map_or(Activity::Unknown, |r| r.activity.clone().checked());
                         if let Some(mark) = tabs.marks.get_mut(target) {
-                            let previous = if tabs.left_running.remove(target) {
-                                TabMark::Running
-                            } else {
-                                *mark
-                            };
-                            let updated = previous.after(answer);
+                            let chat = chats.entry(target.clone()).or_default();
+                            match &answer {
+                                Activity::Running { turn_id, .. } => {
+                                    if chat.start(turn_id) {
+                                        self.emit(
+                                            "session.execution.started",
+                                            serde_json::json!({"sessionID":target.session_id}),
+                                        );
+                                    }
+                                }
+                                Activity::Unknown => chat.lose_link(),
+                                Activity::Idle => {
+                                    chat.lose_link();
+                                    chat.idle();
+                                }
+                            }
+                            let updated = mark.after(answer);
                             changed |= updated != *mark;
                             *mark = updated;
                         }

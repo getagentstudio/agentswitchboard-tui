@@ -190,7 +190,7 @@ fn exercise(turn: Turn, seconds: u64) {
                         !raw.contains("Running")
                             && !raw.contains("esc interrupt")
                             && !waiting
-                            && !raw.contains("[a] Allow"),
+                            && !raw.contains("Allow once"),
                         "{raw}"
                     );
                     if let Some(send) = release.take() {
@@ -212,7 +212,7 @@ fn exercise(turn: Turn, seconds: u64) {
                                 .dispatch(Event::Key(KeyEvent::from_shortcut("f7").unwrap()))
                         });
                     }
-                    4 if raw.contains("Read after restart") && raw.contains("[a] Allow") => {
+                    4 if raw.contains("Read after restart") && raw.contains("Allow once") => {
                         phase = 2;
                         clock.away.store(true, Ordering::SeqCst);
                         follow.take().unwrap().lose_link();
@@ -231,7 +231,7 @@ fn exercise(turn: Turn, seconds: u64) {
                     {
                         if turn == Turn::OpenBox {
                             assert!(
-                                raw.contains("Read after restart") && !raw.contains("[a] Allow"),
+                                raw.contains("Read after restart") && !raw.contains("Allow once"),
                                 "{raw}"
                             );
                         } else {
@@ -252,7 +252,7 @@ fn exercise(turn: Turn, seconds: u64) {
                     }
                     3 if turn == Turn::OpenBox
                         && raw.contains("Read after restart")
-                        && raw.contains("[a] Allow")
+                        && raw.contains("Allow once")
                         && !raw.contains("connection is lost")
                         && !returning =>
                     {

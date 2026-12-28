@@ -274,6 +274,7 @@ dependencies = [
  "hegeltest",
  "serde",
  "serde_json",
+ "state-machine-core",
  "switchboard-session-calls",
  "switchboard-session-payloads",
  "thiserror 2.0.21",

@@ -86,7 +86,10 @@ mod native_controls {
                 let view = host.render(registry, APPROVALS, grid);
                 assert!(view_text(&view).contains("Allow once"));
                 assert!(!view_text(&view).contains("Allow always"));
-                assert_eq!(view_text(view.children().last().unwrap()), "Esc close");
+                assert_eq!(
+                    view_text(view.children().last().unwrap()),
+                    "← → choose · Esc close"
+                );
                 for row in view.children() {
                     if let Some(index) = row.id().unwrap().strip_prefix("line-")
                         && let Some(agent) = view_text(row).strip_prefix("│ ")
@@ -94,7 +97,7 @@ mod native_controls {
                         lines.insert(index.parse::<usize>().unwrap(), agent.to_owned());
                     }
                 }
-                host.key(registry, APPROVALS, "down");
+                host.key(registry, APPROVALS, "pagedown");
             }
             assert_eq!(
                 lines.into_values().collect::<String>(),
@@ -331,9 +334,25 @@ mod native_controls {
         );
         check_scroll(&host, &registry);
         now.store(700, Ordering::SeqCst);
-        host.key(&registry, APPROVALS, "w");
+        let approvals = registry
+            .surfaces()
+            .iter()
+            .find(|surface| surface.name == APPROVALS)
+            .unwrap();
+        assert!(approvals.layers.iter().any(|layer| layer.any));
+        assert!(
+            approvals
+                .layers
+                .iter()
+                .all(|layer| layer.keys.iter().all(|binding| binding.key != "w"))
+        );
+        approvals.handler.as_ref().unwrap()(
+            &host,
+            &serde_json::from_value(serde_json::json!({"type":"key","key":"w"})).unwrap(),
+        );
         assert!(rx.try_recv().is_err());
-        host.key(&registry, APPROVALS, "a");
+        host.key(&registry, APPROVALS, "down");
+        host.key(&registry, APPROVALS, "enter");
         let PluginAction::Decide { key, answer } = rx.try_recv().unwrap() else {
             panic!("missing decision")
         };
@@ -345,7 +364,8 @@ mod native_controls {
             Some(ApprovalDecideReply::SavedDecision {})
         );
         assert!(view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Retry decision"));
-        host.key(&registry, APPROVALS, "r");
+        host.key(&registry, APPROVALS, "down");
+        host.key(&registry, APPROVALS, "enter");
         let PluginAction::RetryPendingDecision(pending) = rx.try_recv().unwrap() else {
             panic!("missing retry")
         };
@@ -414,6 +434,12 @@ mod native_controls {
         assert_eq!(event(&mut events).await.tag(), "session.execution.started");
         assert!(host.status(&registry, (32, 24)).contains("Interrupt turn"));
         host.command(&registry, "switchboard.interrupt");
+        let stop = "switchboard.confirm_stop";
+        assert!(view_text(&host.render(&registry, stop, (48, 12))).contains("Stop this turn?"));
+        now.fetch_add(700, Ordering::SeqCst);
+        host.key(&registry, stop, "down");
+        assert!(rx.try_recv().is_err());
+        host.key(&registry, stop, "enter");
         let PluginAction::Interrupt { target, turn_id } = rx.try_recv().unwrap() else {
             panic!("missing interrupt")
         };
@@ -436,6 +462,16 @@ mod native_controls {
         gateway.finish_follow.notify_one();
         let ended = event(&mut events).await;
         assert_eq!(ended.tag(), "switchboard.observation.ended");
+        assert!(host.status(&registry, (48, 12)).contains("Reconnect"));
+        assert!(!host.command_enabled("switchboard.reconnect"));
+        let (_, palette) = registry
+            .layers()
+            .iter()
+            .find(|(layer, _)| layer.keys.iter().any(|b| b.key == "ctrl+p"))
+            .unwrap();
+        let key = serde_json::from_value(serde_json::json!({"type":"key","key":"ctrl+p"})).unwrap();
+        assert_eq!(palette(&host, &key), Handled::Pass);
+        assert!(host.command_enabled("switchboard.reconnect"));
         host.deliver(&registry, &ended);
         assert!(host.status(&registry, (48, 12)).contains("Reconnect"));
         host.command(&registry, "switchboard.reconnect");

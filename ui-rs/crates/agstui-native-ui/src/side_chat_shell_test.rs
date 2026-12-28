@@ -473,7 +473,7 @@ fn exercise(case: Case) {
                 ) && matches!(&*tui.route(), Route::Home)
                     && observed.lock().unwrap().actions.len() == 3 =>
                 {
-                    assert!(!screen.contains("quick question"));
+                    assert!(!screen.contains("quick question"), "unexpected question on Home: {screen}");
                     finished.set(true);
                     cx.quit();
                 }

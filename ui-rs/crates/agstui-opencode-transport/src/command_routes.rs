@@ -167,7 +167,7 @@ impl SwitchboardTransport {
             if let Some(reason) = state.selection.send_block(target) {
                 return Err(crate::client_catalog::denied(reason));
             }
-            if state.archived.contains(target) {
+            if state.is_archived(target) {
                 return Err(refusal(409, words::ARCHIVED));
             }
             prompt.text = crate::skill_prompt::prompt_text(
@@ -231,7 +231,7 @@ impl SwitchboardTransport {
                     json!({"message":words::DISCONNECTED,"error":words::DISCONNECTED}),
                 ));
             }
-            if state.archived.contains(&target) {
+            if state.is_archived(&target) {
                 return Err(refusal(409, words::ARCHIVED));
             }
             if state
@@ -271,9 +271,14 @@ impl SwitchboardTransport {
                             .map(|id| json!({"kind":"attachment","attachmentId":id})),
                     );
                 }
+                let settings = state
+                    .selection
+                    .previous_mode
+                    .take_if(|(session, _)| session == &target)
+                    .map_or_else(|| json!({}), |(_, mode)| json!({"mode":mode}));
                 let request = json!({
                     "requestId":command_id,"displayAlias":alias,"expiresAtMs":expires,
-                    "action":{"kind":kind,"parts":parts,"settings":{}}
+                    "action":{"kind":kind,"parts":parts,"settings":settings}
                 });
                 let request = ValidatedCommandRequest::parse(
                     serde_json::from_value(request).map_err(|_| refusal(400, "invalid command"))?,

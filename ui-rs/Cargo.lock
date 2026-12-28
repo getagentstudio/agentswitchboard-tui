@@ -104,6 +104,7 @@ dependencies = [
  "opencode-store",
  "serde",
  "serde_json",
+ "state-machine-core",
  "thiserror",
  "tokio",
  "url",
@@ -116,6 +117,7 @@ dependencies = [
  "agentstudio-gateway-contract",
  "serde",
  "serde_json",
+ "state-machine-core",
  "switchboard-session-calls",
  "switchboard-session-payloads",
  "thiserror",
@@ -135,6 +137,7 @@ dependencies = [
  "opencode-api",
  "opencode-plugin-abi",
  "serde_json",
+ "state-machine-core",
  "tokio",
  "url",
 ]

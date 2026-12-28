@@ -10,13 +10,13 @@ autotests = false
 workspace = true
 
 [dependencies]
+state-machine-core.workspace = true
 agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
 agentstudio-link-core = { path = "../agentstudio-link-core" }
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-state-machine-core.workspace = true
 
 [dev-dependencies]
 agentstudio-test-support.workspace = true

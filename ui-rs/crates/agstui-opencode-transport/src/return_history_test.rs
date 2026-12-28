@@ -214,9 +214,15 @@ async fn history(actions: &[usize], mut mark: impl FnMut(usize)) {
                 {
                     let mut state = source.lock();
                     if action == 10 {
-                        state.closed.insert(target.clone());
+                        state.change_availability(
+                            &target,
+                            agstui_projection::AvailabilityEvent::Closed,
+                        );
                     } else {
-                        state.archived.insert(target.clone());
+                        state.change_availability(
+                            &target,
+                            agstui_projection::AvailabilityEvent::Archived,
+                        );
                     }
                 }
                 source.attached.send_replace(None);
@@ -575,3 +581,6 @@ async fn return_retries_failed_choices_without_another_list() {
     assert_eq!(b.catalog_reads.load(SeqCst), before + 4);
     assert!(source.lock().selection.current.is_some());
 }
+
+#[path = "router_restart_test.rs"]
+mod router_restart;

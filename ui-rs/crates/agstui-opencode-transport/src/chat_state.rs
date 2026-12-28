@@ -24,7 +24,7 @@ impl SwitchboardTransport {
                 .pointer("/outcome/refusal")
                 .is_some_and(|r| r == "sessionClosed");
         let mut screen = self.lock();
-        let matching = screen.reopen_requests.get(target) == Some(&result.command_id);
+        let matching = screen.reopen_request(target) == Some(result.command_id.as_str());
         let reopened = matching
             && (kind == Some("reopened")
                 || reply
@@ -32,20 +32,18 @@ impl SwitchboardTransport {
                     .is_some_and(|s| s == "ended"));
         let visible = screen.focused.as_ref() == Some(target);
         if closed {
-            screen.closed.insert(target.clone());
+            screen.change_availability(target, agstui_projection::AvailabilityEvent::Closed);
             if visible && !screen.connection.relay_closed() {
-                screen.connection = Default::default();
+                screen.connection.restored();
             }
-            screen.reopen_requests.remove(target);
             if visible {
                 self.attached.send_replace(None);
             }
         } else if reopened {
-            screen.closed.remove(target);
-            screen.reopen_requests.remove(target);
+            screen.change_availability(target, agstui_projection::AvailabilityEvent::Opened);
             if visible
                 && !screen.connection.relay_closed()
-                && !screen.archived.contains(target)
+                && !screen.is_archived(target)
                 && let Some(a) = screen
                     .attachment
                     .as_mut()
@@ -57,19 +55,17 @@ impl SwitchboardTransport {
                     .send_replace(Some((screen.generation, target.clone())));
             }
         } else if matches!(kind, Some("received" | "started" | "steered" | "archived")) {
-            screen.closed.remove(target);
+            screen.change_availability(target, agstui_projection::AvailabilityEvent::Opened);
         }
     }
     pub fn chat_closed(&self, id: &str) -> bool {
         let state = self.lock();
         state.focused.as_ref().is_some_and(|target| {
-            target.session_id == id
-                && !state.archived.contains(target)
-                && state.closed.contains(target)
+            target.session_id == id && !state.is_archived(target) && state.is_closed(target)
         })
     }
     pub fn chat_archived(&self, target: &SessionRef) -> bool {
-        self.lock().archived.contains(target)
+        self.lock().is_archived(target)
     }
 
     pub async fn reopen_chat(&self, id: &str) -> Result<(), String> {
@@ -86,15 +82,14 @@ impl crate::opencode_transport::Screen {
         target: &SessionRef,
         command_id: &str,
     ) -> Result<(), &'static str> {
-        if !self.closed.contains(target) {
+        if !self.is_closed(target) {
             return Err("This chat is already open.");
         }
         if self.connection.relay_closed() {
             return Err("The connection is lost. Open the app again.");
         }
         if self
-            .reopen_requests
-            .get(target)
+            .reopen_request(target)
             .and_then(|id| self.core.commands().get(id))
             .is_some_and(|cmd| {
                 matches!(
@@ -105,8 +100,10 @@ impl crate::opencode_transport::Screen {
         {
             return Err("Still checking whether this chat reopened.");
         }
-        self.reopen_requests
-            .insert(target.clone(), command_id.into());
+        self.change_availability(
+            target,
+            agstui_projection::AvailabilityEvent::Reopen(command_id.into()),
+        );
         Ok(())
     }
 }

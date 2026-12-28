@@ -12,7 +12,12 @@ impl Screen {
     pub(crate) fn listed_info(&self, session: &ListedSession) -> serde_json::Value {
         let mut info = crate::opencode_transport::session_info(
             session,
-            self.executions.get(&session.session_id),
+            session.endpoint.as_ref().and_then(|endpoint| {
+                self.chats.get(&SessionRef {
+                    session_id: session.session_id.clone(),
+                    endpoint: endpoint.clone(),
+                })
+            }),
         );
         if let Some(target) = &self.focused
             && target.session_id == session.session_id
@@ -34,8 +39,13 @@ impl SwitchboardTransport {
                 endpoint,
                 session_id: row.session_id.clone(),
             };
-            let _ = state.names.learn(&target, NameSource::Reported(&row.title));
-            if let Some(name) = state.names.known(&target) {
+            let _ = state
+                .chats
+                .entry(target.clone())
+                .or_default()
+                .title
+                .learn(NameSource::Reported(&row.title));
+            if let Some(name) = state.known(&target) {
                 row.title = name.to_owned();
             }
         }
@@ -47,7 +57,13 @@ impl SwitchboardTransport {
         target: &SessionRef,
         source: NameSource<'_>,
     ) -> bool {
-        let Some(title) = state.names.learn(target, source) else {
+        let Some(title) = state
+            .chats
+            .entry(target.clone())
+            .or_default()
+            .title
+            .learn(source)
+        else {
             return false;
         };
         state.core.apply_confirmed_title(target, &title);
@@ -62,7 +78,11 @@ impl SwitchboardTransport {
         let Some(a) = state.attachment.as_ref() else {
             return false;
         };
-        if state.names.has_prompt(&a.target) {
+        if state
+            .chats
+            .get(&a.target)
+            .is_some_and(|chat| chat.title.has_prompt())
+        {
             return false;
         }
         let text = a
@@ -358,4 +378,15 @@ impl SwitchboardTransport {
         state.store_lagged = false;
         Some(running)
     }
+}
+
+pub(crate) fn archived_targets(rows: &[ListedSession]) -> impl Iterator<Item = SessionRef> {
+    rows.iter()
+        .filter(|s| s.session_state.as_deref() == Some("ended"))
+        .filter_map(|s| {
+            Some(SessionRef {
+                endpoint: s.endpoint.clone()?,
+                session_id: s.session_id.clone(),
+            })
+        })
 }

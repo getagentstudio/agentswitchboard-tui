@@ -9,11 +9,8 @@ pub(super) fn restore_refused(
     transport: &SwitchboardTransport,
     message: &str,
 ) -> Option<String> {
-    let message = message.strip_prefix("Transport: ").unwrap_or(message);
-    let reason = message
-        .strip_prefix("Failed to switch model: ")
-        .or_else(|| message.strip_prefix("Failed to switch agent: "))?;
     if let Route::Session { id } = &*tui.route()
+        && transport.take_selection_refusal(id.as_str())
         && let Some(info) = transport.focused_info(id.as_str())
     {
         tui.local.forget(id);
@@ -24,8 +21,16 @@ pub(super) fn restore_refused(
         {
             tui.local.set_agent(agent.as_str());
         }
+        // Only clean up the host envelope after the transport classified the refusal.
+        let body = message.strip_prefix("Transport: ").unwrap_or(message);
+        return Some(
+            body.strip_prefix("Failed to switch model: ")
+                .or_else(|| body.strip_prefix("Failed to switch agent: "))
+                .unwrap_or(body)
+                .into(),
+        );
     }
-    Some(reason.into())
+    None
 }
 
 // Both the effort picker and model/agent changes notify this store.

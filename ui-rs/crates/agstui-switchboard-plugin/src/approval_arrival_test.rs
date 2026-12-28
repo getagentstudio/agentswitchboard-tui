@@ -41,7 +41,7 @@ fn prose_and_decisions_across_empty_and_replaced_requests() {
         let replace_offer=case.draw(draw::booleans());
         let failed=case.draw(draw::booleans());
         let age=case.draw(draw::integers::<u64>().max_value(1400));
-        let letter=if case.draw(draw::booleans()){"a"}else{"d"};
+        let choice=if case.draw(draw::booleans()){"once"}else{"decline"};
         let fixture=fixture_for(offer("first"));
         let mut mark=|n:usize,label:&'static str|{counts[n]+=1;reach.mark(label);};
         if empty{
@@ -50,7 +50,7 @@ fn prose_and_decisions_across_empty_and_replaced_requests() {
             replace(&fixture,vec![offer("first")]);
             mark(0,"empty");
         }
-        fixture.key(NAME,letter);
+        fixture.tap_and_confirm(NAME,choice);
         assert!(fixture.actions.try_recv().is_err());
         mark(3,"unseen");
         assert!(text(&fixture.view_now(NAME,(80,30))).contains("Read first"));
@@ -58,7 +58,7 @@ fn prose_and_decisions_across_empty_and_replaced_requests() {
         let current=if replace_offer{
             fixture.now.fetch_add(800,Ordering::SeqCst);
             replace(&fixture,vec![offer("next")]);
-            fixture.key(NAME,letter);
+            fixture.tap_and_confirm(NAME,choice);
             assert!(fixture.actions.try_recv().is_err());
 
             assert!(text(&fixture.view_now(NAME,(80,30))).contains("Read next"));
@@ -96,12 +96,12 @@ fn prose_and_decisions_across_empty_and_replaced_requests() {
         fixture.view_now(NAME,(80,30));
         fixture.now.fetch_add(age,Ordering::SeqCst);
         if age<700{
-            fixture.key(NAME,letter);
+            fixture.tap_and_confirm(NAME,choice);
             assert!(fixture.actions.try_recv().is_err());
             mark(4,"early");
             fixture.now.fetch_add(700-age,Ordering::SeqCst);
         }
-        fixture.key(NAME,letter);
+        fixture.tap_and_confirm(NAME,choice);
         let Ok(PluginAction::Decide{key,answer})=fixture.actions.try_recv() else{panic!("missing decision")};
         assert_eq!(key.request_id,current);
         mark(7,"decided");
@@ -118,10 +118,10 @@ fn prose_and_decisions_across_empty_and_replaced_requests() {
             let next=text(&fixture.view_now(NAME,(80,30)));
             assert!(next.contains("Read replacement")&&next.contains("Your answer to the last request isn't confirmed.")&&!next.contains("Retry decision"),"{next}");
             fixture.now.fetch_add(699,Ordering::SeqCst);
-            fixture.key(NAME,"r");fixture.key(NAME,"a");
+            fixture.tap_and_confirm(NAME, "retry");fixture.tap_and_confirm(NAME, "once");
             assert!(fixture.actions.try_recv().is_err());
             fixture.now.fetch_add(1,Ordering::SeqCst);
-            fixture.key(NAME,"a");
+            fixture.tap_and_confirm(NAME, "once");
             assert!(matches!(fixture.actions.try_recv(),Ok(PluginAction::Decide{key,..}) if key.request_id=="replacement"));
             mark(11,"withdrawn pending");
         }
@@ -197,10 +197,10 @@ fn explicit_f7_while_loading_needs_only_the_read_interval() {
     f.handle.state().finish_approval_check(&target);
     assert!(text(&f.view_now(NAME, (80, 30))).contains("Read arrived"));
     f.now.store(699, Ordering::SeqCst);
-    f.key(NAME, "d");
+    f.tap_and_confirm(NAME, "decline");
     assert!(f.actions.try_recv().is_err());
     f.now.store(700, Ordering::SeqCst);
-    f.key(NAME, "d");
+    f.tap_and_confirm(NAME, "decline");
     assert!(
         matches!(f.actions.try_recv(),Ok(PluginAction::Decide{key,..}) if key.request_id=="arrived")
     );
@@ -211,7 +211,7 @@ fn a_visible_offer_cannot_be_answered_until_repainted_after_return() {
     use agstui_driving_core::{ChatConnection, LossCause};
     let f = fixture_for(offer("held"));
     let frame = || text(&f.view_now(NAME, (80, 30)));
-    assert!(frame().contains("[a] Allow"));
+    assert!(frame().contains("Allow"));
     f.now.store(3000, Ordering::SeqCst);
     for connection in [
         ChatConnection::Lost {
@@ -223,7 +223,9 @@ fn a_visible_offer_cannot_be_answered_until_repainted_after_return() {
         f.screen.lock().unwrap().active.as_mut().unwrap().connection = connection;
         let paused = frame();
         assert!(
-            paused.contains("Read held") && !paused.contains("[a]") && !paused.contains("[d]"),
+            paused.contains("Read held")
+                && !paused.contains("Allow once")
+                && !paused.contains("Decline"),
             "{paused}"
         );
         if matches!(connection, ChatConnection::Returning { .. }) {
@@ -231,7 +233,7 @@ fn a_visible_offer_cannot_be_answered_until_repainted_after_return() {
                 paused.contains(crate::connection_notice::RETURNING) && !paused.contains("lost")
             );
         }
-        f.key(NAME, "a");
+        f.tap_and_confirm(NAME, "once");
         assert!(f.actions.try_recv().is_err());
     }
     {
@@ -240,14 +242,14 @@ fn a_visible_offer_cannot_be_answered_until_repainted_after_return() {
         active.connection = ChatConnection::Live;
         active.live_revision += 1;
     }
-    f.key(NAME, "a");
+    f.tap_and_confirm(NAME, "once");
     assert!(f.actions.try_recv().is_err());
     assert!(frame().contains("Read held"));
     f.now.fetch_add(699, Ordering::SeqCst);
-    f.key(NAME, "a");
+    f.tap_and_confirm(NAME, "once");
     assert!(f.actions.try_recv().is_err());
     f.now.fetch_add(1, Ordering::SeqCst);
-    f.key(NAME, "a");
+    f.tap_and_confirm(NAME, "once");
     assert!(
         matches!(f.actions.try_recv(),Ok(PluginAction::Decide{key,..}) if key.request_id=="held")
     );

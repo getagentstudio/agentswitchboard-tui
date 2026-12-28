@@ -219,6 +219,13 @@ fn restored_draft_and_interrupt_are_bound_to_the_actual_outcome_and_turn() {
         .unwrap()
         .running_turn_id = Some("turn-A".into());
     assert_eq!(fixture.command(STOP), Handled::Consume);
+    let stop = "switchboard.confirm_stop";
+    fixture.view(stop, (48, 12));
+    fixture.key(stop, "enter");
+    assert!(crate::fixture::text(&fixture.view(stop, (48, 12))).contains("Choose first"));
+    fixture.key(stop, "right");
+    assert!(fixture.actions.try_recv().is_err());
+    fixture.key(stop, "enter");
     assert_eq!(fixture.command(STOP), Handled::Pass);
     assert!(
         matches!(fixture.actions.try_recv(),Ok(PluginAction::Interrupt{turn_id,..}) if turn_id=="turn-A")
@@ -265,7 +272,7 @@ fn trimmed_window_offers_live_tail_reload() {
     ) else {
         panic!("missing reload action")
     };
-    assert!(children.iter().any(|node| matches!(node, Node::Text {spans, ..} if spans.iter().any(|span| span.text == "Reload live tail"))));
+    assert!(children.iter().any(|node| matches!(node, Node::Text {spans, ..} if spans.iter().any(|span| span.text == "Reload live tail · End"))));
     assert_eq!(fixture.command(LATEST), Handled::Consume);
     assert!(
         matches!(fixture.actions.try_recv(), Ok(PluginAction::JumpLatest(target)) if target == active().target)
@@ -570,3 +577,6 @@ fn lost_link_hides_ready_and_running_until_observed_again() {
         );
     }
 }
+
+#[path = "chat_status_test.rs"]
+mod chat_status;

@@ -36,13 +36,10 @@ impl TabStore {
             }
         }
         for (id, mark) in &marks {
-            let status = if matches!(mark, TabMark::Running | TabMark::Waiting) {
-                SessionStatus::Running
-            } else {
-                SessionStatus::Idle
-            };
-            if data.read(|s| s.status(id) != status) {
-                data.set_status(&id.clone().into(), status);
+            if !matches!(mark, TabMark::Running | TabMark::Waiting)
+                && data.read(|s| s.status(id) != SessionStatus::Idle)
+            {
+                data.set_status(&id.clone().into(), SessionStatus::Idle);
             }
             if let Some(mut info) = data.read(|s| s.session(id).cloned()) {
                 let original = info.clone();

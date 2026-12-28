@@ -28,6 +28,7 @@ enum Arrival {
     Lost,
     Resumed,
     Settled,
+    Typed,
     Empty,
     Elsewhere,
     Decision,
@@ -134,6 +135,9 @@ impl relay_server::Script for Peer {
                 );
                 assert!(self.clock.proxy.send(Sent(self.prompts)).is_ok());
                 json!({"commandId":args["request"]["requestId"],"outcome":{"kind":"onRecord","receipt":self.prompts}})
+            }
+            "approval_decide" if self.arrival == Arrival::Typed => {
+                panic!("typing authorized a command")
             }
             "approval_decide" if matches!(self.arrival, Arrival::Decision | Arrival::Settled) => {
                 assert_eq!(args["target"]["sessionId"], active);
@@ -409,7 +413,7 @@ fn exercise(child: bool, arrival: Arrival) {
                         assert!(raw.contains("Read guide"), "{raw}");
                         assert_eq!(clock.now_unix_ms(), 3100);
                         println!("First request {raw}");
-                        &["right"]
+                        &["f7"]
                     }
                     11 if arrival == Arrival::Pair && raw.contains("Approval 2/2") => {
                         assert!(raw.contains("Read plan"), "{raw}");
@@ -434,10 +438,19 @@ fn exercise(child: bool, arrival: Arrival) {
                         assert_eq!(clock.now_unix_ms(), 1000);
                         clock.clock.advance(Duration::from_millis(700));
                         println!("Held repeat at decision {raw}");
-                        &["a"]
+                        &["down","enter"]
+                    }
+                    10 if arrival==Arrival::Typed && raw.contains("Read guide")=>{
+                        clock.clock.advance(Duration::from_millis(700));
+                        &["repeat:down", "enter"]
+                    }
+                    11 if arrival==Arrival::Typed && raw.contains("Choose first")=> &["down","repeat:enter","p","l","e","a","s","e","space","paste"],
+                    12 if arrival==Arrival::Typed && !tui.dialogs.is_open() && raw.contains("please make it quick")=>{
+                        assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(),"please make it quick");
+                        seen.set(true);cx.quit();return;
                     }
                     10 if arrival==Arrival::Empty && raw.contains("No waiting requests")=> &["z"],
-                    10 if arrival==Arrival::Settled && raw.contains("Read guide")=> {clock.clock.advance(Duration::from_millis(700));&["a"]},
+                    10 if arrival==Arrival::Settled && raw.contains("Read guide")=> {clock.clock.advance(Duration::from_millis(700));&["down","enter"]},
                     10 if arrival==Arrival::Elsewhere && raw.contains("Read guide")=>{
                         stream.as_mut().unwrap().send(json!({"kind":"approvalsChanged"})); &[]
                     }
@@ -445,7 +458,7 @@ fn exercise(child: bool, arrival: Arrival) {
                     11|12 if matches!(arrival,Arrival::Empty|Arrival::Settled|Arrival::Elsewhere) && !tui.dialogs.is_open() && tui.textarea.borrow().as_ref().is_some_and(|a|a.text()=="z")=>{
                         seen.set(true);cx.quit();return
                     }
-                    10..=12 if !matches!(arrival, Arrival::Pair | Arrival::Decision|Arrival::Settled|Arrival::Elsewhere|Arrival::Empty)
+                    10..=12 if !matches!(arrival, Arrival::Typed | Arrival::Pair | Arrival::Decision|Arrival::Settled|Arrival::Elsewhere|Arrival::Empty)
                         && raw.contains(expected) => {
                         println!("{arrival:?} child={child} {raw}");
                         seen.set(true);
@@ -458,7 +471,10 @@ fn exercise(child: bool, arrival: Arrival) {
                 phase += 1;
                 cx.app().defer(move |cx| {
                     for key in keys {
-                        cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                        if *key == "paste" {cx.app().dispatch(Event::Paste("make it quick".into()));continue;}
+                        let mut event = KeyEvent::from_shortcut(key.trim_start_matches("repeat:")).unwrap();
+                        if key.starts_with("repeat:") {event.kind=opentui::input::KeyEventKind::Repeat;}
+                        cx.app().dispatch(Event::Key(event));
                     }
                 });
             });
@@ -490,7 +506,7 @@ fn exercise(child: bool, arrival: Arrival) {
             Arrival::Pair => 4,
             Arrival::Decision => 3,
             Arrival::Delayed | Arrival::FailedOnce | Arrival::Joining | Arrival::LostRead => 2,
-            Arrival::Current | Arrival::Manual | Arrival::Unavailable => 1,
+            Arrival::Typed | Arrival::Current | Arrival::Manual | Arrival::Unavailable => 1,
         }
     );
 }
@@ -567,4 +583,9 @@ fn prose_during_an_approval_read_goes_to_the_composer() {
 #[test]
 fn prose_during_the_slow_notice_goes_to_the_composer() {
     exercise(false, Arrival::SlowTyping)
+}
+
+#[test]
+fn typing_and_key_repeat_never_decide_a_displayed_request() {
+    exercise(false, Arrival::Typed)
 }

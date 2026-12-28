@@ -80,7 +80,7 @@ fn scroll_history(case: TestCase, reach: &mut ReachTracker) {
         ]})
     };
     if question {
-        expected.push(bar("1. Name *".into()));
+        expected.push(bar("Name *".into()));
     }
     let fixture = fixture_for(serde_json::from_value::<Offer>(item).unwrap());
     // Three rows for the frame, one heading, a divider, three actions and a close row.
@@ -90,11 +90,24 @@ fn scroll_history(case: TestCase, reach: &mut ReachTracker) {
     let check = |offset: usize| {
         let tree = fixture.view(NAME, (cols, rows));
         let children = tree.children();
-        assert_eq!(text(children.last().unwrap()), "Esc close");
+        assert_eq!(
+            text(children.last().unwrap()),
+            if question {
+                "Esc close"
+            } else if text(&tree).contains("> ") {
+                "Enter confirm · Esc close"
+            } else {
+                "← → choose · Esc close"
+            }
+        );
         assert!(plain(&text(&tree)));
         // A request can be allowed from the first time its last row is on the screen.
         read_to_end.set(read_to_end.get() || offset == last);
-        fixture.key(NAME, "a");
+        if !question {
+            fixture.tap_and_confirm(NAME, "once");
+        } else {
+            fixture.key(NAME, "a");
+        }
         assert_eq!(
             fixture.actions.try_recv().is_ok(),
             !question && read_to_end.get()
@@ -133,10 +146,15 @@ fn scroll_history(case: TestCase, reach: &mut ReachTracker) {
     }
     for _ in 0..case.draw(draw::integers::<u8>().min_value(1).max_value(32)) {
         let key = keys[case.draw(draw::integers::<usize>().max_value(keys.len() - 1))];
-        fixture.key(NAME, key);
+        if matches!(key, "j" | "k") {
+            fixture.event(NAME, json!({"type":"key","key":key,"text":key}));
+        } else {
+            fixture.key(NAME, key);
+        }
         offset = match key {
-            "up" | "k" => offset.saturating_sub(1),
-            "down" | "j" => (offset + 1).min(last),
+            "up" if question => 0,
+            "down" if question => (offset + 1).min(last),
+            "up" | "down" | "j" | "k" => offset,
             "pageup" => offset.saturating_sub(page),
             "pagedown" => (offset + page).min(last),
             "home" => 0,

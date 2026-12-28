@@ -14,7 +14,11 @@ impl SwitchboardTransport {
         message: &ProjectedMessage,
         labels: &AnswerLabels,
     ) {
-        self.start_step_at(session, message, labels, self.clock.now_unix_ms());
+        let started = crate::transcript_rows::shown_time(
+            message.seen_at_ms.map(|span| span.earliest),
+            self.clock.now_unix_ms(),
+        );
+        self.start_step_at(session, message, labels, started);
     }
 
     fn start_step_at(
@@ -192,11 +196,19 @@ impl SwitchboardTransport {
         let id = &message.stable_id;
         if let Some(content) = row.get("content").and_then(Value::as_array) {
             if !streaming && previous.is_none() {
-                self.start_step(session, message, labels);
+                let started = row
+                    .pointer("/time/created")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(fallback_ms);
+                self.start_step_at(session, message, labels, started);
             }
             self.finish_last_text(session, id, content, streaming);
             self.emit_tool_changes(session, id, content, previous);
-            self.finish_step(session, id, self.clock.now_unix_ms());
+            let completed = row
+                .pointer("/time/completed")
+                .and_then(Value::as_u64)
+                .unwrap_or(fallback_ms);
+            self.finish_step(session, id, completed);
             self.emit(
                 "session.message.content.updated",
                 json!({

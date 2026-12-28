@@ -219,3 +219,19 @@ fn pending_on_an_intermediate_page_freezes_and_resumes_without_a_second_call() {
     );
     assert!(drain().is_empty());
 }
+
+#[test]
+fn finished_read_retains_the_name_shown_while_running() {
+    let mut request = other("Read", ProjectedToolInput::NotReported);
+    request.title = Some(whole("Read File"));
+    let mut pending = request.clone();
+    pending.state = ItemState::Pending;
+    let (live, _) = tool(pending);
+    let (loaded, _) = tool(request);
+    assert!(live.name.contains("Read File"));
+    assert_eq!(loaded.name, live.name);
+    assert_eq!(
+        ToolKind::of_ignore_ascii_case(&loaded.name),
+        ToolKind::Other
+    );
+}

@@ -72,13 +72,18 @@ async fn archive_and_another_session_cannot_consume_a_return() {
     let target = t.lock().focused.clone().unwrap();
     t.offer_return(&target, "return-1", "private".into());
     let item = t.waiting_writing(Some("ses_demo")).unwrap();
-    t.lock().archived.insert(target.clone());
+    let previous = t.lock().chats.get(&target).cloned().unwrap_or_default();
+    assert!(
+        t.lock()
+            .change_availability(&target, agstui_projection::AvailabilityEvent::Archived)
+    );
     assert!(t.waiting_writing(Some("ses_demo")).is_none());
     assert!(!t.confirm_writing(&item, "private"));
     assert!(t.open_session("ses_1").await);
     assert!(t.waiting_writing(Some("ses_1")).is_none());
     assert!(!t.confirm_writing(&item, "private"));
-    t.lock().archived.remove(&target);
+    // Archive is terminal. Simulate a new accessible projection of the same chat.
+    t.lock().chats.insert(target.clone(), previous);
     assert!(t.open_session("ses_demo").await);
     get(&t, "session/ses_demo/message").await;
     let same = t.waiting_writing(Some("ses_demo")).unwrap();

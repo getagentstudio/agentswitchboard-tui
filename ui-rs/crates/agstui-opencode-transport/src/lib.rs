@@ -41,6 +41,7 @@ mod gateway_envelope;
 mod gateway_events;
 mod line_diff;
 mod missed_messages;
+mod mode_change;
 mod model_draft;
 mod opencode_route_table;
 mod opencode_transport;

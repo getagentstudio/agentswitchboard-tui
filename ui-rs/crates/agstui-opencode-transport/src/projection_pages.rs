@@ -43,6 +43,11 @@ impl SwitchboardTransport {
             state.connection = Default::default();
         }
         if let Some(a) = state.attachment.take() {
+            if !a.projection.revoked() && !a.labels.turns.is_empty() {
+                state
+                    .detached_models
+                    .insert(a.target.clone(), a.labels.turns);
+            }
             let target = a.projection.detach();
             state.core.apply(DriveEvent::SessionDetached { target });
             self.attached.send_replace(None);
@@ -126,6 +131,9 @@ impl SwitchboardTransport {
             SessionProjection::open(target.clone(), state.generation, self.limits)
                 .map_err(|_| refusal(409, "invalid attachment"))?;
         let mut attachment = Attachment::new(target.clone(), projection, self.clock.now_unix_ms());
+        if let Some(turns) = state.detached_models.remove(&target) {
+            attachment.labels.turns = turns;
+        }
         attachment.fork_row = state
             .forks
             .get(&target)

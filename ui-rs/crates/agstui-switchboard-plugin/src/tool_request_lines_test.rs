@@ -131,11 +131,16 @@ fn repeated_names_and_number_spellings_survive_a_long_document() {
 
 #[test]
 fn changed_tool_requires_reading_again_including_retry() {
-    for (key, id) in [("a", 255), ("w", 254), ("r", 255), ("d", 17)] {
+    for (key, id) in [
+        ("once", 255),
+        ("always", 254),
+        ("retry", 255),
+        ("decline", 17),
+    ] {
         let first = from_wire("execute", "[]", &"step\n".repeat(60));
         let request_id = first.request_id().to_owned();
         let fixture = fixture_for(first);
-        if key == "r" {
+        if key == "retry" {
             fixture
                 .screen
                 .lock()
@@ -172,24 +177,24 @@ fn changed_tool_requires_reading_again_including_retry() {
                     generation: 1,
                     items: vec![from_wire("execute", "[1]", &"step\n".repeat(60))].into(),
                 };
-                fixture.key(NAME, key);
+                fixture.tap_and_confirm(NAME, key);
                 assert!(fixture.actions.try_recv().is_err());
             }
             let grid = (48, 24);
             let first = text(&fixture.view(NAME, grid));
             assert!(first.contains("Input, as sent:") && first.contains("more below"));
-            if key != "d" {
-                fixture.key(NAME, key);
+            if key != "decline" {
+                fixture.tap_and_confirm(NAME, key);
                 assert!(fixture.actions.try_recv().is_err());
                 fixture.key(NAME, "end");
-                fixture.key(NAME, key);
+                fixture.tap_and_confirm(NAME, key);
                 assert!(fixture.actions.try_recv().is_err());
                 assert!(text(&fixture.view(NAME, grid)).contains("shot.png"));
             }
-            fixture.key(NAME, key);
+            fixture.tap_and_confirm(NAME, key);
             let answer = match fixture.actions.try_recv().unwrap() {
-                PluginAction::Decide { answer, .. } if key != "r" => answer,
-                PluginAction::RetryPendingDecision(pending) if key == "r" => pending.answer,
+                PluginAction::Decide { answer, .. } if key != "retry" => answer,
+                PluginAction::RetryPendingDecision(pending) if key == "retry" => pending.answer,
                 _ => panic!("wrong decision"),
             };
             assert_eq!(answer, Answer::Approval { option_id: id });
@@ -206,8 +211,8 @@ fn unknown_request_has_no_decision_and_legacy_warning_is_exact() {
     let frame = text(&fixture.view(NAME, (120, 36)));
     assert!(frame.contains("This Mac's Switchboard is too old to show this request."));
     assert!(frame.contains("Update it, or answer on the web."));
-    for key in ["a", "w", "d", "r", "enter"] {
-        fixture.key(NAME, key);
+    for key in ["once", "always", "decline", "retry"] {
+        fixture.tap_and_confirm(NAME, key);
         assert!(fixture.actions.try_recv().is_err());
     }
     for (field, len) in [("title", 200), ("subject", 500), ("description", 2000)] {
@@ -247,6 +252,9 @@ fn oversized_question_stays_editable_with_the_previous_fields_intact() {
     assert!(fixture.actions.try_recv().is_err());
     // The retained draft is longer than a single visible input window.
     submit("corrected");
+    assert!(fixture.actions.try_recv().is_err());
+    assert!(text(&fixture.view(NAME, (80, 30))).contains("Review answers"));
+    fixture.key(NAME, "enter");
     let PluginAction::Decide { answer, .. } = fixture.actions.try_recv().unwrap() else {
         panic!("not sent")
     };
@@ -432,11 +440,11 @@ mod reader;
 #[test]
 fn short_tool_allows_only_after_its_first_drawing() {
     let fixture = fixture_for(from_wire("read", "{}", "brief"));
-    fixture.key(NAME, "a");
+    fixture.tap_and_confirm(NAME, "once");
     assert!(fixture.actions.try_recv().is_err());
     let screen = text(&fixture.view(NAME, (120, 36)));
     assert!(screen.contains("shot.png") && !screen.contains("more below"));
-    fixture.key(NAME, "a");
+    fixture.tap_and_confirm(NAME, "once");
     assert!(matches!(
         fixture.actions.try_recv(),
         Ok(PluginAction::Decide {
@@ -455,7 +463,7 @@ fn resizing_after_reading_keeps_allow_but_reopening_starts_over() {
     assert!(text(&fixture.view(NAME, (120, 36))).contains("shot.png"));
     fixture.key(NAME, "home");
     assert!(text(&fixture.view(NAME, narrow)).contains("more below"));
-    fixture.key(NAME, "w");
+    fixture.tap_and_confirm(NAME, "always");
     assert!(matches!(
         fixture.actions.try_recv(),
         Ok(PluginAction::Decide {
@@ -464,15 +472,15 @@ fn resizing_after_reading_keeps_allow_but_reopening_starts_over() {
         })
     ));
     fixture.event(NAME, json!({"type":"closed","surface":NAME}));
-    fixture.key(NAME, "w");
+    fixture.tap_and_confirm(NAME, "always");
     assert!(fixture.actions.try_recv().is_err());
     let reopened = text(&fixture.view(NAME, narrow));
     assert!(reopened.contains("The agent asks:") && reopened.contains("Allow always ·"));
-    fixture.key(NAME, "w");
+    fixture.tap_and_confirm(NAME, "always");
     assert!(fixture.actions.try_recv().is_err());
     fixture.key(NAME, "end");
     fixture.view(NAME, narrow);
-    fixture.key(NAME, "w");
+    fixture.tap_and_confirm(NAME, "always");
     assert!(matches!(
         fixture.actions.try_recv(),
         Ok(PluginAction::Decide {
@@ -485,9 +493,9 @@ fn resizing_after_reading_keeps_allow_but_reopening_starts_over() {
 #[test]
 fn two_options_for_one_key_never_dispatch_an_arbitrary_choice() {
     for (index, key, label) in [
-        (0, "a", "Allow once"),
-        (1, "w", "Allow always"),
-        (2, "d", "Decline"),
+        (0, "once", "Allow once"),
+        (1, "always", "Allow always"),
+        (2, "decline", "Decline"),
     ] {
         let mut item = from_wire("read", "{}", "short");
         let Offer::ProviderToolRequest { options, .. } = &mut item else {
@@ -499,9 +507,9 @@ fn two_options_for_one_key_never_dispatch_an_arbitrary_choice() {
         let fixture = fixture_for(item);
         let frame = text(&fixture.view(NAME, (120, 36)));
         assert!(frame.contains("shot.png") && !frame.contains(label));
-        fixture.key(NAME, key);
+        fixture.tap_and_confirm(NAME, key);
         assert!(fixture.actions.try_recv().is_err());
-        fixture.key(NAME, if key == "d" { "a" } else { "d" });
+        fixture.tap_and_confirm(NAME, if key == "decline" { "once" } else { "decline" });
         assert!(matches!(
             fixture.actions.try_recv(),
             Ok(PluginAction::Decide { .. })

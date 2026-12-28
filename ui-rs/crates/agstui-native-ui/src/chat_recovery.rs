@@ -13,6 +13,9 @@ pub(super) fn refresh(tui: &Tui, home: &SwitchboardTransport) {
     let Route::Session { id } = &*tui.route() else {
         return;
     };
+    if home.mode_wait_line().is_none() && home.sending_previous_mode(id.as_str()) {
+        crate::selection_recovery::restore_refused(tui, home, "");
+    }
     if let Some(info) = home.take_reported_info(id.as_str()) {
         tui.data.remember(info);
     }

@@ -9,6 +9,7 @@ use agentstudio_gateway_contract::{
     session_contract::SessionRef,
 };
 use agstui_driving_core::{DriveEvent, ValidatedCommandRequest};
+use agstui_projection::AvailabilityEvent;
 use agstui_projection::{ProjectedItem, SanitizedText, SessionProjection};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -355,7 +356,7 @@ impl SwitchboardTransport {
             {
                 return Err(action_refusal(route, "Refresh session first"));
             }
-            if state.archived.contains(&target) && !matches!(route, ActionRoute::CloseSideChat(_)) {
+            if state.is_archived(&target) && !matches!(route, ActionRoute::CloseSideChat(_)) {
                 return Err(action_refusal(
                     route,
                     agstui_projection::router_reason_words::ARCHIVED,
@@ -372,6 +373,9 @@ impl SwitchboardTransport {
                 state
                     .reserve_reopen(&target, &command_id)
                     .map_err(|reason| action_refusal(route, reason))?;
+            }
+            if matches!(expected, Expected::Closed) {
+                state.change_availability(&target, AvailabilityEvent::Close(command_id.clone()));
             }
             let wire = json!({"requestId":command_id,"expiresAtMs":self.clock.now_unix_ms().saturating_add(60_000),"action":action});
             let invalid = || request_error(route, 400, "invalid session action");
@@ -514,7 +518,7 @@ impl SwitchboardTransport {
                     if state.recovery.worker {
                         state.recovery.changed.notify_one();
                     }
-                    state.archived.insert(target)
+                    state.change_availability(&target, AvailabilityEvent::Archived)
                 });
                 self.attached.send_replace(None);
                 Ok(json_response(200, json!({"data":{"archived":true}})))

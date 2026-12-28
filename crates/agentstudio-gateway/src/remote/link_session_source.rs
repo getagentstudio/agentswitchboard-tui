@@ -16,19 +16,39 @@ use agentstudio_link_quiche::{GatewayHandle, GatewayOutputs};
 use agentstudio_link_wire::ConnectionNumber;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
-pub struct LinkSessionSource(PortableSource<crate::desktop_clock::TokioTaskSpawner>);
+type DesktopSource = PortableSource<crate::desktop_clock::TokioTaskSpawner>;
+pub(crate) struct ObservationLink {
+    pub source: LinkSessionSource,
+    pub lifetime: Box<dyn Send>,
+}
+type OpenLink = dyn Fn() -> futures_util::future::BoxFuture<'static, Result<ObservationLink, SessionSourceError>>
+    + Send
+    + Sync;
+pub struct LinkSessionSource(
+    DesktopSource,
+    Arc<tokio::sync::Semaphore>,
+    Option<Arc<OpenLink>>,
+);
 impl LinkSessionSource {
     pub fn new(
         commands: LinkCommands,
         outputs: impl futures_util::Stream<Item = GatewayOutput> + Send + 'static,
         addresses: Arc<dyn LinkSessionAddresses>,
     ) -> Self {
-        Self(PortableSource::with_spawner(
-            commands,
-            outputs,
-            addresses,
-            crate::desktop_clock::TokioTaskSpawner,
-        ))
+        Self(
+            PortableSource::with_spawner(
+                commands,
+                outputs,
+                addresses,
+                crate::desktop_clock::TokioTaskSpawner,
+            ),
+            Arc::new(tokio::sync::Semaphore::new(1)),
+            None,
+        )
+    }
+    pub(crate) fn with_observation_links(mut self, open: Arc<OpenLink>) -> Self {
+        self.2 = Some(open);
+        self
     }
     pub fn over_gateway(
         handle: GatewayHandle,
@@ -46,11 +66,11 @@ impl LinkSessionSource {
     }
     #[must_use]
     pub fn with_wire_version(self, version: agentstudio_link_wire::WireVersion) -> Self {
-        Self(self.0.with_wire_version(version))
+        Self(self.0.with_wire_version(version), self.1, self.2)
     }
     #[must_use]
     pub fn with_follow_queue_limits(self, limits: FollowQueueLimits) -> Self {
-        Self(self.0.with_follow_queue_limits(limits))
+        Self(self.0.with_follow_queue_limits(limits), self.1, self.2)
     }
     #[must_use]
     pub fn with_command_driving(
@@ -58,7 +78,11 @@ impl LinkSessionSource {
         clock: Arc<dyn LinkClock>,
         connection: Option<ConnectionNumber>,
     ) -> Self {
-        Self(self.0.with_command_driving(clock, connection))
+        Self(
+            self.0.with_command_driving(clock, connection),
+            self.1,
+            self.2,
+        )
     }
 }
 impl SessionSource for LinkSessionSource {
@@ -96,7 +120,29 @@ impl SessionSource for LinkSessionSource {
         request: ObserveArguments,
         cancellation: CancellationToken,
     ) -> Result<ObservationStream, SessionSourceError> {
-        self.0.observe(request, cancellation).await
+        use futures_util::StreamExt;
+        // A standalone source represents a single screen. Its next watch
+        // explicitly replaces its previous watch (R6).
+        let Some(open) = &self.2 else {
+            return self.0.observe(request, cancellation).await;
+        };
+        if let Ok(permit) = self.1.clone().try_acquire_owned() {
+            let stream = self.0.observe(request, cancellation).await?;
+            return Ok(Box::pin(stream.map(move |event| {
+                let _keep = &permit;
+                event
+            })));
+        }
+        let link = tokio::select! {
+            biased;
+            ()=cancellation.cancelled()=>return Err(SessionSourceError::Unavailable),
+            result=open()=>result?,
+        };
+        let stream = link.source.0.observe(request, cancellation).await?;
+        Ok(Box::pin(stream.map(move |event| {
+            let _keep = (&link.source, &link.lifetime);
+            event
+        })))
     }
     async fn read_page(
         &self,

@@ -1,6 +1,6 @@
 use crate::attached_session::Attachment;
-use crate::execution_record::SessionExecution;
 use crate::opencode_route_table::{json_response, refusal};
+use agstui_projection::{AvailabilityEvent, ChatState};
 
 use crate::session_folder::UNREPORTED_FOLDER;
 use adapter_api::{
@@ -90,7 +90,7 @@ pub struct SwitchboardTransport {
 }
 
 pub(crate) type Reply = Result<Response, Response>;
-pub(crate) fn session_info(session: &ListedSession, execution: Option<&SessionExecution>) -> Value {
+pub(crate) fn session_info(session: &ListedSession, execution: Option<&ChatState>) -> Value {
     let title = crate::session_names::display_title(session);
     let mut info = json!({
         "id":session.session_id, "title":title,
@@ -99,7 +99,7 @@ pub(crate) fn session_info(session: &ListedSession, execution: Option<&SessionEx
         "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
     });
     if let Some(execution) = execution {
-        execution.describe(&mut info);
+        crate::session_execution::describe(execution, &mut info);
     }
     info
 }
@@ -271,8 +271,8 @@ impl SwitchboardTransport {
     pub fn retry_lost(&self, target: &SessionRef) -> bool {
         let mut state = self.lock();
         if state.connection.relay_closed()
-            || state.closed.contains(target)
-            || state.archived.contains(target)
+            || state.is_closed(target)
+            || state.is_archived(target)
             || state
                 .attachment
                 .as_ref()
@@ -425,17 +425,13 @@ impl SwitchboardTransport {
                 state.selection.workspaces = workspaces;
             }
             let rows: Vec<_> = sessions.iter().map(|s| state.listed_info(s)).collect();
-            state.archived.extend(
-                sessions
-                    .iter()
-                    .filter(|s| s.session_state.as_deref() == Some("ended"))
-                    .filter_map(|s| {
-                        Some(SessionRef {
-                            endpoint: s.endpoint.clone()?,
-                            session_id: s.session_id.clone(),
-                        })
-                    }),
-            );
+            for target in crate::session_catalog::archived_targets(sessions) {
+                state
+                    .chats
+                    .entry(target)
+                    .or_default()
+                    .change(AvailabilityEvent::Archived);
+            }
             state.directory_dirty = true;
             self.emit("switchboard.sessions.updated", json!({"sessions":rows}));
             Ok(json_response(
@@ -497,7 +493,7 @@ impl SwitchboardTransport {
                 && state.core.active_focus() == Some(&target)
                 && matches!(state.core.focus_result(), Some(Ok(result)) if result.accepted)
             {
-                let info = session_info(&session, state.executions.get(id));
+                let info = session_info(&session, state.chats.get(&target));
                 return Ok(json_response(200, json!({"data":info})));
             }
             state

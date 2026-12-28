@@ -24,64 +24,18 @@ const COMMANDS: [(&str, &str); 5] = [
     (STOP, "Interrupt turn"),
     (CHECK, "Check status"),
     (RESTORE, "Restore composer"),
-    (LATEST, "Reload live tail"),
+    (LATEST, "Reload live tail · End"),
     (RECONNECT, "Reconnect (F8)"),
 ];
 
 #[path = "command_status.rs"]
 mod command_status;
 use command_status::{command_label, pending, pollable};
-fn recorded_pull_back(command: &TrackedCommand) -> Option<&str> {
-    if command.kind != CommandKind::PullBack
-        || !matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. }))
-    {
-        return None;
-    }
-    // A recorded refusal is also OnRecord.
-    if let Some(reply) = &command.router_reply {
-        let ending = reply.get("ending")?;
-        if ending.get("kind")?.as_str()? != "queueChanged"
-            || ending.pointer("/change/kind")?.as_str()? != "pulledBack"
-        {
-            return None;
-        }
-    }
-    Some(&command.command_id)
-}
-
-pub(crate) fn confirmed_pulled_back(command: &TrackedCommand) -> Option<(&str, &str)> {
-    let text = command.returned_text.as_deref()?;
-    command.router_reply.as_ref()?;
-    Some((recorded_pull_back(command)?, text))
-}
-
-pub(crate) fn confirmed_pulled_back_without_text(command: &TrackedCommand) -> Option<&str> {
-    if command.kind != CommandKind::PullBack
-        || !matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. }))
-        || command.returned_text.is_some()
-    {
-        return None;
-    }
-    let reply = command.router_reply.as_ref()?;
-    let pulled_back_submit = reply.pointer("/ending/kind").and_then(|v| v.as_str())
-        == Some("queueChanged")
-        && reply
-            .pointer("/ending/change/kind")
-            .and_then(|v| v.as_str())
-            == Some("pulledBack");
-    let ended_status = reply.get("kind").and_then(|v| v.as_str()) == Some("answered")
-        && reply.pointer("/outcome/kind").and_then(|v| v.as_str()) == Some("onRecord")
-        && reply.pointer("/outcome/standing").and_then(|v| v.as_str()) == Some("ended");
-    (pulled_back_submit || ended_status).then_some(command.command_id.as_str())
-}
-
-// Fetch, wake and manual restore compete for one claim. Drop the lock before calling the host.
-pub(crate) fn claim_pull_back(state: &SwitchboardPluginState, command_id: &str) -> bool {
-    state
-        .interaction()
-        .restored_pull_backs
-        .insert(command_id.to_owned())
-}
+#[path = "pull_back_receipts.rs"]
+mod pull_back_receipts;
+pub(crate) use pull_back_receipts::{
+    claim_pull_back, confirmed_pulled_back, confirmed_pulled_back_without_text,
+};
 
 pub(crate) fn insert_pull_back(
     host: &dyn Host,
@@ -326,11 +280,7 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
             let Some(turn) = controls.turn else {
                 return Handled::Pass;
             };
-            state.interaction().interrupted = Some((active.target.clone(), turn.into()));
-            state.send(PluginAction::Interrupt {
-                target: active.target.clone(),
-                turn_id: turn.into(),
-            });
+            crate::stop_confirmation::open(host, state, &active, turn);
         }
         CHECK => {
             for command in active.commands.iter().filter(|c| pollable(&c.lifecycle)) {
@@ -372,6 +322,25 @@ pub(crate) fn reconnect_from_key(host: &dyn Host, state: &SwitchboardPluginState
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     // Setup::slot accepts first-generation nodes. Keep its clickable actions
     // beside a keyed v2 claim for the changing command label.
+    let latest = handle.clone();
+    setup.layer(
+        crate::dialog_layout::layer(
+            opencode_plugin_abi::interact::LayerScope::Global,
+            &["end", "ctrl+l", "ctrl+p"],
+        ),
+        move |host, event| {
+            match crate::dialog_layout::key_name(event) {
+                Some("end" | "ctrl+l") => activate(host, latest.state(), LATEST),
+                Some("ctrl+p") => {
+                    // The loss can paint before its wake. The palette takes a
+                    // snapshot of enabled commands as it opens.
+                    update_commands(host, latest.state());
+                    Handled::Pass
+                }
+                _ => Handled::Pass,
+            }
+        },
+    );
     let status = handle.clone();
     let slot = Placement::append("session.composer.top");
     setup.surface(Surface::new(
@@ -383,7 +352,8 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 .slot
                 .as_ref()
                 .and_then(|slot| slot.session_id.as_ref());
-            let active = status.state().snapshot().active.filter(|a| {
+            let snapshot = status.state().snapshot();
+            let active = snapshot.active.filter(|a| {
                 !a.closed
                     && !a.archived
                     && a.connection.live()
@@ -395,6 +365,17 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     .with_id("switchboard.status")
                     .visible(false);
             };
+            if snapshot.file_line.is_some() {
+                return v2::Node::column(vec![])
+                    .with_id("switchboard.status")
+                    .visible(false);
+            }
+            if let Some(line) = snapshot.mode_wait {
+                return status_line(line.into());
+            }
+            if let Some(line) = snapshot.recovery_notice {
+                return status_line(line);
+            }
             // Refusals already reach the user through the route's notice.
             if active
                 .commands
@@ -408,15 +389,21 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             active
                 .commands
                 .retain(|c| !matches!(c.kind, CommandKind::SideChat | CommandKind::CloseSideChat));
-            // The cached tab keeps running until OpenCode has applied the new cut.
-            // Read the same store bit its interrupt footer reads during that handoff.
-            let running = active.running_turn_id.is_some()
-                || view
+            // Wait for the host to retire its previous tab's activity before
+            // advertising Ready. Only the projection can announce Running.
+            let running = active.running_turn_id.is_some();
+            if !running
+                && view
                     .read
                     .session(&active.target.session_id)
                     .is_some_and(|session| {
                         session.status == opencode_plugin_abi::SessionStatus::Running
-                    });
+                    })
+            {
+                return v2::Node::column(vec![])
+                    .with_id("switchboard.status")
+                    .visible(false);
+            }
             let Some(command) = active.commands.last() else {
                 if running {
                     return status_line("Running".into());
@@ -542,7 +529,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     setup.slot(Placement::append("home.footer"), move |read, _, _| {
         let screen = home.state().snapshot();
         if let Some(at) = screen.closed_relay_at_ms {
-            Render::Show(Node::column(loss_rows(at, true)))
+            let mut rows=loss_rows(at,true);
+            if read.composer().is_some_and(|composer|!composer.text.is_empty()){
+                rows.push(Node::text([Span::new(agstui_projection::router_reason_words::DISCONNECTED)]));
+            }
+            Render::Show(Node::column(rows))
         } else if let Some(line) = home.state().prompt_wait_line(None, read.info().size.0) {
             Render::Show(Node::text([Span::new(line).bold()]))
         } else if let Some(label) = screen.start_location {

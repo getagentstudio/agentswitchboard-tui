@@ -10,15 +10,16 @@ const GATEWAY: &str = "agentstudio-gateway-core";
 const PROJECTION: &str = "agstui-projection";
 const DRIVING: &str = "agstui-driving-core";
 const DRIVING_DIRECT: &[&str] = &[
+    "state-machine-core",
     "agentstudio-gateway-contract",
     "agentstudio-link-core",
     "futures-util",
     "serde",
     "serde_json",
-    "state-machine-core",
     "thiserror",
 ];
 const PROJECTION_DIRECT: &[&str] = &[
+    "state-machine-core",
     "agentstudio-gateway-contract",
     "switchboard-session-payloads",
     "switchboard-session-calls",
@@ -413,12 +414,12 @@ fn driving_rejects_missing_and_extra_direct_edges() {
     let package = graph.packages.first_mut().unwrap();
     package.name = DRIVING.into();
     package.dependencies = [
+        "state-machine-core",
         "agentstudio-link-core",
         "agentstudio-gateway-contract",
         "futures-util",
         "serde",
         "serde_json",
-        "state-machine-core",
         "thiserror",
     ]
     .into_iter()

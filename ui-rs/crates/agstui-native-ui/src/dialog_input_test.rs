@@ -118,13 +118,12 @@ fn answer(text: &'static str, burst: bool) {
                         phase = 1;
                         cx.app().defer(|cx| key(cx.app(), "f7"));
                     }
-                    1 if shown.contains("Tab edit #1") => {
+                    1 if shown.contains("Question 1 of 1") => {
                         clock.advance(std::time::Duration::from_millis(700));
                         phase = 2;
                         sent = if burst { text.len() } else { 1 };
                         let first = text.get(..sent).unwrap();
                         cx.app().defer(move |cx| {
-                            key(cx.app(), "tab");
                             type_text(cx.app(), first);
                         });
                     }
@@ -334,7 +333,11 @@ fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
                     if index == 0 && shown.contains("F7 Review requests") {
                         index = 1;
                         cx.app().defer(|cx| key(cx.app(), "f7"));
-                    } else if index > count {
+                    } else if index == count + 1 && shown.contains("Review answers") {
+                        assert!(calls.lock().unwrap().answers.is_empty());
+                        index += 1;
+                        cx.app().defer(|cx| key(cx.app(), "enter"));
+                    } else if index > count + 1 {
                         if let Some(answer) = calls.lock().unwrap().answers.first() {
                             let wire = answer.to_string();
                             for id in 1..=count {
@@ -346,22 +349,24 @@ fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
                             }
                             cx.quit();
                         }
-                    } else if !editing && shown.contains(&format!("#{index}:")) {
+                    } else if !editing
+                        && index <= count
+                        && shown.contains(&format!("Question {index} of {count}"))
+                    {
                         if index == 1 {
                             clock.advance(std::time::Duration::from_millis(700));
                         } else {
-                            assert!(shown.contains(&format!("Editing #{index}:")), "{shown}");
+                            assert!(
+                                shown.contains(&format!("Question {index} of {count}")),
+                                "{shown}"
+                            );
                         }
                         editing = true;
                         cx.app().defer(move |cx| {
-                            if index == 1 {
-                                key(cx.app(), "tab");
-                            }
                             if count == 4 && index == 2 {
                                 type_text(cx.app(), "1");
                             } else {
                                 type_text(cx.app(), "field");
-                                key(cx.app(), "tab");
                                 type_text(cx.app(), &index.to_string());
                             }
                         });
@@ -369,8 +374,9 @@ fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
                         && (count == 4 && index == 2 || shown.contains(&format!("field{index}")))
                     {
                         editing = false;
+                        let next = if index < count { "tab" } else { "enter" };
                         index += 1;
-                        cx.app().defer(|cx| key(cx.app(), "enter"));
+                        cx.app().defer(move |cx| key(cx.app(), next));
                     }
                 });
             },

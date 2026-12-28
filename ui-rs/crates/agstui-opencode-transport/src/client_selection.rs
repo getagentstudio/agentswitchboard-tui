@@ -101,6 +101,12 @@ pub(crate) struct ClientSelection {
     pub choices_read: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub effort: crate::effort_draft::EffortDraft,
     pub mode: Option<(SessionRef, String)>,
+    pub last_known: std::collections::HashMap<SessionRef, String>,
+    pub stale_choices: Option<SessionRef>,
+    pub stopped_request: Option<SessionRef>,
+    pub change: Option<crate::mode_change::PendingChange>,
+    pub restore_selection: Option<crate::mode_change::SelectionRecovery>,
+    pub previous_mode: Option<(SessionRef, String)>,
     pub attempt: Option<StartAttempt>,
     pub alias: Option<(String, SessionRef)>,
     pub provisional: Option<ProvisionalTab>,
@@ -140,7 +146,16 @@ pub(crate) fn agent_label(agent: AgentProgram, modes: &[AgentMode], mode: &str) 
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_default();
-    format!("{name} · {first}{}", chars.as_str())
+    let label = format!("{name} · {first}{}", chars.as_str());
+    if needs_approval(agent, mode) {
+        format!("{label} (needs owner approval)")
+    } else {
+        label
+    }
+}
+
+pub(crate) fn needs_approval(agent: AgentProgram, mode: &str) -> bool {
+    agent == AgentProgram::Claude && mode == "bypassPermissions"
 }
 
 /// Match a displayed choice against its source. Never parse the displayed words as a mode.

@@ -85,6 +85,8 @@ pub struct ScreenSnapshot {
     pub fork_parent: Option<ListedSession>,
     pub send_block: Option<&'static str>,
     pub file_line: Option<String>,
+    pub recovery_notice: Option<String>,
+    pub mode_wait: Option<&'static str>,
     pub empty_home_catalogs: Vec<&'static str>,
     pub start_location: Option<String>,
     pub workspace_name: Option<String>,
@@ -104,6 +106,8 @@ impl Default for ScreenSnapshot {
             fork_parent: None,
             send_block: None,
             file_line: None,
+            recovery_notice: None,
+            mode_wait: None,
             empty_home_catalogs: Vec::new(),
             start_location: None,
             workspace_name: None,
@@ -205,6 +209,8 @@ impl ScreenSnapshot {
             fork_parent: None,
             send_block: None,
             file_line: None,
+            recovery_notice: None,
+            mode_wait: None,
             empty_home_catalogs: Vec::new(),
             start_location: None,
             workspace_name: None,
@@ -269,6 +275,7 @@ pub(crate) struct Interaction {
     pub generation: u64,
     pub armed: Option<crate::interrupt_gesture::FirstPress>,
     pub interrupted: Option<(SessionRef, String)>,
+    pub stop: Option<crate::stop_confirmation::StopConfirmation>,
     pub questions: std::collections::HashSet<SessionRef>,
     pub checking_approvals: Option<SessionRef>,
     pub waker: Option<Waker>,
@@ -348,10 +355,10 @@ impl SwitchboardPluginState {
         ticket
     }
     pub fn waiting_for_prompt(&self, ticket: &Arc<()>) -> bool {
-        self.interaction()
-            .waiting
-            .as_ref()
-            .is_some_and(|wait| Arc::ptr_eq(ticket, &wait.ticket))
+        let closed = self.snapshot().closed_relay_at_ms.is_some();
+        self.interaction().waiting.as_ref().is_some_and(|wait| {
+            Arc::ptr_eq(ticket, &wait.ticket) && (wait.session.is_some() || !closed)
+        })
     }
     pub fn end_prompt_wait(&self, ticket: Option<&Arc<()>>) -> bool {
         let ended = self
@@ -365,6 +372,9 @@ impl SwitchboardPluginState {
         ended
     }
     pub(crate) fn prompt_wait_line(&self, session: Option<&str>, width: u16) -> Option<String> {
+        if session.is_none() && self.snapshot().closed_relay_at_ms.is_some() {
+            return None;
+        }
         let interaction = self.interaction();
         let waiting = interaction
             .waiting

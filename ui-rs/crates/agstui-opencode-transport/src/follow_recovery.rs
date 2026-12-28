@@ -29,6 +29,7 @@ impl SwitchboardTransport {
             Option<&SessionProjection>,
             ChatConnection,
             u64,
+            Option<&agstui_projection::ChatState>,
         ) -> R,
     ) -> R {
         let state = self.lock();
@@ -37,6 +38,10 @@ impl SwitchboardTransport {
             state.attachment.as_ref().map(|a| &a.projection),
             state.connection,
             state.live_revision,
+            state
+                .focused
+                .as_ref()
+                .and_then(|target| state.chats.get(target)),
         )
     }
     pub fn router_unreachable(&self) -> bool {
@@ -87,8 +92,8 @@ impl SwitchboardTransport {
         (!state.connection.relay_closed()
             && state.generation == generation
             && a.target == *target
-            && !state.closed.contains(target)
-            && !state.archived.contains(target)
+            && !state.is_closed(target)
+            && !state.is_archived(target)
             && !a.projection.revoked())
         .then_some(!state.connection.live())
     }
@@ -155,8 +160,8 @@ impl SwitchboardTransport {
             || !Arc::ptr_eq(&revision, &state.focus_revision)
             || state.focused.as_ref() != Some(target)
             || !matches!(state.connection, ChatConnection::Returning { .. })
-            || state.closed.contains(target)
-            || state.archived.contains(target)
+            || state.is_closed(target)
+            || state.is_archived(target)
             || state
                 .attachment
                 .as_ref()
@@ -164,6 +169,22 @@ impl SwitchboardTransport {
         {
             return Err("superseded return".into());
         }
+        use agentstudio_gateway_contract::session_read_wire::SessionPosition;
+        let restarted = matches!((state.attachment.as_ref().and_then(|a|a.projection.as_of()), projection.as_of()),
+            (Some(SessionPosition::InMemoryRun{router_run_id:old,..}),Some(SessionPosition::InMemoryRun{router_run_id:new,..})) if old!=new);
+        let waiting = state
+            .core
+            .approvals(target)
+            .and_then(|slot| slot.fresh_items())
+            .is_some_and(|items| !items.is_empty());
+        if restarted
+            && waiting
+            && projection.running_turn_id().is_none()
+            && matches!(&approval,SessionApprovalsReply::Ready{items} if items.is_empty())
+        {
+            state.selection.stopped_request = Some(target.clone());
+        }
+        state.selection.stale_choices = Some(target.clone());
         let (_, _, read) =
             reserve_read(&mut state, target.clone()).map_err(|_| "list not admitted")?;
         state.core.apply(DriveEvent::ApprovalsAnswered {
@@ -195,7 +216,7 @@ impl SwitchboardTransport {
         let running = a.projection.running_turn_id().is_some();
         // A read from before the break cannot settle choices for this return.
         state.selection.choices_read = Default::default();
-        state.connection = ChatConnection::Live;
+        state.connection.restored();
         state.live_revision = state.live_revision.wrapping_add(1);
         self.track_execution(
             &mut state,
@@ -341,5 +362,30 @@ impl ReturnEvents<'_> {
                 result=&mut read=>return result.map_err(|e|self.failure(e))
             }
         }
+    }
+}
+
+impl SwitchboardTransport {
+    pub fn recovery_notice(&self) -> Option<String> {
+        let screen = self.lock();
+        let target = screen.focused.as_ref()?;
+        let selection = &screen.selection;
+        let mut lines = Vec::new();
+        if selection.stopped_request.as_ref() == Some(target) {
+            lines.push("The Router was restarted. This command stopped; ask again.");
+        }
+        if let Some(agstui_projection::ChatTurn::Ended {
+            outcome: agstui_projection::ExecutionOutcome::Failed { message },
+            ..
+        }) = screen.chats.get(target).map(|chat| chat.turn())
+        {
+            lines.push(*message);
+        }
+        if selection.stale_choices.as_ref() == Some(target)
+            && let Some(label) = selection.last_known.get(target)
+        {
+            lines.push(label.as_str());
+        }
+        (!lines.is_empty()).then(|| lines.join(" · "))
     }
 }

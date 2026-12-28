@@ -141,13 +141,35 @@ pub(super) fn install(
     let held = saved.clone();
     let sender = transport.clone();
     app.on_key_capture(move |cx, key| {
-        if key.kind != KeyEventKind::Press {
-            return;
-        }
         let Some(ui) = window.get().and_then(Weak::upgrade) else {
             return;
         };
-        if ui.dialogs.is_open() {
+        // The plugin ABI loses repeat information. Keep repeated text for the
+        // composer, but stop repeated navigation and confirmation before routing.
+        if key.kind == KeyEventKind::Repeat
+            && !matches!(key.code, opentui::input::KeyCode::Char(_))
+            && (key.matches("escape")
+                || matches!(
+                    ui.dialogs.key().as_deref(),
+                    Some(
+                        "switchboard.agstui/switchboard.approvals"
+                            | "switchboard.agstui/switchboard.confirm_stop"
+                    )
+                ))
+        {
+            cx.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if key.kind != KeyEventKind::Press || ui.dialogs.is_open() {
+            return;
+        }
+        if key.matches("escape")
+            && let Route::Session { id } = &*ui.route()
+            && sender.send_with_previous_mode(id.as_str())
+        {
+            cx.prevent_default();
+            cx.stop_propagation();
             return;
         }
         if key.matches("@")

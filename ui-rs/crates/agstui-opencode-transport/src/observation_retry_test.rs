@@ -592,3 +592,6 @@ async fn an_unknown_gateway_id_exhausts_only_status_queries_without_returning_th
         assert_eq!(b.commands.lock().unwrap().len(), 1);
     }
 }
+
+#[path = "follow_backoff_test.rs"]
+mod backoff;

@@ -7,17 +7,19 @@ use crate::{
 use adapter_api::transport::Response;
 use agentstudio_gateway_contract::{
     observation_records::{Cursor, EndReason, SessionObservation as Event, TranscriptEvent},
-    session_contract::SessionRef,
     session_read_wire::DecimalPosition,
 };
-use agstui_driving_core::{METADATA_CALL_BUDGET, run_with_budget};
+use agstui_driving_core::METADATA_CALL_BUDGET;
 use agstui_projection::{MessageIdentity, ObservationDelta, ProjectedMessage};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
-use tokio::sync::{broadcast::error::RecvError, watch};
+use tokio::sync::broadcast::error::RecvError;
+
+#[path = "session_follow.rs"]
+mod session_follow;
 
 pub(crate) const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -143,141 +145,6 @@ impl SwitchboardTransport {
             headers: vec![("content-type".into(), "text/event-stream".into())],
             body: Box::pin(opening.chain(events)),
         }
-    }
-
-    async fn follow_sessions(
-        &self,
-        mut updates: watch::Receiver<Option<(u64, SessionRef)>>,
-    ) -> Result<(), String> {
-        while updates.changed().await.is_ok() {
-            let mut next = updates.borrow_and_update().clone();
-            let mut pause = 1;
-            while let Some((generation, target)) = next.take() {
-                let ready_revision = self.live_revision();
-                let Some(retrying) = self.may_follow(generation, &target) else {
-                    break;
-                };
-                tokio::select! {
-                    biased;
-                    _ = updates.changed() => {
-                        next = updates.borrow_and_update().clone();
-                        pause = 1;
-                        continue;
-                    }
-                    _ = self.observe_session(generation, target.clone(), retrying) => {},
-                };
-                let Some(lost) = self.may_follow(generation, &target) else {
-                    break;
-                };
-                if !matches!(
-                    self.connection(),
-                    agstui_driving_core::ChatConnection::Lost { .. }
-                ) {
-                    self.apply_event(generation, Event::Ended(EndReason::Lost))?;
-                }
-                if !retrying || !lost || self.live_revision() != ready_revision {
-                    pause = 1
-                }
-                let deadline = self.clock.now().after(Duration::from_secs(pause));
-                tokio::select! {
-                    _ = updates.changed() => {
-                        next = updates.borrow_and_update().clone();
-                        pause = 1;
-                    }
-                    () = self.clock.sleep_until(deadline) => {
-                        pause = (2 * pause).min(30);
-                        next = Some((generation, target));
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-    async fn observe_session(
-        &self,
-        generation: u64,
-        target: SessionRef,
-        retrying: bool,
-    ) -> Result<(), String> {
-        let mut stream = run_with_budget(
-            self.clock.as_ref(),
-            METADATA_CALL_BUDGET,
-            self.backend.observe(target.clone()),
-        )
-        .await
-        .map_err(|e| {
-            if crate::follow_recovery::router_down(&e) {
-                self.note_router_loss(generation);
-            }
-            e.to_string()
-        })?;
-
-        // The subscription owns this reader. Switching sessions or losing
-        // the stream drops its in-flight request along with the follow.
-        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
-        if retrying {
-            self.restore_follow(generation, &target, &mut stream, &wake)
-                .await?;
-        }
-        let reader = self.follow_approvals(generation, &wake);
-        tokio::pin!(reader);
-        while let Some(item) = tokio::select! {
-            biased;
-            () = &mut reader => None,
-            item = stream.next() => item,
-        } {
-            match item.map_err(|e| {
-                if crate::follow_recovery::router_down(&e) {
-                    self.note_router_loss(generation);
-                }
-                e.to_string()
-            })? {
-                gap @ Event::Gap { .. } => return self.apply_event(generation, gap),
-                Event::Result { epoch, records, .. } => {
-                    for record in records {
-                        self.apply_event(
-                            generation,
-                            Event::Live {
-                                cursor: Cursor {
-                                    epoch,
-                                    sequence: record.sequence,
-                                },
-                                record,
-                            },
-                        )?;
-                    }
-                    return self.apply_event(generation, Event::Ended(EndReason::Completed));
-                }
-                Event::Ended(reason) => {
-                    if !matches!(reason, EndReason::Lost | EndReason::NotAdmitted) {
-                        self.apply_event(generation, Event::Ended(EndReason::Lost))?;
-                    }
-                    return self.apply_event(generation, Event::Ended(reason));
-                }
-                Event::SnapshotEnd(cursor) => {
-                    self.apply_event(generation, Event::SnapshotEnd(cursor))?;
-                    let mut state = self.lock();
-                    if state.generation == generation
-                        && let Some(a) = state.attachment.as_mut()
-                    {
-                        a.pending_approval_read = None;
-                        a.approval_wake = Some(wake.clone());
-                        if !a.projection.approvals_fenced() {
-                            a.queue_approval_refresh();
-                        }
-                    }
-                }
-                observation => {
-                    self.apply_event(generation, observation)?;
-                    // A gap in the transcript needs a new cut even if the socket is open.
-                    // A lagged UI receiver or a trimmed search window does not.
-                    if self.with_projection(|p| p.needs_fresh_cut()) == Some(true) {
-                        return Err("transcript needs a fresh cut".into());
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn apply_event(&self, generation: u64, observation: Event) -> Result<(), String> {
