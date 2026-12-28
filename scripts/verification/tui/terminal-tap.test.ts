@@ -9,3 +9,8 @@ for (const width of [38, 120]) {
     expect(terminalTap("│ Allow once\n  Allow once", "Allow once")).toBe("\x1b[<0;4;2M\x1b[<0;4;2m");
   });
 }
+
+test("a tap reaches the word in the open window, not the same word behind it", () => {
+  const frame = "  Reload live tail\n  │Reload live tail      │\n  Reload live tail";
+  expect(terminalTap(frame, "Reload live tail")).toBe("\x1b[<0;5;2M\x1b[<0;5;2m");
+});

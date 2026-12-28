@@ -302,6 +302,9 @@ export const separateApprovals: Scenario = {
       adopted(other.join() === secondRequest, `the other session lists [${other.join(", ")}]`);
       screen.send("Escape");
       await screen.gone("dialog-closed", "Approval 1/2");
+      // A question's form stands where the composer is, so the list opens by its word.
+      screen.tap("Chats");
+      await screen.visible("chats", "Sessions");
       await screen.pickSession(secondTitle);
       screen.tap("Review requests");
       await screen.visible("second-dialog", "Approval 1/1", "Check secondary session permissions");
@@ -310,6 +313,9 @@ export const separateApprovals: Scenario = {
       await screen.gone("second-closed", "Approval 1/1");
     });
     await cases.check("J5.declined", async () => {
+      // A question's form stands where the composer is, so the list opens by its word.
+      screen.tap("Chats");
+      await screen.visible("chats", "Sessions");
       await screen.pickSession(primaryTitle);
       const before = await waitingRequests(rig, primarySession);
       const offset = rig.gatewayLog().length;

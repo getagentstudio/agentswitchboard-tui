@@ -90,6 +90,11 @@ function toolRequestJourney(grid: AdoptedTuiGrid): Scenario {
         screen.send("Escape");
         await screen.gone("closed", "too old");
         adopted(!rig.gatewayLog().slice(offset).includes("approval_decide"), "unknown request decided");
+        await screen.visible("letters-stay-text", "awdr");
+        // A terminal reads Escape and Ctrl+C in one burst as a single key.
+        await screen.settle("window-settled");
+        screen.send("C-c");
+        await screen.gone("text-cleared", "awdr");
       });
       await screen.exitCleanly();
     },

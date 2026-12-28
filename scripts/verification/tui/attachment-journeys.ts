@@ -138,11 +138,11 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
         if (reasons) {
           await screen.visible("refusal", "Not sent", ...reasons, "describe", ...chips);
           if (home) {
-            await screen.visible("home-draft",title,"on another Mac","describe",...chips);
+            await screen.visible("home-draft",title,"Choose folder","describe",...chips);
             const retry = rig.gatewayLog().length;
             screen.send("Enter");
             await rig.logged("retry in the same session",retry,/tool=session_capabilities/);
-            await screen.visible("refusal-again","Not sent",...reasons,"describe",...chips,"on another Mac");
+            await screen.visible("refusal-again","Not sent",...reasons,"describe",...chips,"Choose folder");
           }
           await screen.settle("upload-refusal-settled");
           adopted(!calls().includes("session_command_submit"),"refused upload sent a prompt");

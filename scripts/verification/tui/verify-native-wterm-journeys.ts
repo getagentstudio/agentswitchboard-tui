@@ -230,9 +230,8 @@ class NativeJourney {
     this.tap("Reload live tail");
     await this.observe(
       "reloaded",
-      (screen: string): boolean => screen.includes(search) && !screen.includes(trimLabel),
+      (screen: string): boolean => !screen.includes(search) && !screen.includes(trimLabel),
     );
-    this.send("Escape");
     const restored = await this.observe(
       "restored",
       (screen: string): boolean => !screen.includes(search) && screen.includes("#520"),
@@ -311,7 +310,7 @@ class NativeJourney {
     await this.visible("publish-now", "Question 3 of 5", "Publish now");
     this.send("Enter");
     await this.visible("channel", "Question 4 of 5", "Channel");
-    this.send("-l", "1", "Enter");
+    this.send("Right", "Enter");
     await this.visible("colours", "Question 5 of 5", "Colours", "Enter review");
     this.send("Enter");
     await this.visible("review", "Review answers", "v1.0", "Enter send");

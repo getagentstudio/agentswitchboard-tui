@@ -6,7 +6,6 @@ import { hasNewPromptReceipt } from "./prompt-receipt.ts";
 import { buildMultipageFixture, searchNeedle, trimLabel } from "./native-tui-harness.ts";
 import {
   saysTurnIsRunning,
-  sourceChatVisible,
   type CommandDriver,
   type ScreenView,
 } from "./slice3-command-driver.ts";
@@ -86,26 +85,12 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     );
   });
 
-  await driver.step("A side question requires words", ["01-btw-empty"], async () => {
-    const offset = await command("/btw");
-    await driver.capture("01-btw-empty", ({all}) => all.includes("Write your question after /btw.") && all.includes("/btw"));
-    assert(!driver.log().slice(offset).includes("action=forkSession"));
-    driver.send("BSpace","BSpace","BSpace","BSpace");
-  });
-
-  await driver.step("A side question runs once in its own tab", ["02-btw-fork","03-btw-prompt"], async () => {
+  await driver.step("An unserved command is never sent", ["01-unserved-command"], async () => {
     const offset = await command("/btw " + typed);
-    await driver.logged("question fork", offset, /fixture-forked child=/);
-    await driver.capture("02-btw-fork", ({all}) => all.includes("fixture forkSession"));
-    await driver.logged("question prompt", offset, /action=autoPrompt/);
-    await driver.capture("03-btw-prompt", ({all}) => all.includes(typed));
-    const log = driver.log().slice(offset);
-    for (const action of ["forkSession","renameSession","autoPrompt"]) assert.equal(count(log, "action=" + action), 1);
-    assert(!log.includes("action=sideChat"));
-    driver.send("C-p", "-l", commands.source);
-    await driver.observe("source-command", ({all}) => all.split(commands.source).length > 2);
-    driver.send("Enter");
-    await driver.observe("source-chat", ({raw, all}) => sourceChatVisible(raw, typed) && !all.includes(commands.source));
+    await driver.capture("01-unserved-command", ({all}) => all.includes("No command or skill called /btw.") && all.includes("/btw " + typed));
+    assert(!driver.log().slice(offset).includes("session_command"), "an unserved command was sent");
+    driver.send("C-c");
+    await driver.observe("unserved-cleared", ({all}) => !all.includes(typed));
   });
 
   await driver.step("Whole fork opens the child", ["08-fork-success"], async () => {
@@ -142,9 +127,8 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     driver.tap("Reload live tail");
     await driver.observe(
       "reloaded",
-      (view) => view.all.includes(commands.search) && !view.all.includes(trimLabel),
+      (view) => !view.all.includes(commands.search) && !view.all.includes(trimLabel),
     );
-    driver.send("Escape");
     await driver.observe(
       "tail-restored",
       (view) => !view.all.includes(commands.search) && view.all.includes("reply #520"),
@@ -258,10 +242,11 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     await driver.observe("archived-picker-gone", ({ all }) => !all.includes(picker));
   });
 
-  await driver.step("An archived chat keeps the question", ["04-btw-error"], async () => {
-    const text="/btw archived?";
+  await driver.step("An archived chat is read, and keeps the text", ["04-archived-prompt"], async () => {
+    await driver.visible("archived-history", "Session compacted");
+    const text="Is this archived?";
     const offset=await command(text);
-    await driver.capture("04-btw-error",({all})=>all.includes(text) && all.includes("This session is archived."));
-    assert(!driver.log().slice(offset).includes("action=forkSession"));
+    await driver.capture("04-archived-prompt",({all})=>all.includes(text) && all.includes("This session is archived."));
+    assert(!driver.log().slice(offset).includes("tool=session_command"), "a prompt went to an archived chat");
   });
 }

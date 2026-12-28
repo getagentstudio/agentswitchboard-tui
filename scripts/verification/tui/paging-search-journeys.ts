@@ -231,6 +231,7 @@ async function findHit(screen: NativeScreen, words: string, hit: number): Promis
     screen.send("Enter");
   }
   await screen.visible("hit", search, `> Message #${hit} `);
+  await screen.gone("search-done", "Searching...");
 }
 
 async function openDeep(rig: JourneyRig, pageReadDelayMs?: number): Promise<NativeScreen> {
@@ -338,6 +339,7 @@ export const depthBound: Scenario = {
       const offset = rig.gatewayLog().length;
       screen.tap("Open through latest");
       await rig.logged("deep open under way", offset, /selector=NewestThroughHit/);
+      await screen.gone("open-chosen", search);
       await rig.publish();
       screen.send("-l", "/search", "Enter");
       await screen.visible("search-during-open", search);

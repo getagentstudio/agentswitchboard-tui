@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Drive the Slice 3 daily commands and /btw on the signed native UI, one fresh gateway and
+// Drive the Slice 3 daily commands on the signed native UI, one fresh gateway and
 // UI per grid, and keep one PNG for each of the 14 states at each grid.
 import assert from "node:assert/strict";
 import {
