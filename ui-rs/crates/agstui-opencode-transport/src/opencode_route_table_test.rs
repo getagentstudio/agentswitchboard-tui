@@ -28,7 +28,7 @@ async fn generated_composer_calls_accept_only_the_unchanged_agent_and_model() {
             .unwrap();
     let mut agent = SessionSwitchAgentInput {
         session_id: "ses_demo".into(),
-        agent: "switchboard".into(),
+        agent: "not known yet".into(),
     };
     let mut selection = SessionSwitchModelInput {
         session_id: "ses_demo".into(),
@@ -89,7 +89,7 @@ async fn post_session(
 async fn unchanged_selections_return_no_content_with_an_absent_or_null_variant() {
     let transport = composer_transport();
     for (route, body) in [
-        ("agent", r#"{"agent":"switchboard"}"#),
+        ("agent", r#"{"agent":"not known yet"}"#),
         (
             "model",
             r#"{"model":{"id":"gateway","providerID":"switchboard"}}"#,
@@ -114,8 +114,8 @@ async fn invalid_or_ambiguous_selections_keep_the_route_specific_refusal() {
             Some("{}"),
             Some("{"),
             Some("null"),
-            Some(r#"{"agent":"switchboard","extra":true}"#),
-            Some(r#"{"agent":"plan","agent":"switchboard"}"#),
+            Some(r#"{"agent":"not known yet","extra":true}"#),
+            Some(r#"{"agent":"plan","agent":"not known yet"}"#),
             Some(r#"{"model":{"id":"gateway"}}"#),
             Some(r#"{"model":{"id":"gateway","providerID":"switchboard","extra":true}}"#),
             Some(r#"{"model":{"id":"other","id":"gateway","providerID":"switchboard"}}"#),
@@ -242,7 +242,6 @@ fn absent_sources_only_share_empty_wire_answers_in_the_joined_load() {
         ("reference", C::References, 200),
         ("shell", C::Shell, 200),
         ("experimental/job", C::Automations, 501),
-        ("project", C::Projects, 501),
         ("pty/ticket", C::RemoteTerminal, 403),
         ("missing", C::Unknown, 404),
     ] {
@@ -280,7 +279,7 @@ fn route_sources_and_protocol_reasons_are_explicit() {
     for (method, paths) in [
         (
             "GET",
-            "fs/find switchboard/folder session session/active session/id session/id/message session/id/message/msg session/id/inbox event form permission/request agent model model/default provider command skill",
+            "project fs/find switchboard/folder session session/active session/id session/id/message session/id/message/msg session/id/inbox event form permission/request agent model model/default provider command skill",
         ),
         (
             "POST",

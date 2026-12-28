@@ -53,7 +53,7 @@ fn project_identity_separates_machines_and_folders_without_a_synthetic_directory
     let id = project_id("desktop", "/work/book");
     assert_eq!(
         serde_json::from_str::<[String; 2]>(&id).unwrap(),
-        ["desktop", "/work/book"]
+        ["/work/book", "desktop"]
     );
     assert_ne!(id, project_id("laptop", "/work/book"));
     assert_ne!(id, project_id("desktop", "/work/notes"));

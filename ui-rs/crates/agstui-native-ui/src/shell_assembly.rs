@@ -136,9 +136,22 @@ fn install_form_exit(app: &App) -> Rc<std::cell::OnceCell<std::rc::Weak<Tui>>> {
     owner
 }
 
+pub(super) fn refresh_home(tui: &Tui, home: &SwitchboardTransport) {
+    if !tui.dialogs.is_open() && home.start_folder().is_some() {
+        home_location(tui, home);
+    }
+}
+
 /// Replacing the location slot would also remove the session interrupt hint.
 pub(super) fn home_location(tui: &Tui, transport: &SwitchboardTransport) {
-    if !matches!(&*tui.route(), Route::Home) || !transport.home_is_current() {
+    if !matches!(&*tui.route(), Route::Home) {
+        return;
+    }
+    let target = opencode_tui::features::location::home_target(tui);
+    if let Err(reason) = transport.observe_home(&target.directory) {
+        tui.toasts.error(reason);
+    }
+    if !transport.home_is_current() {
         return;
     }
     let mut location = opencode_tui::features::location::active(tui);
@@ -146,7 +159,10 @@ pub(super) fn home_location(tui: &Tui, transport: &SwitchboardTransport) {
     if directory.is_empty() {
         if !location.directory.is_empty() {
             location.directory.clear();
-            opencode_tui::features::location::navigate_home(tui, Some(location));
+            opencode_tui::features::location::navigate_home(
+                tui,
+                Some(transport.record_home(location)),
+            );
         }
         return;
     }
@@ -170,7 +186,10 @@ pub(super) fn home_location(tui: &Tui, transport: &SwitchboardTransport) {
                     && next.home_is_current()
                     && next.start_folder().as_ref() == Some(&location.directory)
                 {
-                    opencode_tui::features::location::navigate_home(&tui, Some(location));
+                    opencode_tui::features::location::navigate_home(
+                        &tui,
+                        Some(next.record_home(location)),
+                    );
                 }
             },
         );

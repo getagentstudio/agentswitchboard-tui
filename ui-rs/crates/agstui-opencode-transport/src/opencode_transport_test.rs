@@ -274,7 +274,12 @@ async fn composer_catalog_selects_one_available_switchboard_model() {
     ) else {
         panic!("expected a single agent, provider and model");
     };
-    assert_eq!(agent.id.as_str(), "switchboard");
+    assert_eq!(agent.id.as_str(), "not known yet");
+    assert_eq!(provider.name, "not known yet");
+    assert_eq!(model.name, "not known yet");
+    let info = client.server_info().await.unwrap();
+    assert_eq!(info.pid, i64::from(std::process::id()));
+    assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(agent.mode, AgentInfoMode::Primary);
     assert!(!agent.hidden);
     let selected = agent.model.as_ref().expect("missing agent default");

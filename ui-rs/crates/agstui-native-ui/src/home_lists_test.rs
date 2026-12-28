@@ -26,6 +26,7 @@ const BOTH: u8 = AGENTS | MODELS;
 enum Order {
     Handover,
     Picker(usize),
+    Projects(usize),
     LateEvents,
     LateRetry,
     CarryAgent,
@@ -50,6 +51,7 @@ enum Order {
     Unchosen,
     SameAgent,
     Mismatch,
+    Programs(bool),
 }
 #[derive(Debug)]
 pub(super) struct StartPeer {
@@ -64,9 +66,10 @@ impl StartPeer {
             json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"});
         let address = json!({"machineId":WORKSPACE,"sessionId":SECOND,"attachmentGeneration":1});
         Some(match name {
-            "session_list" if matches!(self.order, Order::Picker(_)) => {
+            "session_list" if matches!(self.order, Order::Picker(_) | Order::Projects(_)) => {
                 picker_commands::list(self.order, endpoint)
             }
+            "session_list" if self.order == Order::Programs(true) => home_enter::two_macs(endpoint),
             "session_list" if self.order == Order::Gone => {
                 json!({"sessions":[],"machines":[],"workspaces":[]})
             }
@@ -90,7 +93,13 @@ impl StartPeer {
             }
             "session_capabilities" => {
                 let first = args["target"]["sessionId"] == FIRST;
-                let (agent, model) = if first {
+                let (agent, model) = if !first && matches!(self.order, Order::Programs(_)) {
+                    let created = self.creates.last()?;
+                    (
+                        created["agentProgram"].as_str()?,
+                        created["model"].as_str()?,
+                    )
+                } else if first {
                     (
                         if self.order == Order::SameAgent {
                             "claude"
@@ -142,10 +151,14 @@ impl StartPeer {
                 if self.order == Order::CycleAgent {
                     agents[0]["modes"] = json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"},{"id":"ask","name":"Ask"}]);
                 }
+                if matches!(self.order, Order::Programs(_)) {
+                    agents.push(json!({"agentProgram":"antigravity","endpoint":endpoint,"modes":[],
+                        "models":[{"id":"gemini","name":"Gemini","efforts":[]}],"catalogue":"lastSeen"}));
+                }
                 if self.order == Order::Mismatch {
                     agents.push(json!({"agentProgram":"cursor","endpoint":endpoint,"modes":[],"models":[{"id":"cursor-pick","name":"Cursor pick","efforts":[]}],"catalogue":"lastSeen"}));
                 }
-                json!({"agents":agents,"folders":["/demo"],"foldersTruncated":false})
+                picker_commands::project_choice::start_options(self.order, agents)
             }
             "session_create" => {
                 self.creates.push(args.clone());
@@ -238,25 +251,9 @@ fn editor_state(ui: &opencode_tui::Tui) -> Option<(String, u32)> {
         .map(|area| (area.text(), area.cursor_offset()))
 }
 
-fn choose_model(ui: &opencode_tui::Tui, order: Order) {
-    if order == Order::Mismatch {
-        ui.local.set_agent("Claude · Auto");
-        let mut choice = ui.local.current().unwrap();
-        choice.provider_id = "cursor".into();
-        choice.model_id = "cursor-pick".into();
-        ui.local.set(&choice, false);
-    } else if order == Order::Explicit {
-        let mut choice = ui.local.current().unwrap();
-        choice.model_id = "opus".into();
-        ui.local.set_agent("Claude · Code");
-        ui.local.set(&choice, false);
-        ui.local.set_variant(Some("high"));
-        ui.local.set_agent("Claude · Plan");
-        let now = ui.local.selection().unwrap();
-        assert_eq!(now.model.model_id, "opus");
-        assert_eq!(now.variant.as_deref(), Some("high"));
-    }
-}
+#[path = "home_enter_test.rs"]
+mod home_enter;
+use home_enter::choose_model;
 
 fn exercise(order: Order, early: bool) {
     crate::shell_schedule::one_worker!();
@@ -585,9 +582,6 @@ mod late_events;
 #[path = "session_lists_test.rs"]
 mod session_lists;
 
-#[path = "start_retry_test.rs"]
-mod start_retry;
-
 #[path = "home_handover_test.rs"]
 pub(super) mod handover;
 #[path = "held_prompt_test.rs"]
@@ -596,5 +590,7 @@ mod held_prompt;
 mod home_navigation;
 #[path = "picker_commands_test.rs"]
 mod picker_commands;
+#[path = "start_retry_test.rs"]
+mod start_retry;
 #[path = "writing_editor_test.rs"]
 mod writing_editor;

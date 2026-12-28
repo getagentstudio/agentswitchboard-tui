@@ -46,6 +46,7 @@ impl SwitchboardTransport {
         match route {
             Route::FindFiles => self.find_mentions(&request.url).await,
             Route::StartSession => self.start_session(body).await,
+            Route::Projects => self.projects().await,
             Route::Folders => self.folders(body).await,
             Route::Catalog { name, initial } => Ok(self
                 .catalog_response(name, &request.url)

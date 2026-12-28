@@ -36,7 +36,11 @@ pub(super) fn restore_refused(
 // Both the effort picker and model/agent changes notify this store.
 pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Disposer {
     let weak = tui.weak();
-    let home = std::cell::RefCell::new(None::<(String, opencode_tui::local::Selection)>);
+    let home = std::cell::RefCell::new(std::collections::HashMap::<
+        String,
+        opencode_tui::local::Selection,
+    >::new());
+    let active = std::cell::RefCell::new(None::<String>);
     let restoring = std::cell::Cell::new(false);
     tui.local.subscribe(move || {
         if restoring.get() {
@@ -54,10 +58,18 @@ pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Di
         let route = tui.route();
         let Route::Session { id } = &*route else {
             if matches!(&*route, Route::Home) {
-                let last = home.take();
-                if let Some((previous, choice)) = last
-                    && previous != agent.id.as_str()
-                    && choice.model.provider_id == selected.model.provider_id
+                let Some(configured) = agent.model else {
+                    return;
+                };
+                let provider = configured.provider_id.0;
+                let changed = active.replace(Some(agent.id.to_string())).as_deref()
+                    != Some(agent.id.as_str());
+                if transport.home_offers_agent(agent.id.as_str()) != Some(true) {
+                    return;
+                }
+                let last = home.borrow().get(&provider).cloned();
+                if changed
+                    && let Some(choice) = last
                     && tui.local.model_info(&choice.model).is_some()
                 {
                     restoring.set(true);
@@ -75,15 +87,15 @@ pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Di
                     }
                     restoring.set(false);
                 }
-                home.replace(
-                    tui.local
-                        .selection()
-                        .map(|current| (agent.id.to_string(), current)),
-                );
+                if let Some(current) = tui.local.selection()
+                    && current.model.provider_id == provider
+                {
+                    home.borrow_mut().insert(provider, current);
+                }
             }
             return;
         };
-        home.take();
+        active.take();
         if let Some(model) = transport.composer_model(
             id.as_str(),
             &selected.model.provider_id,

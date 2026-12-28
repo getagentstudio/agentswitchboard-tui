@@ -8,6 +8,7 @@ use host_commands::check_commands;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Case {
     Inventory,
+    Deadline,
     New,
     Clear,
     PaletteNew,
@@ -119,6 +120,7 @@ fn run(case: Case) {
     let finished = Rc::new(Cell::new(false));
     let done = finished.clone();
     let folder_client = transport.clone();
+    let timer = clock.clone();
     let mounted = move |tui: &Rc<Tui>| {
         let window = tui.weak();
         let mut phase = 0;
@@ -200,6 +202,18 @@ fn run(case: Case) {
                     &["g", "o", "enter"]
                 }
                 1 if home && arrived.get() == BOTH => &["g", "o", "enter"],
+                2 if case == Case::Deadline => {
+                    assert!(screen.contains(waiting));
+                    timer.advance(std::time::Duration::from_secs(15));
+                    phase = 3;
+                    return;
+                }
+                3 if case == Case::Deadline && screen.contains("didn't answer") => {
+                    assert_eq!(editor_state(&ui).unwrap().0, "go");
+                    assert!(!screen.contains("Waiting for "));
+                    &[]
+                }
+                3 if case == Case::Deadline => return,
                 2 if case == Case::Inventory => {
                     check_commands(&ui);
                     &[]
@@ -573,4 +587,9 @@ fn changed_mac_without_enter_ends_silently() {
 #[test]
 fn changed_workspace_without_enter_ends_silently() {
     run(Case::WorkspaceOnly);
+}
+
+#[test]
+fn home_list_deadline() {
+    run(Case::Deadline);
 }

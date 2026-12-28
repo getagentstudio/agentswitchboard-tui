@@ -143,20 +143,8 @@ impl SwitchboardTransport {
                 return Err(denied("Choose a workspace."));
             }
             if let Some(folder) = input.folder {
-                if !folder.starts_with('/')
-                    || folder.chars().any(char::is_control)
-                    || folder.split('/').any(|part| part == "..")
-                {
-                    return Err(denied("Choose an absolute folder path."));
-                }
-                let mut state = self.lock();
-                state.selection.workspace = Some(input.workspace);
-                state.selection.folder = Some(folder);
-                state.selection.home = None;
-                state.selection.catalog_notice = None;
-                drop(state);
-                self.invalidate_lists();
-                self.notify_change();
+                self.choose_folder(input.workspace, folder)
+                    .map_err(denied)?;
                 return Ok(json_response(200, json!({"saved":true})));
             }
             Some(input.workspace)
@@ -223,18 +211,25 @@ impl SwitchboardTransport {
         result
     }
     async fn begin_start(&self, input: &StartInput) -> Reply {
+        let shown = self
+            .home_target()
+            .ok_or_else(|| denied("Choose a Mac first."))?;
         let home = self
             .home_context()
-            .ok_or_else(|| denied("Choose a Mac first."))?;
-        let workspace = home
+            .filter(|home| {
+                home.machine == shown.machine
+                    && home.endpoint == shown.endpoint
+                    && home.workspace == shown.workspace
+            })
+            .ok_or_else(|| denied("The destination changed. Choose again."))?;
+        let workspace = shown
             .workspace
-            .clone()
             .ok_or_else(|| denied("Choose a workspace with /folder."))?;
-        let options = self
-            .start_options(&home, &workspace)
-            .await
-            .map_err(|reason| denied(&reason))?;
-        let args = self.start_request(input, home.machine, workspace, home.folder, &options)?;
+        let options = tokio::select! {
+            () = self.home_list_deadline() => return Err(denied(crate::READ_FAILED)),
+            result = self.start_options(&home, &workspace) => result.map_err(|reason| denied(&reason))?,
+        };
+        let args = self.start_request(input, home.machine, workspace, shown.folder, &options)?;
         // A refused first upload sends the draft back to Home. Only an
         // unanswered creation needs to be replayed with the same operation id.
         let known = self
@@ -335,6 +330,21 @@ impl SwitchboardTransport {
             return Err(denied(&format!(
                 "This model is {name}'s. Choose {name} first."
             )));
+        }
+        if !agent.models.is_empty() {
+            let mut offered = agent
+                .models
+                .iter()
+                .filter(|model| input.model.id == "default" || model.id == input.model.id)
+                .peekable();
+            if offered.peek().is_none() {
+                return Err(denied("That model isn't available now. Choose again."));
+            }
+            if let Some(effort) = &input.model.variant
+                && !offered.all(|m| m.efforts.contains(effort))
+            {
+                return Err(denied("That effort isn't available now. Choose again."));
+            }
         }
         let program = match agent.agent_program {
             AgentProgram::Claude => SessionAgentProgram::Claude,

@@ -57,6 +57,10 @@ impl SwitchboardTransport {
             changed.await;
         }
     }
+    pub fn home_list_deadline(&self) -> agentstudio_link_core::LinkSleep {
+        self.clock
+            .sleep_until(self.clock.now().after(std::time::Duration::from_secs(15)))
+    }
     pub fn home_is_current(&self) -> bool {
         let screen = self.lock();
         screen.focused.is_none()
@@ -90,16 +94,7 @@ impl SwitchboardTransport {
             .collect()
     }
     pub fn start_folder(&self) -> Option<String> {
-        let home = self.home_context()?;
-        home.folder.or_else(|| {
-            let screen = self.lock();
-            let cache = screen.selection.home.as_ref()?;
-            if home.workspace.as_ref() != Some(&cache.workspace) || home.endpoint != cache.endpoint
-            {
-                return None;
-            }
-            cache.result.get()?.as_ref().ok()?.folders.first().cloned()
-        })
+        self.home_target()?.folder
     }
     pub(crate) fn session_mac(&self, target: &SessionRef) -> String {
         self.lock().target_mac(target)
@@ -128,8 +123,17 @@ impl SwitchboardTransport {
     }
     pub fn start_location(&self) -> String {
         let Some(home) = self.home_context() else {
-            return "Choose a folder".into();
+            return "Mac and agent not known yet".into();
         };
+        if self
+            .lock()
+            .selection
+            .home
+            .as_ref()
+            .is_none_or(|catalog| catalog.result.get().is_none())
+        {
+            return "Agent and model not known yet".into();
+        }
         self.start_folder().map_or_else(
             || "Choose a folder".into(),
             |_| {
@@ -144,24 +148,34 @@ impl SwitchboardTransport {
             .is_some_and(|home| home.workspace.is_none() && home.workspaces.len() > 1)
     }
     pub(crate) fn home_context(&self) -> Option<Home> {
-        let screen = self.lock();
+        self.home_context_on(&self.lock())
+    }
+    pub(crate) fn home_context_on(
+        &self,
+        screen: &crate::opencode_transport::Screen,
+    ) -> Option<Home> {
         let SessionListViewState::Loaded { sessions, .. } = screen.core.session_list() else {
             return None;
         };
         let selection = &screen.selection;
         let last = selection.last.as_ref();
+        let shown = selection.home.as_ref().filter(|_| screen.focused.is_none());
         let (machine, label, endpoint, local) = if let Some(machines) = &selection.machines {
             let chosen = if let Some(last) = last {
                 machines.iter().find(|m| m.machine_id == last.machine_id)?
             } else if let Some((_, pinned)) = &self.launch_machine {
                 machines.iter().find(|m| m.machine_id == *pinned)?
+            } else if let Some(offer) = shown {
+                machines.iter().find(|m| m.machine_id == offer.machine)?
             } else if let [only] = machines.as_slice() {
                 only
             } else {
                 machines.iter().find(|m| m.this_mac)?
             };
-            let endpoint = last
-                .and_then(|row| row.endpoint.as_ref())
+            let endpoint = shown
+                .filter(|c| c.machine == chosen.machine_id)
+                .map(|c| &c.endpoint)
+                .or_else(|| last.and_then(|row| row.endpoint.as_ref()))
                 .filter(|ep| chosen.endpoints.contains(ep))
                 .or_else(|| chosen.endpoints.first())?;
             (
@@ -327,7 +341,10 @@ impl SwitchboardTransport {
     pub fn retry_home_catalog(&self) {
         let mut screen = self.lock();
         if screen.focused.is_none() {
-            screen.selection.home = None;
+            if let Some(catalog) = screen.selection.home.as_mut() {
+                // Renew the rows without changing the Mac the person saw.
+                catalog.result = Default::default();
+            }
             drop(screen);
             self.invalidate_lists();
         }
@@ -485,11 +502,14 @@ impl SwitchboardTransport {
         let cache = {
             let mut state = self.lock();
             let cached = &mut state.selection.home;
-            if cached
-                .as_ref()
-                .is_none_or(|c| c.workspace != *workspace || c.endpoint != home.endpoint)
-            {
+            if cached.as_ref().is_none_or(|c| {
+                c.machine != home.machine
+                    || c.workspace != *workspace
+                    || c.endpoint != home.endpoint
+            }) {
                 *cached = Some(HomeCatalog {
+                    first_folder: None,
+                    machine: home.machine.clone(),
                     workspace: workspace.clone(),
                     endpoint: home.endpoint.clone(),
                     result: Default::default(),
@@ -530,6 +550,14 @@ impl SwitchboardTransport {
                 return lists.response(path, directory);
             }
         };
+        if let Some(catalog) = state.selection.home.as_mut()
+            && catalog
+                .first_folder
+                .as_ref()
+                .is_none_or(|path| !options.folders.contains(path))
+        {
+            catalog.first_folder = options.folders.first().cloned();
+        }
         state.selection.catalog_notice = None;
         drop(state);
         self.notify_change();

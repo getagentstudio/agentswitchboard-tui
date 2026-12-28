@@ -56,6 +56,7 @@ pub struct Backend {
     pub approval_calls: AtomicUsize,
     pub hold_next_list: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
     pub approval_replies: Mutex<std::collections::VecDeque<Option<SessionApprovalsReply>>>,
+    pub hold_options: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
     pub settings_gate: Option<tokio::sync::Notify>,
     pub settings_reply: Mutex<Option<serde_json::Value>>,
     pub directory_reads: AtomicUsize,
@@ -476,6 +477,12 @@ impl GatewayBackendPort for Backend {
             return Box::pin(async { Err(offline()) });
         }
         Box::pin(async move {
+            if matches!(tool, ClientTool::SessionStartOptions { .. }) {
+                let held = self.hold_options.lock().unwrap().take();
+                if let Some(hold) = held {
+                    hold.notified().await;
+                }
+            }
             if matches!(tool, ClientTool::SessionSettingsChange { .. })
                 && let Some(gate) = &self.settings_gate
             {

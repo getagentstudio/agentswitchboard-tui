@@ -1,0 +1,334 @@
+use super::super::dialog_input::{shell_at, type_text};
+use super::*;
+use crate::home_submit::{ENDINGS, HomeEnd};
+use tokio::sync::oneshot;
+
+fn peer(order: Order) -> TabCalls {
+    TabCalls {
+        no_approvals: true,
+        home: Some(StartPeer {
+            order,
+            creates: vec![],
+            prompts: vec![],
+            uploads: 0,
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn model_dialog_only_lists_the_active_program() {
+    shell_at(peer(Order::Mismatch), Route::Home, |ui, _, _, _| {
+        let window = ui.weak();
+        let mut opened = false;
+        ui.app.on_headless_frame(move |cx, frame| {
+            let ui = window.upgrade().unwrap();
+            let screen = frame.text();
+            if opened && screen.contains("Sonnet") {
+                assert!(!screen.contains("Cursor pick"), "{screen}");
+                cx.quit();
+            } else if !opened && ui.dialogs.is_open() {
+                cx.app().defer(move |_| ui.dialogs.clear());
+            } else if !opened && ui.local.catalog_ready() && screen.contains("Claude · Auto") {
+                opened = true;
+                cx.app().defer(move |_| {
+                    ui.keymap.dispatch("model.list", None);
+                });
+            }
+        });
+    });
+}
+
+#[test]
+fn double_enter_before_first_options_sends_once_to_first_folder() {
+    before_options(2, EarlyAction::Send);
+}
+
+#[derive(Clone, Copy)]
+enum EarlyAction {
+    Send,
+    Edit,
+    Timeout,
+    Refused,
+}
+
+#[test]
+fn generated_early_enter_endings() {
+    use agentstudio_test_support::{ReachTracker, campaign_settings};
+    use hegel::{Hegel, generators as draw};
+    let mut reach = ReachTracker::new(&["sent", "edit", "timeout", "refused"]);
+    Hegel::new(|case| {
+        let count = case.draw(draw::integers::<usize>().min_value(1).max_value(3));
+        let mut actions = [
+            (EarlyAction::Send, "sent"),
+            (EarlyAction::Edit, "edit"),
+            (EarlyAction::Timeout, "timeout"),
+            (EarlyAction::Refused, "refused"),
+        ];
+        actions.rotate_left(case.draw(draw::integers::<usize>().max_value(3)));
+        for (action, name) in actions {
+            before_options(count, action);
+            reach.mark(name);
+        }
+    })
+    .settings(campaign_settings("Home Enter before options", 5))
+    .run();
+    reach.assert_all_reached();
+}
+
+fn before_options(count: usize, action: EarlyAction) {
+    let (started, seen) = oneshot::channel();
+    let (answer, wait) = oneshot::channel();
+    let mut script = peer(if matches!(action, EarlyAction::Refused) {
+        Order::Refused
+    } else {
+        Order::Late
+    });
+    script.hold_options = Some((started, wait));
+    shell_at(script, Route::Home, move |ui, _, calls, clock| {
+        let window = ui.weak();
+        ENDINGS.take();
+        let mut answer = Some(answer);
+        let mut phase = 0;
+        let ready = Rc::new(Cell::new(false));
+        let arrived = ready.clone();
+        ui.app.spawn(seen, move |cx, result| {
+            result.unwrap();
+            arrived.set(true);
+            cx.app().request_redraw();
+        });
+        ui.app.on_headless_frame(move |cx, frame| {
+            let ui = window.upgrade().unwrap();
+            let screen = frame.text();
+            match phase {
+                0 if ui.dialogs.is_open() => {
+                    cx.app().defer(move |_| ui.dialogs.clear());
+                }
+                0 if editor_state(&ui).is_some() && ready.get() => {
+                    phase = 1;
+                    cx.app().defer(move |cx| {
+                        type_text(cx.app(), "go");
+                        for _ in 0..count {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
+                        }
+                    });
+                }
+                1 => {
+                    assert!(screen.contains("Waiting for"), "{screen}");
+                    phase = 2;
+                    match action {
+                        EarlyAction::Timeout => clock.advance(std::time::Duration::from_secs(15)),
+                        EarlyAction::Edit => {
+                            let answer = answer.take().unwrap();
+                            cx.app().defer(move |cx| {
+                                type_text(cx.app(), "x");
+                                answer.send(()).unwrap();
+                            });
+                        }
+                        _ => answer.take().unwrap().send(()).unwrap(),
+                    }
+                }
+                2 if !matches!(action, EarlyAction::Send) && !screen.contains("Waiting for") => {
+                    let expected = match action {
+                        EarlyAction::Edit => "gox",
+                        EarlyAction::Refused if screen.contains("Only the owner") => "go",
+                        EarlyAction::Timeout if screen.contains("didn't answer") => "go",
+                        _ => return,
+                    };
+                    assert_eq!(editor_state(&ui).unwrap().0, expected);
+                    let events = ENDINGS.with_borrow(Clone::clone);
+                    if events.len() < count {
+                        cx.app().request_redraw();
+                        return;
+                    }
+                    assert_eq!(events.len(), count);
+                    assert!(events[..count-1].iter().all(|event| *event == HomeEnd::Replaced));
+                    match action {
+                        EarlyAction::Edit => assert_eq!(events.last(), Some(&HomeEnd::LeftByPerson)),
+                        _ => assert!(matches!(events.last(), Some(HomeEnd::Refused(reason)) if !reason.is_empty())),
+                    }
+                    let calls = calls.lock().unwrap();
+                    let peer = calls.home.as_ref().unwrap();
+                    assert!(peer.creates.is_empty() && peer.prompts.is_empty());
+                    cx.quit();
+                }
+                2 if screen.contains("Transcript ses_two") => {
+                    let calls = calls.lock().unwrap();
+                    let peer = calls.home.as_ref().unwrap();
+                    assert_eq!(peer.creates.len(), 1);
+                    let mut outcomes = vec![HomeEnd::Replaced; count - 1];
+                    outcomes.push(HomeEnd::Sent);
+                    assert_eq!(ENDINGS.take(), outcomes);
+                    assert_eq!(peer.creates[0]["workingDirectory"], "/demo");
+                    assert_eq!(peer.creates[0]["workspaceId"], WORKSPACE);
+                    assert_eq!(peer.creates[0]["agentProgram"], "claude");
+                    assert_eq!(peer.prompts.len(), 1);
+                    cx.quit();
+                }
+                _ => {}
+            }
+        });
+    });
+}
+
+pub(super) fn choose_model(ui: &opencode_tui::Tui, order: Order) {
+    if order == Order::Mismatch {
+        ui.local.set_agent("Claude · Auto");
+        let mut choice = ui.local.current().unwrap();
+        choice.provider_id = "cursor".into();
+        choice.model_id = "cursor-pick".into();
+        ui.local.set(&choice, false);
+        assert_eq!(
+            ui.local.current().unwrap().provider_id,
+            "claude",
+            "the footer must never expose the incompatible model"
+        );
+    } else if order == Order::Explicit {
+        let mut choice = ui.local.current().unwrap();
+        choice.model_id = "opus".into();
+        ui.local.set_agent("Claude · Code");
+        ui.local.set(&choice, false);
+        ui.local.set_variant(Some("high"));
+        ui.local.set_agent("Claude · Plan");
+        let now = ui.local.selection().unwrap();
+        assert_eq!(now.model.model_id, "opus");
+        assert_eq!(now.variant.as_deref(), Some("high"));
+    }
+}
+
+pub(super) fn two_macs(endpoint: Value) -> Value {
+    let other = json!({"endpointId":"antigravity-local","serviceId":"00000000-0000-0000-0000-000000000002"});
+    let rows = [FIRST,SECOND].map(|id|json!({"sessionId":id,"machineId":WORKSPACE,"workspaceId":WORKSPACE,"title":id,"endpoint":endpoint}));
+    json!({"sessions":rows,"machines":[
+        {"machineId":OTHER,"thisMac":true,"reachable":true,"endpoints":[other]},
+        {"machineId":WORKSPACE,"thisMac":false,"reachable":true,"endpoints":[other,endpoint]}
+    ],"workspaces":[{"machineId":WORKSPACE,"workspaceId":WORKSPACE},{"machineId":OTHER,"workspaceId":OTHER}]})
+}
+
+#[test]
+fn generated_program_changes_keep_the_shown_offer() {
+    use agentstudio_test_support::{ReachTracker, campaign_settings};
+    use hegel::{Hegel, generators as draw};
+    let mut reach = ReachTracker::new(&["claude", "antigravity"]);
+    Hegel::new(|case| {
+        let turns = case.draw(draw::integers::<usize>().min_value(2).max_value(5));
+        let count = case.draw(draw::integers::<usize>().min_value(1).max_value(2));
+        for end in [turns, turns + 1] {
+            let expected = if end % 2 == 0 {
+                "claude"
+            } else {
+                "antigravity"
+            };
+            program_history(end, count, expected);
+            reach.mark(expected);
+        }
+    })
+    .settings(campaign_settings("Home agent changes", 6))
+    .run();
+    reach.assert_all_reached();
+}
+
+fn program_history(turns: usize, count: usize, expected: &'static str) {
+    ENDINGS.take();
+    shell_at(
+        peer(Order::Programs(false)),
+        Route::Home,
+        move |ui, source, calls, _| {
+            let window = ui.weak();
+            let mut phase = 0;
+            let mut step = 0;
+            let refreshed = Rc::new(Cell::new(false));
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = window.upgrade().unwrap();
+                let screen = frame.text();
+                if !matches!(&*ui.route(), Route::Home) {
+                    if screen.contains("Transcript ses_two") {
+                        let calls = calls.lock().unwrap();
+                        let peer = calls.home.as_ref().unwrap();
+                        assert_eq!(peer.creates.len(), 1);
+                        assert_eq!(peer.prompts.len(), 1);
+                        let mut outcomes = vec![HomeEnd::Replaced; count - 1];
+                        outcomes.push(HomeEnd::Sent);
+                        assert_eq!(ENDINGS.take(), outcomes);
+                        let args = &peer.creates[0];
+                        assert_eq!(args["agentProgram"], expected);
+                        assert_eq!(
+                            args["model"],
+                            if expected == "claude" {
+                                "opus"
+                            } else {
+                                "gemini"
+                            }
+                        );
+                        assert_eq!(args["targetMachineId"], WORKSPACE);
+                        assert_eq!(args["workspaceId"], WORKSPACE);
+                        assert_eq!(args["workingDirectory"], "/demo");
+                        cx.quit();
+                    }
+                    return;
+                }
+                assert!(!screen.contains("Antigravity · Auto · Opus"), "{screen}");
+                assert!(!screen.contains("Claude · Auto · Gemini"), "{screen}");
+                match phase {
+                    0 if ui.dialogs.is_open() => {
+                        cx.app().defer(move |_| ui.dialogs.clear());
+                    }
+                    0 if screen.contains("Claude · Auto")
+                        && ui.local.catalog_ready()
+                        && source.start_folder().is_some() =>
+                    {
+                        phase = 1;
+                        cx.app().defer(move |_| {
+                            let mut model = ui.local.current().unwrap();
+                            model.model_id = "opus".into();
+                            ui.local.set(&model, false);
+                        });
+                    }
+                    1 if screen.contains(if step % 2 == 0 { "Opus" } else { "Gemini" }) => {
+                        if step < turns {
+                            step += 1;
+                            let first = step == 1;
+                            cx.app().defer(move |_| {
+                                ui.keymap.dispatch("agent.cycle", None);
+                                if first {
+                                    let mut model = ui.local.current().unwrap();
+                                    assert_eq!(model.provider_id, "antigravity");
+                                    model.model_id = "gemini".into();
+                                    ui.local.set(&model, false);
+                                }
+                            });
+                        } else {
+                            phase = 2;
+                            calls.lock().unwrap().home.as_mut().unwrap().order =
+                                Order::Programs(true);
+                            let client = source.clone();
+                            let done = refreshed.clone();
+                            ui.app.spawn(
+                                async move { client.refresh_sessions().await },
+                                move |cx, ok| {
+                                    assert!(ok);
+                                    done.set(true);
+                                    cx.app().request_redraw();
+                                },
+                            );
+                        }
+                    }
+                    2 if refreshed.get() => {
+                        phase = 3;
+                        assert_eq!(ui.local.current().unwrap().provider_id, expected);
+                        cx.app().defer(move |cx| {
+                            type_text(cx.app(), "go");
+                            for _ in 0..count {
+                                cx.app().dispatch(Event::Key(
+                                    KeyEvent::from_shortcut("enter").unwrap(),
+                                ));
+                            }
+                        });
+                    }
+                    _ => {}
+                }
+            });
+        },
+    );
+}

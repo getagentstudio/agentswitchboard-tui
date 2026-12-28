@@ -577,3 +577,6 @@ async fn codex_disconnection_has_one_reason_and_never_sends() {
 
 #[path = "mode_change_test.rs"]
 mod mode_change;
+
+#[path = "project_history_test.rs"]
+mod project_history;
