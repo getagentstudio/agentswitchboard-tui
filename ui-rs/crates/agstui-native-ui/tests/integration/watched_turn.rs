@@ -101,6 +101,37 @@ impl relay_server::Script for Peer {
     }
 }
 
+// Drag across the two printed rows and inspect OpenCode's copy payload
+// before release, so the test never writes to the host clipboard.
+fn check_selected_output(tui: &opencode_tui::Tui, screen: &str) {
+    use opentui::input::{Modifiers, MouseButton, MouseEvent, MouseEventKind};
+    let (y, row) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, row)| row.trim().trim_start_matches('┃').trim() == "L01")
+        .unwrap();
+    let x = row.chars().position(|c| c == 'L').unwrap();
+    let drag = |kind, x: usize, y: usize| {
+        tui.app.dispatch(Event::Mouse(MouseEvent {
+            kind,
+            x: u16::try_from(x).unwrap(),
+            y: u16::try_from(y).unwrap(),
+            modifiers: Modifiers::NONE,
+        }));
+    };
+    drag(MouseEventKind::Down(MouseButton::Left), x, y);
+    drag(
+        MouseEventKind::Drag(MouseButton::Left),
+        x + "STEP7-ALLOW-OK".len(),
+        y + 1,
+    );
+    let selected = tui.app.selected_text().expect("shell output selected");
+    let copied = opencode_tui::prompt::paste::clipboard_text(tui, &selected);
+    assert_eq!(copied, "L01\nSTEP7-ALLOW-OK");
+    println!("selection for copy: {copied:?}");
+    tui.app.clear_selection();
+}
+
 #[test]
 fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
     for (width, height) in [(120, 36), (80, 30), (48, 24)] {
@@ -149,8 +180,11 @@ fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
             |tui| {
                 let mut phase = 0;
                 let data = recording();
+                let window = tui.weak();
                 tui.app.on_headless_frame(move |cx,frame|{
                     let raw=(0..frame.height).map(|y|frame.row(y)).collect::<Vec<_>>().join("\n");
+                    assert!(!raw.contains("```"),"{raw}");
+                    let output=raw.lines().any(|line|line.trim().trim_start_matches('┃').trim()=="STEP7-ALLOW-OK");
                     let keys:&[&str]=match phase {
                         0 if raw.contains("Claude test")=>&["enter"],
                         1 if raw.contains("Bash · Terminal") && stream.borrow().is_some()=>&["g","o","enter"],
@@ -164,7 +198,7 @@ fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
                             &[]
                         }
                         3 if raw.contains("Running") && raw.contains("F7 Review requests") && raw.contains("ALLOWED-707")=>{
-                            assert!(raw.contains("…") && !raw.contains("console"),"{raw}");
+                            assert!(raw.contains("…") && !output,"{raw}");
                             println!("{width} before output: {raw}");
                             let mut guard=stream.borrow_mut();
                             let follow=guard.as_mut().unwrap();
@@ -174,11 +208,17 @@ fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
                             follow.send(json!({"kind":"turnActivity","activity":"ended","turnId":"turn-0"}));
                             &[]
                         }
-                        4 if raw.contains("Ready") && raw.contains("console") && !raw.contains("F7 Review requests")=>{
+                        4 if raw.contains("Ready") && output && !raw.contains("F7 Review requests")=>{
                             assert!(!raw.contains("Running") && !raw.contains("Unsupported"),"{raw}");
                             println!("{width} after end: {raw}");
-                            seen.set(true);
-                            cx.quit();
+                            let tui = window.upgrade().unwrap();
+                            let finished = seen.clone();
+                            phase += 1;
+                            cx.app().defer(move |cx| {
+                                check_selected_output(&tui, &raw);
+                                finished.set(true);
+                                cx.quit();
+                            });
                             return;
                         }
                         _=>return,

@@ -74,7 +74,9 @@ pub(crate) fn tool_parts(call: &ProjectedToolCall, time: CallTime) -> Vec<Part> 
         output_so_far: output,
     } = &call.state
         && matches!(call.action, Action::SubAgent { .. })
-        && let Some(output) = output.as_ref().and_then(reported)
+        && let Some(output) = output
+            .as_ref()
+            .and_then(|text| displayed_output(text, !matches!(call.state, State::Running { .. })))
     {
         drawn.notes.push(format!("Sub-agent output:\n{output}"));
     }
@@ -374,8 +376,47 @@ fn unique_names(fields: impl IntoIterator<Item = (String, Value)>) -> Fields {
     unique
 }
 
+/// Only unwrap a single complete block. An earlier matching delimiter
+/// means two blocks or trailing prose, which must stay literal.
+fn fenced_body(text: &str) -> Option<&str> {
+    let block = text.trim_matches(['\r', '\n']);
+    let (opening, rest) = block.split_once('\n')?;
+    let opening = opening.strip_suffix('\r').unwrap_or(opening);
+    let language = opening.trim_start_matches('`');
+    let marks = opening.strip_suffix(language)?;
+    if marks.len() < 3
+        || !language
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return None;
+    }
+    let prefix = rest.strip_suffix(marks)?;
+    if prefix.is_empty() {
+        return Some("");
+    }
+    let body = prefix.strip_suffix('\n')?;
+    let body = body.strip_suffix('\r').unwrap_or(body);
+    (!body.lines().any(|line| line == marks)).then_some(body)
+}
+
+fn displayed_output(text: &ProjectedBoundedText, finished: bool) -> Option<String> {
+    let raw = text.text.as_str();
+    // A running response can still grow a second block, even if its
+    // current suffix looks like a closing delimiter.
+    let words = if finished && !text.cut {
+        fenced_body(raw).unwrap_or(raw)
+    } else {
+        raw
+    };
+    with_cut_note(text, words)
+}
+
 fn reported(text: &ProjectedBoundedText) -> Option<String> {
-    let words = text.text.as_str().trim_end();
+    with_cut_note(text, text.text.as_str().trim_end())
+}
+
+fn with_cut_note(text: &ProjectedBoundedText, words: &str) -> Option<String> {
     let note = text
         .full_bytes
         .filter(|_| text.cut)
@@ -402,7 +443,7 @@ fn part_state(state: &State, input: Fields, mut metadata: Fields) -> PartState {
     let output_content = |output: &Option<ProjectedBoundedText>| -> Vec<ToolContent> {
         output
             .as_ref()
-            .and_then(reported)
+            .and_then(|text| displayed_output(text, true))
             .map(text_content)
             .into_iter()
             .collect()
@@ -509,3 +550,7 @@ pub(crate) fn plan_part(item_id: &str, entries: &[ProjectedPlanEntry], time: Cal
     let state = part_state(&state, vec![field("todos", todos)], vec![]);
     tool_part(item_id, "todowrite".to_owned(), state, time)
 }
+
+#[cfg(test)]
+#[path = "tool_parts_test.rs"]
+mod tests;

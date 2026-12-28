@@ -243,7 +243,11 @@ test("live-claude covers each grid and catches false positives in commands and o
   }
   const command = "$ sh -c echo STEP7-ALLOW-OK";
   expect(() => checkClaudeResult(command, "echo", false)).toThrow();
-  checkClaudeResult(command + "\nconsole\nSTEP7_LINE_01\nSTEP7-ALLOW-OK", "echo", false);
+  const output = "STEP7_LINE_01_VERIFICATION_PADDING_TEXT\nSTEP7-ALLOW-OK";
+  checkClaudeResult(command + "\n" + output, "echo", false);
+  expect(() => checkClaudeResult(command + "\n```console\n" + output + "\n```", "echo", false)).toThrow();
+  expect(() => checkClaudeResult(command + "\nSTEP7_LINE_01_VERIFICATION_PADDING_TEXT", "echo", false)).toThrow();
+  expect(() => checkClaudeResult("$ sh -c sleep 15\n```\nUser refused permission to run tool\n```", "sleep 15", true)).toThrow();
   expect(() => checkClaudeResult("$ sh -c sleep 15\nFailed", "sleep 15", true)).toThrow();
   checkClaudeResult("$ sh -c sleep 15\nUser refused permission to run tool", "sleep 15", true);
 });

@@ -6,6 +6,11 @@ use std::sync::Arc;
 
 const RECORDING: &str = include_str!("../../../../../scripts/verification/tui/live-claude.json");
 
+// The echoed shell command contains both markers, but not on their own rows.
+fn output_row(line: &str) -> &str {
+    line.trim().trim_start_matches('┃').trim()
+}
+
 #[test]
 fn bash_waits_then_shows_the_recorded_command_and_result() {
     let data: Value = serde_json::from_str(RECORDING).unwrap();
@@ -57,6 +62,7 @@ fn bash_waits_then_shows_the_recorded_command_and_result() {
                 screen.contains(command) && screen.contains(result),
                 "{screen}"
             );
+            assert!(!screen.contains("```"), "{screen}");
             assert!(
                 !screen.contains("Unsupported")
                     && !screen.contains("model not known")
@@ -64,10 +70,15 @@ fn bash_waits_then_shows_the_recorded_command_and_result() {
                 "{screen}"
             );
             if index < 2 {
-                let output = screen.split_once("console").expect("fenced output").1;
-                assert!(output.contains("STEP7-ALLOW-OK"), "{screen}");
+                let first = if index == 0 {
+                    "L01"
+                } else {
+                    "STEP7_LINE_01_VERIFICATION_PADDING_TEXT"
+                };
+                let rows = screen.lines().map(output_row).collect::<Vec<_>>();
                 assert!(
-                    output.contains(if index == 0 { "L01" } else { "STEP7_LINE_01" }),
+                    rows.windows(2)
+                        .any(|pair| pair == [first, "STEP7-ALLOW-OK"]),
                     "{screen}"
                 );
             }
@@ -100,10 +111,20 @@ fn a_call_first_seen_live_appears_once_and_replaces_its_spinner() {
             if frame.contains("Run this exact") && !std::mem::replace(&mut released, true) {
                 release.notify_one();
             }
-            frame.contains("console") && frame.contains("STEP7-ALLOW-OK")
+            frame
+                .lines()
+                .any(|line| output_row(line) == "STEP7-ALLOW-OK")
         },
     );
     assert_eq!(screen.matches("ALLOWED-707").count(), 1, "{screen}");
-    assert_eq!(screen.matches("console").count(), 1, "{screen}");
+    assert_eq!(
+        screen
+            .lines()
+            .filter(|line| output_row(line) == "STEP7-ALLOW-OK")
+            .count(),
+        1,
+        "{screen}"
+    );
+    assert!(!screen.contains("```"), "{screen}");
     assert!(!screen.contains("Bash · Terminal"), "{screen}");
 }

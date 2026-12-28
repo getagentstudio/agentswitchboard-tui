@@ -9,6 +9,7 @@ import { flatten } from "./slice3-command-driver.ts";
 const recording: Pick<HistoryFixture, "turns" | "liveScript"> = JSON.parse(readFileSync(new URL("./live-claude.json", import.meta.url), "utf8"));
 
 export function checkClaudeFrame(raw: string): void {
+  adopted(!raw.includes("```"), "raw Markdown fence in transcript");
   const text = flatten(raw);
   adopted(!/Unsupported|model not known|·\s*·/i.test(text), "placeholder in transcript");
   adopted(!raw.split("\n").some((row) => /^[^\p{L}\p{N}]*tool[^\p{L}\p{N}]*$/iu.test(row)), "bare tool row");
@@ -32,10 +33,12 @@ export function checkClaudeResult(raw: string, command: string, refused: boolean
   if (refused) {
     adopted(call.includes("Userrefusedpermissiontoruntool"), "refusal missing");
   } else {
-    // Require the marker in the recorded output block, separate from the command.
-    const output = call.split("console").at(-1) ?? "";
-    const line = command === "ALLOWED-707" ? "L01" : "STEP7_LINE_01";
-    adopted(call.includes("console") && output.includes(line) && output.includes("STEP7-ALLOW-OK"), "allowed output missing");
+    // Both markers also occur in the command. Require separate output rows.
+    const rows = raw.split("\n").map(flatten);
+    const line = command === "ALLOWED-707" ? "L01" : "STEP7_LINE_01_VERIFICATION_PADDING_TEXT";
+    const lastCommand = rows.findLastIndex((row) => row.startsWith("$ "));
+    adopted(rows.some((row, index) => index > lastCommand && row === line &&
+      rows[index + 1] === "STEP7-ALLOW-OK"), "allowed output missing");
   }
 }
 
