@@ -8,6 +8,10 @@ before the change, as defined in [REVIEW.md](REVIEW.md). Use
 `git show <merge-base>:<path>` and record the resolved SHA. Evaluate proposed
 rule changes separately. Run the checks on the candidate.
 
+## The working day first
+
+Every change a person can see: walk [the working day](.agents/skills/verify-agentswitchboard-tui/references/working-day.md) in the [preview](https://github.com/agentswitchboard/agent-collaboration/blob/main/verification/preview/REVIEWER.md) with real Claude, Codex and Antigravity, at phone and desktop width. The preview walks steps 1 to 9 by itself; walk the others when the change touches them. The recorded journeys below come after it.
+
 ## Changed paths and mandatory verification
 
 Apply every matching row, after the proof gates in
