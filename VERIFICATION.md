@@ -10,7 +10,7 @@ rule changes separately. Run the checks on the candidate.
 
 ## The working day first
 
-Every change a person can see: walk [the working day](.agents/skills/verify-agentswitchboard-tui/references/working-day.md) in the [preview](https://github.com/agentswitchboard/agent-collaboration/blob/main/verification/preview/REVIEWER.md) with real Claude, Codex and Antigravity, at phone and desktop width. The preview walks most steps by itself and its report names the ones it did not; walk those by hand when the change touches them. The recorded journeys below come after it.
+Every change a person can see: walk [the working day](.agents/skills/verify-agentswitchboard-tui/references/working-day.md) in the [preview](https://github.com/agentswitchboard/agent-collaboration/blob/main/verification/preview/REVIEWER.md) with real Claude, Codex and Antigravity. The preview walks most steps by itself and its report names the ones it did not; walk those by hand when the change touches them. The recorded journeys below come after it.
 
 ## Changed paths and mandatory verification
 
