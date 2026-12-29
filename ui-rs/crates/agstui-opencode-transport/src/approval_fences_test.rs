@@ -7,6 +7,48 @@ use agstui_driving_core::{DecisionKey, DriveEvent};
 use serde_json::json;
 
 #[tokio::test]
+async fn a_host_reread_cannot_swallow_enter_on_a_confirmed_question() {
+    for path in ["permission/request", "form"] {
+        let (client, backend) = setup();
+        open(&client).await;
+        let question = serde_json::from_value(json!({
+            "kind":"providerQuestion","requestId":"frm_demo","prompt":"Name?",
+            "fields":[{"kind":"text","fieldId":2,"label":"Name","required":true}]
+        }))
+        .unwrap();
+        backend.approval_replies.lock().unwrap().push_back(Some(
+            agentstudio_gateway_contract::local_approval_wire::SessionApprovalsReply::Ready {
+                items: vec![question],
+            },
+        ));
+        assert_eq!(get(&client, "form").await["data"][0]["id"], "frm_demo");
+        let hold = std::sync::Arc::new(tokio::sync::Notify::new());
+        *backend.hold_next_list.lock().unwrap() = Some(hold.clone());
+        let mut reread = Box::pin(send(&client, path, None));
+        assert!(futures_util::poll!(&mut reread).is_pending());
+        let reply = send(
+            &client,
+            "session/ses_demo/form/frm_demo/reply",
+            Some(json!({"answer":{"2":"Maple"}})),
+        )
+        .await;
+        assert_eq!(reply.status, 204, "{path}");
+        hold.notify_one();
+        assert_eq!(reread.await.status, 200);
+        assert_eq!(backend.answers.lock().unwrap().len(), 1);
+        client.with_driving_core(|core| {
+            let slot = core.approvals(core.active_focus().unwrap()).unwrap();
+            assert!(
+                slot.fresh_items()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row.request_id() != "frm_demo")
+            );
+        });
+    }
+}
+
+#[tokio::test]
 async fn fenced_and_revoked_reads_do_not_list_or_publish_offers() {
     use std::sync::atomic::Ordering;
     for (ending, status) in [(EndReason::Lost, 200), (EndReason::NotAdmitted, 403)] {
