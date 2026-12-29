@@ -10,8 +10,10 @@ import { renderOriginal } from "./wterm-original-capture.ts";
 import type { ManagedPty } from "./wterm-pty-session.ts";
 import {
   gridText,
+  selectedPickerRow,
   snapshotGrid,
   type GridDimensions,
+  type PickerSelection,
   type TerminalGrid,
 } from "./wterm-terminal-core.ts";
 
@@ -130,6 +132,16 @@ export class CommandDriver {
     assert(gateway.exitCode === null && gateway.signalCode === null, "gateway exited");
     this.lastFrame = gridText(snapshotGrid(pty.core));
     return splitScreen(this.lastFrame);
+  }
+
+  selectedRow(): PickerSelection | undefined {
+    const { pty, gateway } = this.context;
+    assert(
+      pty.core && pty.proc.exitCode === null && pty.proc.signalCode === null,
+      "native UI PTY exited",
+    );
+    assert(gateway.exitCode === null && gateway.signalCode === null, "gateway exited");
+    return selectedPickerRow(snapshotGrid(pty.core));
   }
 
   async observe(

@@ -58,11 +58,11 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
       await rig.startGateway([...twoSessions, "--approvals-fixture", "--daily-use-spoof-approval"]);
       const screen = await rig.openScreen("ui", grid);
       await screen.pickSession(primaryTitle);
-      await screen.visible("waiting", "Review requests");
+      await screen.visible("waiting", "asks:");
       await screen.settle("waiting-settled");
       const outside = screen.flat();
       const beforeReading = rig.gatewayLog().length;
-      screen.tap("Review requests");
+      screen.tap("asks:");
       await screen.visible("dialog", approvalHeading, "Allow once", "Decline");
       await rig.capture(screen, "approval-spoof");
       let rows: readonly string[] = [];
@@ -123,7 +123,7 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
           offered,
           optionId: allowOnce,
         });
-        await screen.gone("decided", approvalHeading, "Review requests", "No waiting requests");
+        await screen.gone("decided", approvalHeading, "asks:", "No waiting requests");
       });
       await screen.exitCleanly();
     },
@@ -230,28 +230,39 @@ export const queuedPrompts: Scenario = {
         await rig.logged(`queued ${word}`, offset, /action=queuePrompt/);
         await screen.visible(`queue-${index}`, `${index + 1} waiting`);
       }
-      adopted(inOrder(screen.flat(), "1. first parked", "2. second parked"), screen.flat());
+      await screen.settle("queue-order-settled");
+      adopted(screen.flat().includes("3 waiting"), screen.flat());
     });
     await cases.check("J3.queue-paused", async () => {
       await rig.publish();
-      await screen.visible("paused", "3 waiting · held: the Router was restarted", "1. first parked", "2. second parked");
+      await screen.visible("paused", "3 waiting · held: the Router was restarted");
       await rig.capture(screen, "queue-paused");
       const offset = rig.gatewayLog().length;
       await screen.command(commands.resume);
       await rig.logged("resumed", offset, /action=resumeQueue/);
-      await screen.visible("resumed", "3 waiting", "1. first parked");
+      await screen.gone("resumed-held", "held: the Router was restarted");
+      await screen.visible("resumed", "3 waiting");
     });
     await cases.check("J3.send-first", async () => {
       const offset = rig.gatewayLog().length;
       await screen.command(commands.send);
-      await screen.visible("send-choice", "1. first parked", "2. second parked", "3. third parked");
+      const sendList = await screen.visible("send-choice", "1. first parked", "2. second parked", "3. third parked");
+      adopted(inOrder(sendList, "1. first parked", "2. second parked", "3. third parked"), sendList);
       screen.send("Enter");
       await rig.logged("sent", offset, /action=sendQueuedNow/);
       await screen.visible("two-left", "2 waiting");
-      const flat = await screen.settle("two-left-settled").then(() => screen.flat());
-      const queue = flat.slice(flat.indexOf("2 waiting"));
-      adopted(inOrder(queue, "second parked", "third parked"), queue.slice(0, 160));
-      adopted(!queue.includes("first parked"), "the sent prompt is still queued");
+      await screen.settle("two-left-settled");
+      await screen.command(commands.send);
+      await screen.visible("remaining-choice", "1. second parked", "2. third parked");
+      const numbered = screen
+        .raw()
+        .split("\n")
+        .filter((row) => /\b\d+\.\s+/.test(row))
+        .join("\n");
+      adopted(inOrder(numbered, "1. second parked", "2. third parked"), numbered);
+      adopted(!numbered.includes("first parked"), "the sent prompt is still queued");
+      screen.send("Escape");
+      await screen.gone("remaining-closed", "1. second parked");
     });
     await screen.exitCleanly();
   },
@@ -266,6 +277,18 @@ async function waitingRequests(rig: JourneyRig, target: SessionTarget): Promise<
   return items.map((item) => String(item?.requestId));
 }
 
+async function openApprovalsDialog(screen: NativeScreen): Promise<void> {
+  if (screen.flat().includes("asks:")) {
+    screen.tap("asks:");
+    return;
+  }
+  screen.send("C-p");
+  await screen.visible("approvals-palette", "Search");
+  await screen.type("Approvals");
+  await screen.observe("approvals-item", (flat) => flat.split("Approvals").length > 2);
+  screen.send("Enter");
+}
+
 export const separateApprovals: Scenario = {
   name: "separate-approvals",
   outcomes: {
@@ -277,12 +300,15 @@ export const separateApprovals: Scenario = {
     await rig.startGateway([...twoSessions, "--approvals-fixture"]);
     const screen = await rig.openScreen();
     await screen.pickSession(primaryTitle);
-    await screen.visible("primary-waiting", "Review requests");
+    await screen.observe(
+      "primary-waiting",
+      (flat) => flat.includes("How should the release go out?") || flat.includes("asks:"),
+    );
     await cases.check("J5.decision-stays", async () => {
       const before = await waitingRequests(rig, primarySession);
       adopted(!before.includes(secondRequest), "the primary lists the other session's request");
       const offset = rig.gatewayLog().length;
-      screen.tap("Review requests");
+      await openApprovalsDialog(screen);
       const dialog = await screen.visible("primary-dialog", "Approval 1/3", "Run the test suite");
       adopted(!dialog.includes("secondary session"), "the other session's request is in this dialog");
       const reviewed = await screen.observe("read-primary", shownForDecision("Run the test suite", driverNow));
@@ -302,24 +328,28 @@ export const separateApprovals: Scenario = {
       adopted(other.join() === secondRequest, `the other session lists [${other.join(", ")}]`);
       screen.send("Escape");
       await screen.gone("dialog-closed", "Approval 1/2");
-      // A question's form stands where the composer is, so the list opens by its word.
-      screen.tap("Chats");
-      await screen.visible("chats", "Sessions");
+      // A question's form stands where the composer is, so the picker opens via the keybinding.
+      screen.send("C-x", "l");
+      await screen.visible("chats", "Sessions", "Search sessions");
       await screen.pickSession(secondTitle);
-      screen.tap("Review requests");
+      await screen.visible("second-waiting", "asks:");
+      screen.tap("asks:");
       await screen.visible("second-dialog", "Approval 1/1", "Check secondary session permissions");
       await rig.capture(screen, "separate-approvals");
       screen.send("Escape");
       await screen.gone("second-closed", "Approval 1/1");
     });
     await cases.check("J5.declined", async () => {
-      // A question's form stands where the composer is, so the list opens by its word.
-      screen.tap("Chats");
-      await screen.visible("chats", "Sessions");
+      screen.send("C-x", "l");
+      await screen.visible("chats", "Sessions", "Search sessions");
       await screen.pickSession(primaryTitle);
+      await screen.observe(
+        "primary-return",
+        (flat) => flat.includes("How should the release go out?") || flat.includes("asks:"),
+      );
       const before = await waitingRequests(rig, primarySession);
       const offset = rig.gatewayLog().length;
-      screen.tap("Review requests");
+      await openApprovalsDialog(screen);
       await screen.visible("decline-dialog", "Approval 1/2", "Edit the agent settings", "Decline");
       await screen.observe("read-settings", shownForDecision("Edit the agent settings", driverNow));
       screen.tap("Decline");

@@ -218,7 +218,7 @@ test("/new catches even a transient notice and restores the output listener", as
       pty.onOutput?.(2);
     },
     async gone() { return frame; },
-    async visible() { return "on another Mac · Claude · Code"; },
+    async visible() { return "Claude · Code"; },
     async settle() { return frame; },
   });
   await check("New session");
@@ -245,6 +245,9 @@ test("live-claude covers each grid and catches false positives in commands and o
   expect(() => checkClaudeResult(command, "echo", false)).toThrow();
   const output = "STEP7_LINE_01_VERIFICATION_PADDING_TEXT\nSTEP7-ALLOW-OK";
   checkClaudeResult(command + "\n" + output, "echo", false);
+  const wrapped = "  ┃  $ sh -c \"echo STEP7_LINE_01_VERIFICA\n  ┃  TION_PADDING_TEXT\n  ┃  STEP7_LINE_01_VERIFICATION_PADDING_T    █\n  ┃  EXT                                     █\n  ┃  STEP7-ALLOW-OK                          █";
+  expect(claudeResultVisible(wrapped, "STEP7_LINE_01", false)).toBe(true);
+  checkClaudeResult(wrapped, "STEP7_LINE_01", false);
   expect(() => checkClaudeResult(command + "\n```console\n" + output + "\n```", "echo", false)).toThrow();
   expect(() => checkClaudeResult(command + "\nSTEP7_LINE_01_VERIFICATION_PADDING_TEXT", "echo", false)).toThrow();
   expect(() => checkClaudeResult("$ sh -c sleep 15\n```\nUser refused permission to run tool\n```", "sleep 15", true)).toThrow();
@@ -254,11 +257,14 @@ test("live-claude covers each grid and catches false positives in commands and o
 
 test("live-claude distinguishes the approval preview, shell result and final idle state", () => {
   expect(showsClaudePreview("⠋ sh -c sleep 15 …", "sleep 15")).toBe(true);
+  expect(showsClaudePreview("  ┃  ⠋ sh -c \"echo STEP7_LINE_01_VERIFICA\n  ┃    T…    █", "STEP7_LINE_01")).toBe(true);
   expect(showsClaudePreview("$ sh -c sleep 15 …", "sleep 15")).toBe(false);
   expect(showsClaudePreview("sleep 15\n…", "sleep 15")).toBe(false);
-  expect(showsClaudeReady("Ready")).toBe(true);
+  expect(showsClaudeReady("Answer text")).toBe(true);
+  expect(showsClaudeReady("esc interrupt\nAnswer text")).toBe(false);
   expect(showsClaudeReady("Running\nReady")).toBe(false);
   expect(showsClaudeReady("Running")).toBe(false);
+  expect(showsClaudeReady("Ready")).toBe(false);
   for (const raw of ['◈ [{"id":"mode"}]', '"currentValue":"plan"']) {
     expect(() => checkClaudeFrame(raw)).toThrow("raw settings");
   }
@@ -274,8 +280,8 @@ test("the signed watched-turn set covers each transition on all three grids", ()
   }
 });
 
-test("a lost link has a timestamp and reconnect action without a turn result", () => {
-  const line = "Connection lost at 00:08.\nWhat you see is from then. Trying again …\n" + linkBanner;
+test("a lost link shows the muted recovery line without a turn result", () => {
+  const line = linkBanner;
   checkLostFrame(line);
   for (const stale of ["Ready","Running","Session failed","The live link to this session was lost"]) {
     expect(() => checkLostFrame(line + "\n" + stale)).toThrow("invented an outcome");
@@ -284,7 +290,7 @@ test("a lost link has a timestamp and reconnect action without a turn result", (
 
 test("a page refusal must survive a settled, still-open observation", () => {
   const log = "fixture-read-page id=1 ended=ItemTooLarge\nfixture-observe-open id=1\n";
-  const frame = newestTooLarge + "\nReady\nRefresh";
+  const frame = newestTooLarge;
   expect(() => checkRefusedNewest(log, frame)).toThrow();
   const followed = log + "gateway-dispatch tool=session_approvals_list";
   checkRefusedNewest(followed, frame);

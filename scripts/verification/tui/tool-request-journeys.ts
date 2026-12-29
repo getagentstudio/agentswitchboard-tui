@@ -35,8 +35,8 @@ function toolRequestJourney(grid: AdoptedTuiGrid): Scenario {
       await rig.startGateway([...twoSessions, "--tool-requests-fixture"]);
       const screen = await rig.openScreen("ui", grid);
       await screen.pickSession(primaryTitle);
-      await screen.visible("waiting", "Review requests");
-      screen.tap("Review requests");
+      await screen.visible("waiting", "asks:");
+      screen.tap("asks:");
       await cases.check(check, async () => {
         const decision = { target: primarySession, offered: [255, 17] };
         await screen.observe("first", (flat, raw) =>

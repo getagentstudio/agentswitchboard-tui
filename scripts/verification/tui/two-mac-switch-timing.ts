@@ -107,7 +107,7 @@ async function selectSession(screen: NativeScreen, session: FarSession): Promise
   const order: readonly FarSession[] = ["s-forty", "s-quiet", "s-deep"];
   const wanted = order.indexOf(session);
   const selected = (): number => {
-    const row = /> (.*)/.exec(screen.raw())?.[1] ?? "";
+    const row = screen.selectedRow()?.title ?? "";
     return order.findIndex((name) => row.startsWith(sessionTitles[name]));
   };
   await screen.observe("picker-rows", () => selected() >= 0);

@@ -26,12 +26,11 @@ export const primaryTitle = "Daily fixture";
 export const secondTitle = "Second daily session";
 /** The endpoint scope lets the UI reach both sessions. The daily fixture supplies the list. */
 export const twoSessions = ["--endpoint-scope", "--daily-use-fixture"] as const;
-export const linkBanner = "Refresh · Reconnect";
+export const linkBanner = "Connection lost. Coming back by itself.";
 
 export function checkLostFrame(raw: string): void {
   const text = flatten(raw);
-  adopted(/Connection lost at \d{2}:\d{2}\. What you see is from then\. Trying again …/.test(text), "missing connection notice");
-  adopted(text.includes(linkBanner), "missing reconnect action");
+  adopted(text.includes(linkBanner), "missing connection notice");
   adopted(!/Session failed|The live link to this session was lost|Interrupt turn|\bReady\b|\bRunning\b/.test(text), "connection loss invented an outcome");
 }
 const secondReply = "Daily fixture assistant reply";
@@ -108,6 +107,8 @@ export const recordedTurns: Scenario = {
     await screen.pickSession(primaryTitle);
     const last = "Antigravity verified subagent and raw numeric payloads.";
     await screen.visible("recorded", last);
+    await screen.expandTools("high");
+    await screen.visible("expanded", "Verify patch diff rendering");
     const plan = ["Verify patch diff rendering", "Confirm publication gate", "Run compiled PTY proof"];
     let planLooks: readonly string[] = [];
     const flat = await readWholeTranscript(screen, last, async (page) => {
@@ -193,8 +194,8 @@ export function checkRefusedNewest(log: string, raw: string): void {
   adopted(/fixture-observe-open[\s\S]*gateway-dispatch tool=session_approvals_list/.test(log), "no post-snapshot approval read");
   adopted(!/fixture-observe-close|gateway-observation-close/.test(log), "oversize closed the follow");
   adopted((log.match(/fixture-read-page /g) ?? []).length === 1, "oversize retried a page without a change");
-  adopted(!/Connection lost|Trying again/.test(raw), "oversize triggered a reconnect");
-  adopted(raw.includes(newestTooLarge) && raw.includes("Ready") && raw.includes("Refresh"), "missing persistent refusal or controls");
+  adopted(!/Connection lost|Trying again|\bReady\b|\bRunning\b/.test(raw), "oversize triggered a reconnect or retired status");
+  adopted(raw.includes(newestTooLarge), "missing persistent refusal");
   adopted(!/x{20}/.test(raw), "part of the refused item is on screen");
 }
 
@@ -213,7 +214,7 @@ export const refusedItem: Scenario = {
       // A list read follows snapshotEnd. The previous client instead closed the stream.
       await rig.logged("observation settled", 0, /fixture-observe-open[\s\S]*?(?:gateway-dispatch tool=session_approvals_list|fixture-observe-close|gateway-observation-close)/);
       adopted(!/fixture-observe-close|gateway-observation-close/.test(rig.gatewayLog()), "oversize closed the follow");
-      await screen.visible("refusal-ready", newestTooLarge, "Ready", "Refresh");
+      await screen.visible("refusal-ready", newestTooLarge);
       const settled = await screen.settle("refusal-settled");
       checkRefusedNewest(rig.gatewayLog(), settled);
       await rig.capture(screen, "item-over-limit");
@@ -315,7 +316,7 @@ export const lostGateway: Scenario = {
     const before = messageNumbers(screen.raw());
     await cases.check("V11.lost-gateway", async () => {
       await rig.loseGateway();
-      await screen.visible("lost", linkBanner,"Connection lost at","Trying again …");
+      await screen.visible("lost", linkBanner);
       const raw = await screen.settle("lost-settled");
       checkLostFrame(raw);
       const after = messageNumbers(raw);
@@ -375,18 +376,22 @@ export const refusedActions: Scenario = {
       await rig.logged("archived", offset, /action=archiveSession/);
       await screen.visible("archived", "Archived.");
       screen.send("-l", "/sessions", "Enter");
-      await screen.visible("row-hidden", "Show archived");
-      screen.tap("Show archived");
-      screen.send("Home");
-      await screen.visible("show-archived", primaryTitle, "· ended");
+      await screen.visible("row-hidden", "Search sessions", "Archived (1)");
+      screen.send("Tab");
+      await screen.observe("waiting-tab", (flat) => flat.includes("No sessions") || !flat.includes(secondTitle));
+      screen.send("Tab");
+      await screen.observe("show-archived", () => {
+        const sel = screen.selectedRow();
+        return Boolean(sel?.title.startsWith(primaryTitle) && sel.details.includes("Archived"));
+      });
       screen.send("Enter");
-      await screen.gone("read-archived", "Hide archived");
+      await screen.gone("read-archived", "Search sessions");
       await screen.visible("archived-history", "Message #20 ");
       const question = "Is this archived?";
       await screen.type(question);
       const asked = rig.gatewayLog().length;
       screen.send("Enter");
-      await screen.visible("read-only", "This session is archived.", question);
+      await screen.visible("read-only", "Chat archived. Read-only.", question);
       await screen.settle("archived-draft-settled");
       adopted(screen.flat().includes(question), "archive refusal lost the draft");
       const sent = rig.gatewayLog().slice(asked);

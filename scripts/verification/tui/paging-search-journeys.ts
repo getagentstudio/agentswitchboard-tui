@@ -154,6 +154,8 @@ export const groupedPages: Scenario = {
     const count = 60;
     const small = ["--page-bytes", "4096"];
     const screen = await openFixture(rig, groupedHistoryFixture(count), small);
+    await screen.visible("newest-loaded", `Message #${count} `);
+    await screen.expandTools("high");
     await screen.visible("newest", `Message #${count} `, `check-second-${count}`);
     await cases.check("V7.grouped-whole", async () => {
       const seen = new Map<number, number>();
@@ -214,6 +216,8 @@ export const abandonedPage: Scenario = {
     });
     await cases.check("V7.retried-whole", async () => {
       await screen.pickSession(primaryTitle);
+      await screen.visible("returned-loaded", "Message #40 ");
+      await screen.expandTools("high");
       await screen.visible("returned", "Message #40 ", "check-second-40");
       assertUnbroken(messageNumbers(await screen.settle("returned-settled")), "after returning");
     });
@@ -291,7 +295,7 @@ export const hitInContext: Scenario = {
   name: "hit-in-context",
   outcomes: {
     "V14.around": "A picked hit is shown with the messages around it",
-    "V14.reload-tail": "Reload live tail returns to the newest messages",
+    "V14.reload-tail": "Jump to latest returns to the newest messages",
   },
   async run(rig, cases) {
     const screen = await openDeep(rig);
@@ -305,11 +309,9 @@ export const hitInContext: Scenario = {
       await rig.capture(screen, "hit-in-context");
     });
     await cases.check("V14.reload-tail", async () => {
-      screen.send("-l", "/search", "Enter");
-      await screen.visible("search-again", search, trimLabel);
-      screen.tap("Reload live tail");
+      await screen.visible("reload-offered", trimLabel);
+      screen.tap(trimLabel);
       await screen.gone("reloading", trimLabel);
-      screen.send("Escape");
       await screen.visible("tail", "Message #620 ");
       assertUnbroken(messageNumbers(await screen.settle("tail-settled")), "after reload");
     });
@@ -341,20 +343,14 @@ export const depthBound: Scenario = {
       await rig.logged("deep open under way", offset, /selector=NewestThroughHit/);
       await screen.gone("open-chosen", search);
       await rig.publish();
-      screen.send("-l", "/search", "Enter");
-      await screen.visible("search-during-open", search);
-      screen.tap("Reload live tail");
-      screen.send("Escape");
-      await screen.gone("search-closed", search);
+      await screen.visible("reload-during-open", trimLabel);
+      screen.tap(trimLabel);
       await rig.countersWhen("reads done", ({ activeSlots }) => activeSlots === 0);
       const raw = await screen.settle("race-settled", 900);
       assertUnbroken(messageNumbers(raw), "after the race");
       if (raw.includes(trimLabel)) {
-        screen.send("-l", "/search", "Enter");
-        await screen.visible("search-after-race", search);
-        screen.tap("Reload live tail");
+        screen.tap(trimLabel);
         await screen.gone("race-reloading", trimLabel);
-        screen.send("Escape");
       }
       await screen.visible("race-tail", "Message #621 arrives live.");
       assertUnbroken(messageNumbers(await screen.settle("race-tail-settled")), "at the tail");
@@ -367,7 +363,7 @@ export const beyondBound: Scenario = {
   name: "depth-601",
   outcomes: {
     "V14.depth-601": "A hit 601 messages from the newest is not opened: the UI says it is too deep",
-    "V14.after-refusal": "After the refusal the transcript is still there, or Reload live tail brings it back",
+    "V14.after-refusal": "After the refusal the transcript is still there, or Jump to latest brings it back",
   },
   async run(rig, cases) {
     const screen = await openDeep(rig);
@@ -390,22 +386,18 @@ export const beyondBound: Scenario = {
         await screen.gone("refusal-closed", search);
       }
       if (messageNumbers(screen.raw()).at(-1) === 620) return;
-      screen.send("-l", "/search", "Enter");
-      await screen.visible("search-again", search);
       const offset = rig.gatewayLog().length;
-      screen.tap("Reload live tail");
+      screen.tap(trimLabel);
       const reread = /fixture-read-page id=\d+ selector=Newest /;
       const asked = await rig.logged("tail reload", offset, reread).then(
         () => true,
         () => false,
       );
-      screen.send("Escape");
-      await screen.gone("search-closed", search);
       const numbers = messageNumbers(await screen.settle("after-tail-reload"));
       const request = asked ? "read the newest page" : "asked the gateway for nothing";
       adopted(
         numbers.at(-1) === 620,
-        `Reload live tail ${request}, and the screen shows ${numbers.length} messages`,
+        `${trimLabel} ${request}, and the screen shows ${numbers.length} messages`,
       );
     });
     await screen.exitCleanly();

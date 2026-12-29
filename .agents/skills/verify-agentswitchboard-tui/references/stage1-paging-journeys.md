@@ -1,17 +1,17 @@
-# Stage 1, paging, search, approvals and queues on the signed UI
+# Stage 1, paging, search, approvals, queues and Wave 2 client journeys on the signed UI
 
-Drives the signed native `agstui-ui` through `fixture-relay` against the signed fixture gateway, in 25 scenarios with 63 checks. Each scenario has its own gateway, socket and home. It covers Stage 1 (V1, V3, V4, V10, V11, V12), gw/DEL-07 (V7, V14), the P2-2 approval and size bounds (DEL-11, DEL-05) and J3, J5 and J6.
+Drives the signed native `agstui-ui` through `fixture-relay` against the signed fixture gateway across six groups (`stage1`, `paging`, `daily`, `client`, `watched-turn`, `live-claude`). Each scenario has its own gateway, socket and home. It covers Stage 1 (V1, V3, V4, V10, V11, V12), gw/DEL-07 (V7, V14), the P2-2 approval and size bounds (DEL-11, DEL-05), J3, J5 and J6, attachments/mentions/workspace/agent controls (`client`), live watched-turn transitions (`watched-turn`), and recorded Claude tool playback (`live-claude`) under the Wave 2 `R68`/`R69`/`R70` surface budget.
 
 Everything is on one Mac with scripted history. The real link and a second Mac are in [two-mac-screen-switching.md](two-mac-screen-switching.md).
 
-Expected outcomes come from the adopted design rows (`design.ts` of the daemon, gateway and TUI project), narrowed by the Lead rulings in [Limits the Lead set](#limits-the-lead-set). The commission supplies both.
+Expected outcomes come from the adopted design rows (`design.ts` of the daemon, gateway and TUI project, including Wave 2 `R68`–`R70` and `V24`), narrowed by the Lead rulings in [Limits the Lead set](#limits-the-lead-set). The commission supplies both.
 
 ## Run
 
 Needs macOS, the Developer ID Application identity for team `974QD84WVC`, Chrome (or `CHROME_BIN`), Bun with `@wterm 0.6.1`, Rust with `mbx` or `cargo gc`, the pinned `vendors/opencode` and `OPENTUI_LIB_DIR`. Run from the repository root. `--out` must not exist yet.
 
 ```sh
-bun run scripts/verification/tui/verify-stage1-and-paging-wterm.ts --out <new-absolute-dir> [--only <stage1|paging|daily|scenario>]...
+bun run scripts/verification/tui/verify-stage1-and-paging-wterm.ts --out <new-absolute-dir> [--only <stage1|paging|daily|client|watched-turn|live-claude|scenario>]...
 ```
 
 `--help` lists the scenarios. The driver refuses to run when `crates`, `ui-rs`, `vendors` or the root Cargo files differ from `HEAD`.
@@ -32,13 +32,15 @@ Send a `FINDING` to the Implementer or the Lead with its evidence. Never edit th
 | --- | --- |
 | `recorded-turns` | Recorded Claude, Cursor and Antigravity turns in order. The driver pages from the first turn to the last. Tool rows with command, output, exit code and changes, both diffs of a two-file change, the plan entry in progress and the sub-agent's description |
 | `item-at-limit`, `item-over-limit`, `closed-mid-read` | A 384 KiB item drawn whole from one page. A larger one refused with nothing half drawn. Closing the UI cancels the source read |
-| `history-reset`, `changed-while-away`, `lost-gateway` | The screen says when its history was replaced or its gateway went, and keeps its rows. Reconnecting or returning shows only the new rows |
-| `refused-actions`, `live-races-pages` | `/fork`, `/rewind` and an archived `/btw` refused in words. Live text that races a page drawn once, in order |
+| `history-reset`, `changed-while-away`, `lost-gateway` | The screen shows the single muted recovery line (`Connection lost. Coming back by itself.`) when its gateway drops, keeps its rows without inventing a turn outcome, and reconnecting or returning shows only the replacement rows |
+| `refused-actions`, `live-races-pages` | `/fork`, `/rewind` and an archived `/btw` (`Archived (1)` tab, `Chat archived. Read-only.`) refused in words. Live text that races a page drawn once, in order |
 | `newest-page`, `oldest-jump`, `unloaded-changes`, `grouped-short-pages`, `abandoned-page` | Page, source-read and copy counters from `gateway_stats`, compared with the message numbers on screen |
-| `edited-search`, `hit-in-context`, `depth-600`, `depth-601` | The newer search wins and the older one is cancelled. A hit opens in context. The depth limit holds, with a reason and a transcript still on screen |
-| `approval-spoof-<grid>` at `120x36`, `76x30`, `48x24` | The request is shown and answered only in the F7 dialog. The driver pages to its end: Allow does nothing before that, every row is drawn whole behind the agent's bar or is one of the dialog's own labels, and the exact option is decided. No control, bidi or zero-width character in the terminal's bytes |
+| `edited-search`, `hit-in-context`, `depth-600`, `depth-601` | The newer search wins and the older one is cancelled. A hit opens in context with `Jump to latest`, which restores the live tail on tap. The depth limit holds, with a reason and a transcript still on screen |
+| `approval-spoof-<grid>` at `120x36`, `76x30`, `48x24` | Announced only by `<Agent> asks: <title>` and opened/answered in the Approvals dialog. The driver pages to its end: Allow does nothing before that, every row is drawn whole behind the agent's bar or is one of the dialog's own labels, and the exact option is decided. No control, bidi or zero-width character in the terminal's bytes |
 | `prompt-bounds` | An image prompt refused before the gateway. The 4 MiB + 64 KiB command cap and the 256 KiB cap on other requests, each at the limit and one byte over |
-| `queued-prompts`, `separate-approvals`, `repeated-attaches` | Queue order and pause. Allow and Decline each send exactly their option and change only their own session. Eleven attaches that leave no process, socket, observation or growing copy |
+| `queued-prompts`, `separate-approvals`, `repeated-attaches` | Single-line `N waiting` / `3 waiting · held: the Router was restarted` above composer with ordered prompts verified inside `Send now`. Allow and Decline via `C-p` `Approvals` / `asks:` and `Ctrl+X l` picker switching change only their own session. Eleven attaches that leave no process, socket, observation or growing copy |
+| `client` (`file-*`, `mention-*`, `one-workspace`, `many-workspaces`, `attached-*`, `home-*`, `codex-catalog`) | Attachments, `C-p` `Remove attachments`, `@` mentions, Home submit folder picker (`Workspace`/`Folder`), agent/model/effort controls without retired `on another Mac` chrome across `48x24`, `80x30`, `120x36` |
+| `watched-turn`, `live-claude` | Quiet idle state (`0` Switchboard idle chrome) vs OpenCode `esc interrupt` while running, live `<Agent> asks:` arrival/remote resolution, `Connection lost. Coming back by itself.` recovery, background-tab `Running` / `Needs approval` + `Waiting (1)` in `Sessions` without stealing focus, and recorded Claude tool calls across `120x36`, `80x30`, `48x24` |
 
 ## Read the result
 

@@ -58,7 +58,7 @@ export async function openHomeWithoutNotice(
     await screen.type("/new");
     screen.send("Enter");
     await screen.gone("home", "Message #20");
-    inspect(await screen.visible("home-agent", "on another Mac", "Claude · Auto"));
+    inspect(await screen.visible("home-agent", "Claude · Auto"));
     inspect(await screen.settle("new-session"));
     adopted(notice === undefined, `/new showed a notice: ${notice}`);
   } finally {
@@ -106,7 +106,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
       const fixture = rig.writeFixture("fixture.json",{...fixtureOf(numberedHistory(20)),clientScenario});
       await rig.startGateway(["--fixture-file",fixture,...twoSessions]);
       const screen = await rig.openScreen("ui",grid);
-      await screen.visible("picker","Enter switch",state === "empty-machine" ? "No sessions" : primaryTitle);
+      await screen.visible("picker","Sessions","Search sessions",state === "empty-machine" ? "No sessions" : primaryTitle);
       await cases.check(id,async (): Promise<void> => {
         const submit = async (text:string): Promise<void> => {
           await screen.type(text);
@@ -114,7 +114,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
         };
         if (state === "choose-on-enter" || state === "empty-machine") {
           screen.send("Escape");
-          await screen.gone("picker-closed","Enter switch");
+          await screen.gone("picker-closed","Search sessions");
           const offset = rig.gatewayLog().length;
           const text = "first prompt here";
           await submit(text);
@@ -129,19 +129,29 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
           await rig.logged("first send",offset,/action=autoPrompt/);
           await screen.visible("first",text);
           adopted((rig.gatewayLog().slice(offset).match(/action=autoPrompt/g) ?? []).length === 1,"expected one first prompt");
-          await screen.visible("first-running", text, "Interrupt turn", "Running");
+          await screen.visible("first-running", text, "esc interrupt");
           await rig.capture(screen,state,true);
           return;
         }
-        if (state.endsWith("workspaces") || state === "one-workspace") {
+        if (state === "one-workspace") {
           screen.send("Escape");
-          await screen.gone("picker-closed","Enter switch");
-          screen.send("-l", "/folder", "Enter");
-          if (state === "many-workspaces") {
-            await screen.visible("workspace","Workspace");
-            await rig.capture(screen,"workspace-choice");
-            screen.send("Enter");
-          }
+          await screen.gone("picker-closed","Search sessions");
+          screen.send("-l","/projects");
+          await screen.visible("projects-typed","/projects");
+          screen.send("Enter");
+          await screen.visible("folder","Open","demo");
+          await rig.capture(screen,state);
+          screen.send("Enter");
+          await screen.gone("folder-closed","Search sessions and projects");
+          return;
+        }
+        if (state.endsWith("workspaces")) {
+          screen.send("Escape");
+          await screen.gone("picker-closed","Search sessions");
+          await submit("choose folder");
+          await screen.visible("workspace","Workspace");
+          await rig.capture(screen,"workspace-choice");
+          screen.send("Enter");
           await screen.visible("folder","Folder","/workspace/demo","Type a folder");
           await rig.capture(screen,state);
           screen.send("Enter");
@@ -228,6 +238,9 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
         } else if (state === "agent-command" || state === "agent-skill") {
           if (state === "agent-skill") {
             await screen.type("/echo");
+            await screen.visible("echo-typed", "/echo");
+            screen.send("Escape");
+            await Bun.sleep(100);
             screen.send("Enter");
             await screen.visible("unknown", "No command or skill called /echo.", "/echo");
             await screen.settle("unknown-command-settled");
@@ -280,7 +293,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
           adopted(!rig.gatewayLog().slice(offset).includes("action=autoPrompt"),"prompt sent after refusal");
         }
         const running = state === "start-first" || state === "start-retry";
-        if (running) await screen.visible("first-running", "first client prompt", "Interrupt turn", "Running");
+        if (running) await screen.visible("first-running", "first client prompt", "esc interrupt");
         await rig.capture(screen,state,running);
       });
       await screen.exitCleanly();

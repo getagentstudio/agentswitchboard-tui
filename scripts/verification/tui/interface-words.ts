@@ -133,7 +133,10 @@ export function checkInterfaceWords(lines: readonly string[], checkpoint: string
       }
       return "";
     }
-    const approval = /(?:^|\s)(Review requests|Requests not readable|Approvals unavailable:|Approval \d+\/\d+)(.*)/.exec(line);
+    const approval =
+      /(?:^|\s)((?:Claude|Codex|Antigravity|Cursor|Agent) asks:|Approvals unavailable:?|Requests not readable|Approval \d+\/\d+)(.*)/.exec(
+        line,
+      );
     if (approval) controls.push(approval[2] ?? "");
     return line;
   });

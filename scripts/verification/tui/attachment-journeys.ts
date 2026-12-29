@@ -60,16 +60,16 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
       await rig.startGateway(["--fixture-file",fixture,...twoSessions]);
       const screen = await rig.openScreen("ui",grid);
       await screen.pickSession(primaryTitle);
-      const title = state === "file-older" ? "Claude · The agent's own choice"
+      const title = state === "file-older" ? "Claude"
         : scripts.get(state) === "antigravity" ? "Antigravity · Code" : "Claude · Code";
       await screen.visible("attached","Message #20",title);
       const home = state === "file-home" || state === "file-home-refused" || state === "file-home-large";
       if (home) {
         screen.send("C-x","n");
         await screen.gone("home","Message #20");
-        await screen.visible("start-ready","Claude · Auto","on another Mac");
+        await screen.visible("start-ready","Claude · Auto");
         await screen.settle("home-location-settled");
-        adopted(!screen.flat().includes("/workspace/demo on another Mac"),"Home repeats the folder");
+        adopted(!screen.flat().includes("on another Mac"),"Home showed retired remote label");
       }
       await cases.check(id, async (): Promise<void> => {
         const png = Buffer.from(onePixelPng,"base64");
@@ -138,11 +138,11 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
         if (reasons) {
           await screen.visible("refusal", "Not sent", ...reasons, "describe", ...chips);
           if (home) {
-            await screen.visible("home-draft","Claude · Auto","Choose folder","describe",...chips);
+            await screen.visible("home-draft","Claude · Auto","describe",...chips);
             const retry = rig.gatewayLog().length;
             screen.send("Enter");
             await rig.logged("retry in the same session",retry,/tool=session_capabilities/);
-            await screen.visible("refusal-again","Not sent",...reasons,"describe",...chips,"Choose folder");
+            await screen.visible("refusal-again","Not sent",...reasons,"describe",...chips);
           }
           await screen.settle("upload-refusal-settled");
           adopted(!calls().includes("session_command_submit"),"refused upload sent a prompt");
@@ -164,9 +164,9 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
             await screen.visible("waiting","1 waiting");
             await screen.command(commands.pull);
             if (state === "file-expiry") {
-              await screen.visible("expired","files have expired","describe","Remove files");
+              await screen.visible("expired","files have expired","describe");
             } else {
-              await screen.visible("returned","1 file: sample.png","describe","Remove files");
+              await screen.visible("returned","1 file: sample.png","describe");
             }
           } else {
             await screen.visible("recorded","describe",...(state === "file-pdf" ? [] : ["[file: sample.png]"]),
@@ -183,7 +183,10 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
         }
         await rig.capture(screen,state,true);
         if (queued) {
-          screen.tap("Remove files");
+          screen.send("C-p");
+          await screen.type("Remove attachments");
+          await screen.observe("remove-palette", (flat) => flat.split("Remove attachments").length > 2);
+          screen.send("Enter");
           await screen.gone("removed","1 file:","files have expired");
           await screen.visible("text-kept","describe");
         }

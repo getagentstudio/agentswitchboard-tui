@@ -1,8 +1,8 @@
 # Slice 3 daily commands and `/btw`
 
-Drives `/btw`, `/compact`, `/fork`, `/close`, `/archive` and the `F6` archived toggle on the signed native `agstui-ui`, through `fixture-relay` and the signed fixture gateway. It keeps one Chrome picture for each of 14 states at three grids: `120x36` (side chat docked, `[split]`), `76x30` and `48x24` (side chat full screen, `[full]`).
+Drives `/btw`, `/compact`, `/fork`, `/close`, `/archive` and the Wave 2 `Sessions` picker `All`/`Waiting`/`Archived` tabs on the signed native `agstui-ui`, through `fixture-relay` and the signed fixture gateway. It keeps one Chrome picture for each of 14 states at three grids: `120x36` (side chat docked, `[split]`), `76x30` and `48x24` (side chat full screen, `[full]`).
 
-Expected outcomes come from the adopted Slice 3 design (`SLICE-3-DESIGN-AND-PLAN.md`, Part 2 and Part 3.2) and its 42-cell picture matrix, which the commission supplies. When a check fails, compare it with that source before touching the check.
+Expected outcomes come from the adopted Slice 3 design (`SLICE-3-DESIGN-AND-PLAN.md`, Part 2 and Part 3.2), its 42-cell picture matrix, and the Wave 2 `R68`/`R69`/`R70` rulings in `design.ts`, which the commission supplies. When a check fails, compare it with those sources before touching the check.
 
 ## Run
 
@@ -21,19 +21,19 @@ The order matters: scripted live batches come before any "Session compacted" not
 | Picture | What must be on screen or in `gateway.log` |
 | --- | --- |
 | `08-fork-success` | `/fork` from `Second daily session` opens the child under its own title, with `fixture-forked child=` logged |
-| `14-core-transcript` | After search hit `#120` and `Ctrl+L`, the submitted prompt sits above live reply `#521` |
+| `14-core-transcript` | After search hit `#120` and tapping `Jump to latest`, the submitted prompt sits above live reply `#521` |
 | `01-btw-empty` | Empty hint, placeholder and the badge for the grid |
 | `03-btw-answered` | Second answer rendered as Markdown with every word whole |
 | `05-btw-copy` | `Copied` shows while the typed draft stays, and the terminal received exactly the last answer |
 | `02-btw-pending` | `Thinking...` while the main session gets a live update; at `120x36` both are in the picture |
-| `07-compact-busy` | `/compact` during a running turn is refused, and the refusal says a turn is running |
-| `10-close` | `Session closed (reloadable)`, and `F6` still lists the session |
+| `07-compact-busy` | `/compact` during a running turn (`esc interrupt`) is refused, and the refusal says a turn is running |
+| `10-close` | `Chat closed. Enter to reopen.`, and `Sessions` still lists the session |
 | `06-compact-success` | One more `Session compacted` notice and no `Compaction queued` |
 | `09-fork-refusal` | `/fork` from `Daily fixture` gives the reason in words, with the parent still open |
 | `11-archive-dialog` | `Cancel` and `Archive permanently` both visible; `Cancel` sends no `archiveSession` |
-| `12-picker-archived-hidden` | The archived row is gone and `Show archived (1)` is shown |
-| `13-picker-archived-shown` | After `[a]`, the row is back and marked `ended`, with `Hide archived` |
-| `04-btw-error` | Asking in the archived session shows the reason and keeps the question in the input |
+| `12-picker-archived-hidden` | Under `All`, the archived row is hidden and the `Archived (1)` tab is shown |
+| `13-picker-archived-shown` | After pressing `Tab` twice to `Archived (1)`, the row is highlighted and marked `Archived` on line 2 |
+| `04-btw-error` | Opening the archived session shows `Chat archived. Read-only.`, and asking in `/btw` shows the reason while keeping the question in the input |
 
 These checks have no picture of their own:
 
