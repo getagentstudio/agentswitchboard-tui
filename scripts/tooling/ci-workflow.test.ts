@@ -38,10 +38,15 @@ const signing = fields(fields(release.jobs).release);
 const checks = ["rust-checks", "rust-tests", "typescript", "rust-ui"];
 
 test("the planner feeds each job and the always-running gate", () => {
+  expect(ci.on).toMatchObject({
+    merge_group: { types: ["checks_requested"] },
+    push: { branches: ["main"] },
+  });
   const plan = fields(jobs.plan);
   expect(steps(plan).find((step) => step.id === "select")).toMatchObject({
     run: "bun run scripts/tooling/select-ci-plan.ts",
     env: {
+      CI_MERGE_QUEUE_ACTIVE: "${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}",
       CI_EVENT_NAME: "${{ github.event_name }}",
       CI_DIFF_BASE: "${{ github.event.pull_request.base.sha }}",
       CI_DIFF_HEAD: "${{ github.event.pull_request.head.sha }}",
@@ -53,6 +58,15 @@ test("the planner feeds each job and the always-running gate", () => {
   expect(gate.needs).toEqual(["plan", ...checks]);
   const outputs = fields(plan.outputs);
   const env = fields(steps(gate)[0]?.env);
+  expect(steps(plan).some((step) => String(step.run).includes("bun install"))).toBe(false);
+  for (const key of [
+    "quarantine_root_exclude",
+    "quarantine_root_include",
+    "quarantine_ui_exclude",
+    "quarantine_ui_include",
+  ]) {
+    expect(outputs[key]).toBe(`\${{ steps.select.outputs.${key} }}`);
+  }
   expect(outputs.mode).toBe("${{ steps.select.outputs.mode }}");
   expect(env.MODE).toBe("${{ needs.plan.outputs.mode }}");
   expect(env.PLAN_RESULT).toBe("${{ needs.plan.result }}");
@@ -76,13 +90,24 @@ test("the gate rejects incomplete plans, required skips, cancellations and failu
     ["ts_only", ["typescript"]],
     ["ui_only", ["typescript", "rust-ui"]],
     ["full", checks],
+    ["cache_warm", ["rust-checks", "rust-tests", "rust-ui"]],
   ] satisfies [string, string[]][]) {
-    const env: Record<string, string> = { MODE: mode, PLAN_RESULT: "success" };
+    const env: Record<string, string> = {
+      GITHUB_EVENT_NAME: mode === "cache_warm" ? "push" : "pull_request",
+      MODE: mode,
+      PLAN_RESULT: "success",
+    };
     for (const name of checks) {
       const key = name.toUpperCase().replace("-", "_");
       env[`RUN_${key}`] = String(required.includes(name));
       env[`${key}_RESULT`] = required.includes(name) ? "success" : "skipped";
     }
+    expect(runScript(gate, { ...env, GITHUB_EVENT_NAME: "merge_group" })).toBe(
+      mode === "full" ? 0 : 1,
+    );
+    expect(runScript(gate, { ...env, GITHUB_EVENT_NAME: "pull_request" })).toBe(
+      mode === "cache_warm" ? 1 : 0,
+    );
     expect(runScript(gate, env)).toBe(0);
     expect(runScript(gate, { ...env, PLAN_RESULT: "failure" })).toBe(1);
     expect(runScript(gate, { ...env, MODE: "unknown" })).toBe(1);
@@ -340,5 +365,71 @@ test("direct annotated dispatch accepts the commit SHA and the tag object SHA", 
     expect(verifyRelease(repo, { ...dispatch, sha: tagObject })).toBe(0);
   } finally {
     repo.remove();
+  }
+});
+
+test("warm builds compile test variants without running suites or policy checks", () => {
+  const warm = "needs.plan.outputs.mode == 'cache_warm'";
+  const normal = "needs.plan.outputs.mode != 'cache_warm'";
+  const root = steps(fields(jobs["rust-tests"]));
+  const ui = steps(fields(jobs["rust-ui"]));
+  const builds = root.find((step) => step.if === warm);
+  for (const target of [
+    "--workspace --locked",
+    "-p agentstudio-link-quiche --features test-support --locked",
+    "-p agentstudio-daemon --features staged-bearer-file --locked",
+    "-p agentstudio-gateway --features staged-bearer-file --locked",
+    '-p "$crate" --features fixture-broker --locked',
+    "--release --locked -p agentstudio-router-broker",
+  ])
+    expect(builds?.run).toContain(`mbx nextest run --no-run ${target}`);
+  expect(builds?.run).toContain(
+    "for crate in agentstudio-router-broker agentstudio-gateway agentstudio-daemon",
+  );
+  expect(
+    root.filter((step) => step.if === normal && String(step.run).includes("mbx nextest run")),
+  ).toHaveLength(6);
+  expect(ui.find((step) => step.if === warm)).toMatchObject({
+    run: "mbx nextest run --workspace --locked --no-run",
+    "working-directory": "ui-rs",
+  });
+  const policies = [...steps(fields(jobs["rust-checks"])), ...ui];
+  for (const name of ["Module-cycle ratchet", "Dependency policy", "UI dependency policy"]) {
+    expect(policies.find((step) => step.name === name)?.if).toBe(normal);
+  }
+  expect(policies.find((step) => String(step.run).includes("verify-release-licenses.ts"))?.if).toBe(
+    normal,
+  );
+  const ts = steps(fields(jobs.typescript));
+  expect(
+    ts[ts.findIndex((step) => step.name === "Install root verification dependencies") + 1]?.run,
+  ).toBe("bun run scripts/tooling/validate-flake-quarantine.ts");
+});
+
+test("workspace suites exclude quarantine and watch separately", () => {
+  for (const [job, key, suffix] of [
+    ["rust-tests", "root", ""],
+    ["rust-ui", "ui", " --no-fail-fast"],
+  ] as const) {
+    const suite = steps(fields(jobs[job]));
+    const main = suite.find((step) => step.env && fields(step.env).QUARANTINE_EXCLUDE);
+    const watch = suite.find((step) => step.env && fields(step.env).QUARANTINE_INCLUDE);
+    const command = `mbx nextest run --workspace --locked${suffix}`;
+    expect(main?.if).toBe("needs.plan.outputs.mode != 'cache_warm'");
+    expect(fields(main?.env).QUARANTINE_EXCLUDE).toBe(
+      `\${{ needs.plan.outputs.quarantine_${key}_exclude }}`,
+    );
+    expect(main?.run).toContain(`${command} -E "$QUARANTINE_EXCLUDE"`);
+    expect(main?.run).toContain(`${command}\n`);
+    expect(watch?.if).toBe(
+      `needs.plan.outputs.mode != 'cache_warm' && needs.plan.outputs.quarantine_${key}_include != ''`,
+    );
+    expect(fields(watch?.env).QUARANTINE_INCLUDE).toBe(
+      `\${{ needs.plan.outputs.quarantine_${key}_include }}`,
+    );
+    expect(watch?.run).toContain(`${command} -E "$QUARANTINE_INCLUDE" || echo "::warning::`);
+    expect(watch).not.toHaveProperty("continue-on-error");
+    if (key === "ui")
+      for (const step of [main, watch]) expect(step?.["working-directory"]).toBe("ui-rs");
   }
 });

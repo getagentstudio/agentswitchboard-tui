@@ -2,6 +2,8 @@ name: Validate changes
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
 
@@ -27,6 +29,10 @@ jobs:
       run_rust_tests: ${{ steps.select.outputs.run_rust_tests }}
       run_typescript: ${{ steps.select.outputs.run_typescript }}
       run_rust_ui: ${{ steps.select.outputs.run_rust_ui }}
+      quarantine_root_exclude: ${{ steps.select.outputs.quarantine_root_exclude }}
+      quarantine_root_include: ${{ steps.select.outputs.quarantine_root_include }}
+      quarantine_ui_exclude: ${{ steps.select.outputs.quarantine_ui_exclude }}
+      quarantine_ui_include: ${{ steps.select.outputs.quarantine_ui_include }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,6 +44,7 @@ jobs:
           no-cache: true
       - id: select
         env:
+          CI_MERGE_QUEUE_ACTIVE: ${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
           CI_DIFF_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -93,8 +100,10 @@ jobs:
             mbx clippy -p "$crate" --features fixture-broker --all-targets --locked -- -D warnings
           done
       - name: Module-cycle ratchet
+        if: needs.plan.outputs.mode != 'cache_warm'
         run: mbx nextest run -p workspace-architecture-check --run-ignored only --locked
       - name: Dependency policy
+        if: needs.plan.outputs.mode != 'cache_warm'
         run: cargo deny check
 
   rust-tests:
@@ -137,22 +146,52 @@ jobs:
           cp target/debug/agentstudio-gateway "$RUNNER_TEMP/e2e-bins/fixture"
           echo "AGENTSTUDIO_GATEWAY_DEFAULT_BIN=$RUNNER_TEMP/e2e-bins/default" >> "$GITHUB_ENV"
           echo "AGENTSTUDIO_GATEWAY_STAGED_BIN=$RUNNER_TEMP/e2e-bins/staged" >> "$GITHUB_ENV"
+      - name: Warm Rust workspace and feature test caches
+        if: needs.plan.outputs.mode == 'cache_warm'
+        run: |
+          mbx nextest run --no-run --workspace --locked
+          mbx nextest run --no-run -p agentstudio-link-quiche --features test-support --locked
+          mbx nextest run --no-run -p agentstudio-daemon --features staged-bearer-file --locked
+          mbx nextest run --no-run -p agentstudio-gateway --features staged-bearer-file --locked
+          for crate in agentstudio-router-broker agentstudio-gateway agentstudio-daemon; do
+            mbx nextest run --no-run -p "$crate" --features fixture-broker --locked
+          done
+          mbx nextest run --no-run --release --locked -p agentstudio-router-broker
       - name: Workspace tests (includes source-file, layer, manifest and test-support checks)
-        run: mbx nextest run --workspace --locked
+        if: needs.plan.outputs.mode != 'cache_warm'
+        env:
+          QUARANTINE_EXCLUDE: ${{ needs.plan.outputs.quarantine_root_exclude }}
+        run: |
+          if [[ -n "$QUARANTINE_EXCLUDE" ]]; then
+            mbx nextest run --workspace --locked -E "$QUARANTINE_EXCLUDE"
+          else
+            mbx nextest run --workspace --locked
+          fi
+      - name: Quarantined workspace tests (watch)
+        if: needs.plan.outputs.mode != 'cache_warm' && needs.plan.outputs.quarantine_root_include != ''
+        env:
+          QUARANTINE_INCLUDE: ${{ needs.plan.outputs.quarantine_root_include }}
+        run: |
+          mbx nextest run --workspace --locked -E "$QUARANTINE_INCLUDE" || echo "::warning::Quarantined root test(s) failed"
       - name: Default gateway peer refusal
+        if: needs.plan.outputs.mode != 'cache_warm'
         run: mbx nextest run -p agentstudio-gateway --no-default-features --locked --no-tests fail default_server_rejects_same_uid_before_http
       - name: Link simulations and signed peer fixtures
+        if: needs.plan.outputs.mode != 'cache_warm'
         run: mbx nextest run -p agentstudio-link-quiche --features test-support --locked
       - name: Staged daemon/gateway and synthetic CLI journeys
+        if: needs.plan.outputs.mode != 'cache_warm'
         run: |
           mbx nextest run -p agentstudio-daemon --features staged-bearer-file --locked
           mbx nextest run -p agentstudio-gateway --features staged-bearer-file --locked
       - name: Broker protocol and socket fixtures
+        if: needs.plan.outputs.mode != 'cache_warm'
         run: |
           for crate in agentstudio-router-broker agentstudio-gateway agentstudio-daemon; do
             mbx nextest run -p "$crate" --features fixture-broker --locked --no-tests fail
           done
       - name: Release broker profile isolation
+        if: needs.plan.outputs.mode != 'cache_warm'
         run: mbx nextest run --release --locked -p agentstudio-router-broker --no-tests fail
 
   typescript:
@@ -171,6 +210,8 @@ jobs:
           no-cache: true
       - name: Install root verification dependencies
         run: bun install --frozen-lockfile
+      - name: Validate flake quarantine
+        run: bun run scripts/tooling/validate-flake-quarantine.ts
       - name: Bun tests
         run: bun test
       - uses: actions/setup-node@v4
@@ -221,6 +262,7 @@ jobs:
       - run: mbx check -p agstui-switchboard-plugin --locked
         working-directory: ui-rs
       - run: bun run scripts/tooling/verify-release-licenses.ts --mode ci
+        if: needs.plan.outputs.mode != 'cache_warm'
       - name: UI-only architecture policies and module cycles
         if: needs.plan.outputs.mode == 'ui_only'
         run: |
@@ -228,9 +270,30 @@ jobs:
           mbx nextest run -p workspace-architecture-check --run-ignored only --locked
       - run: mbx clippy --workspace --all-targets --locked -- -D warnings
         working-directory: ui-rs
-      - run: mbx nextest run --workspace --locked --no-fail-fast
+      - name: Warm UI test cache
+        if: needs.plan.outputs.mode == 'cache_warm'
+        run: mbx nextest run --workspace --locked --no-run
         working-directory: ui-rs
+      - name: UI workspace tests
+        if: needs.plan.outputs.mode != 'cache_warm'
+        working-directory: ui-rs
+        env:
+          QUARANTINE_EXCLUDE: ${{ needs.plan.outputs.quarantine_ui_exclude }}
+        run: |
+          if [[ -n "$QUARANTINE_EXCLUDE" ]]; then
+            mbx nextest run --workspace --locked --no-fail-fast -E "$QUARANTINE_EXCLUDE"
+          else
+            mbx nextest run --workspace --locked --no-fail-fast
+          fi
+      - name: Quarantined UI tests (watch)
+        if: needs.plan.outputs.mode != 'cache_warm' && needs.plan.outputs.quarantine_ui_include != ''
+        working-directory: ui-rs
+        env:
+          QUARANTINE_INCLUDE: ${{ needs.plan.outputs.quarantine_ui_include }}
+        run: |
+          mbx nextest run --workspace --locked --no-fail-fast -E "$QUARANTINE_INCLUDE" || echo "::warning::Quarantined UI test(s) failed"
       - name: UI dependency policy
+        if: needs.plan.outputs.mode != 'cache_warm'
         run: |
           awk '/^source = "git\+.*tree-sitter-hcl/ && !/#fad991865fee927dd1de5e172fb3f08ac674d914"$/ {exit 1}' ui-rs/Cargo.lock
           cargo deny --manifest-path ui-rs/Cargo.toml check
@@ -259,8 +322,18 @@ jobs:
           test "$PLAN_RESULT" = success
           case "$MODE:$RUN_RUST_CHECKS:$RUN_RUST_TESTS:$RUN_TYPESCRIPT:$RUN_RUST_UI" in
             docs:false:false:false:false|ts_only:false:false:true:false|ui_only:false:false:true:true|full:true:true:true:true) ;;
+            cache_warm:true:true:false:true)
+              if [[ "$GITHUB_EVENT_NAME" != push ]]; then
+                echo "cache_warm is allowed only on push events (got $GITHUB_EVENT_NAME)" >&2
+                exit 1
+              fi
+              ;;
             *) echo "Invalid CI plan" >&2; exit 1 ;;
           esac
+          if [[ "$GITHUB_EVENT_NAME" == merge_group && "$MODE" != full ]]; then
+            echo "Merge groups require full CI" >&2
+            exit 1
+          fi
 
           check_result() {
             if [[ "$3" != success && ! ( "$2" == false && "$3" == skipped ) ]]; then
