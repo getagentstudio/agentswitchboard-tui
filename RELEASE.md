@@ -11,7 +11,7 @@ Installing `agstui`, `agstui-ui`, `agentstudio-gateway` or `agentstudio-daemon` 
 
 ## 2. Build and sign
 
-Push the tag `v<version>` on that commit. The tag starts `release.yml`, which builds, signs and checks the four programs and keeps them as a workflow file. It publishes and installs nothing.
+Push the tag `v<version>` on that commit, then start `.github/workflows/release.yml` (pushing the tag alone starts nothing): `gh workflow run release.yml --ref main -f tag=v<version>`. It builds, signs and checks the four programs and keeps them as a workflow artifact. It publishes and installs nothing.
 
 ```sh
 gh run download <run-id> -n agentswitchboard-tui-aarch64-apple-darwin -D <new-dir>

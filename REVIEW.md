@@ -155,8 +155,7 @@ Every TypeScript change also requires `bun test`.
 - The automated review checks' exit code and summary line, with a decision for
   every nudge or unevaluated piece (or the combined-policy receipt).
 - Every applicable tier of the pyramid in the review skill accounted for:
-  observed proof or a justified N/A. A missing required proof gate blocks even
-  when named as a gap; only the owner waives a run with the real programs.
+  observed proof or a justified N/A (see [PROOF-GAP-01](#proof-gap-01--missing-required-proof-blocks)).
 - For Hegel campaigns: configured case counts and `ReachTracker` receipts
   showing generated histories reach the claimed branches.
 - For each added or modified high-risk guard: an observed behavioural red at
@@ -181,9 +180,8 @@ Every TypeScript change also requires `bun test`.
 - A claimed test or property cannot fail for the wrong behaviour, relies only
   on standalone witnesses for campaign reachability, or weakens an assertion.
 - Leaks a secret, private identifier, machine name or local path.
-- A required proof gate is missing, even when named as a gap, or a command/exit/count is unreported. Only the owner waives a run with the real programs.
-- Answers with something invented where the backend can't answer: a fixed empty list, a zero or a made-up id. It must be refused as unsupported or shown as unknown.
-- Text or controls of ours that stand on the screen while the chat is connected and nothing happens.
+- A required proof gate is missing, or a command/exit/count is unreported ([PROOF-GAP-01](#proof-gap-01--missing-required-proof-blocks)).
+- Answers with something invented where the backend cannot answer instead of refusing as unsupported or showing as unknown ([NO-INVENTED-ANSWER-01](#no-invented-answer-01--no-invented-answers-when-the-backend-cannot-answer)).
 
 **Non-blocking.** Record it; it can be fixed later: naming or readability
 improvements that leave behaviour unchanged, extra coverage beyond the claim,
@@ -336,6 +334,24 @@ frame.observed_at = clock.utc_now();
   also judges the "2–3 words" upper bound and whether a split follows
   responsibility rather than line count.
 
+#### Blocking local rules
+
+##### PROOF-GAP-01 · Missing required proof blocks
+
+- Trigger. Any change whose diff matches a routing row in [Routing](#routing-changed-path--lenses--proof-gates) or a mandatory row in [VERIFICATION.md](VERIFICATION.md) (including [The working day first](VERIFICATION.md#the-working-day-first) for user-visible changes).
+- Check. Confirm the author's proof report gives observed proof (tested commit, exact commands, exit codes, counts, and required receipts or captures) for every applicable required gate and verification journey, or a justified N/A where a tier or row does not apply to the change. A missing required proof blocks merge unless an explicit owner waiver is cited naming the waived check and commit.
+- Basis. Owner decision of 2026-12-28 (process change 7a): a missing required proof gate blocks even when named as a gap, and only the owner waives a run with the real programs, adopted after changes passed verification, acceptance and review by deferring real-program checks as named gaps.
+- What does not satisfy it. Naming a missing required proof as a "named gap", a "Lead-accepted gap" or "deferred to staging"; substituting a unit or fixture run for a required signed-binary or live-preview check; or reporting a pass without commit, command, exit code and counts. (A justified N/A for an inapplicable tier, an explicit owner waiver, or an open `draft` boundary explicitly governed by [VERIFICATION.md](VERIFICATION.md) and [RELEASE.md](RELEASE.md) such as hosted Central `wss://` satisfies this rule.)
+- Retire. Only by an owner decision changing the merge bar, or per individual proof check when a required CI gate replaces it.
+
+##### NO-INVENTED-ANSWER-01 · No invented answers when the backend cannot answer
+
+- Trigger. Any diff touching `ui-rs/crates/agstui-opencode-transport/src/**`, `ui-rs/crates/agstui-switchboard-plugin/src/**`, `crates/agstui-driving-core/src/**`, `crates/agstui-projection/src/**`, or `crates/agentstudio-gateway/src/**` that adds or modifies a route handler, RPC/HTTP response builder, projection fallback or UI data mapping.
+- Check. For every route, field or state where the gateway, daemon or Router does not supply a value (or the backend call fails or is unsupported), verify the code either refuses the operation as unsupported (`Answer::NotServed`, HTTP error status or explicit refusal notice) or represents the missing value explicitly as unknown (such as `None` or `"not known yet"`). Flag any hardcoded placeholder value (a fixed empty list, zero count/cost/usage, synthetic timestamp or made-up id/name) returned in place of an unavailable backend answer, unless an explicit `Answer::ProtocolFact` cites why the value is a true fact of the local adapter or a documented upstream schema requirement that makes no backend claim.
+- Basis. Owner decision of 2026-12-28 (refuse as unsupported or show as unknown when the backend cannot answer), the capability boundary in `crates/agstui-driving-core/src/client_capability.rs` (`Answer::Served` / `Answer::ProtocolFact` / `Answer::NotServed`), and prior misses (`c071b2fd` → `77e780b2` replacing the fixed empty `/api/project` list; `8bde2e88` → `9f99a7e2` and `77e780b2` removing fabricated `AlreadyDecided` approval replies and the placeholder `"Gateway"` model name).
+- What does not satisfy it. Returning HTTP `200` with a fixed `[]`, `{}`, `0`, `0.0`, `"default"` or synthetic id when a backend route is unimplemented or unreachable; silently turning a gateway error into an empty list; or asserting only that the UI did not crash without checking refusal or unknown-state output. (A genuine empty list returned by a real backend query, or a documented `Answer::ProtocolFact` about local adapter capabilities, is not an invented answer.)
+- Retire. When every unserved OpenCode route and projection field is structurally enforced through `Capability`/`Answer` (with a required gate rejecting unbacked responses) and the remaining zero-filled telemetry fields in `answer_events.rs` and `opencode_transport.rs` are wired to Router data or removed.
+
 #### Watch items (non-blocking until adopted)
 
 Report watch-item observations under `Advisory (watch: <ID>)`, separate from `Blocking` and `Non-blocking` findings; advisory watch items never block merge.
@@ -416,6 +432,15 @@ its rule and the observation under `Advisory (watch: <ID>)`.
   four-grid runs missing `48×24` or `40×24`, startup bytes and exit-0 smokes.
   An empty picker passes a check that only looks for error strings.
 - Retires when CI or the 🔬 Verifier enforces the operable six-grid `@wterm 0.6.1` harness.
+
+##### TUI-CHROME-01 · New or changed persistent UI lines and controls
+
+- Trigger. Any diff touching `ui-rs/crates/agstui-switchboard-plugin/src/**` or `ui-rs/crates/agstui-native-ui/src/**` that adds or alters visible labels, status rows, banners, docks or interactive controls rendered on screen (not backend/transport-only edits and not layout/escaping fixes that leave persistent chrome unchanged).
+- Check. Record whether the PR cites an owner-approved UI decision or includes phone- and desktop-width captures showing every added or changed Switchboard line and control on an idle connected screen, so unreviewed chrome does not land through repair orders.
+- Basis. Owner feedback of 2026-12-28/29 after Switchboard lines and controls appeared on the phone screen without having been shown to the owner before they were built. Single incident so far with no adopted chrome specification in this repository, so held as an advisory watch item rather than a blocking rule.
+- Adoption. Keep advisory until the owner adopts a UI chrome/control specification in this repository or a second qualifying miss occurs.
+- What does not satisfy it. Adding new visible Switchboard status lines, banners or controls in a repair PR without naming them or showing phone- and desktop-width captures. Existing adopted screen elements (such as the composer input box, tab bar, and model/agent/mode footer) are not flagged unless the diff adds or changes them.
+- Retires when an adopted UI chrome/control specification is checked by review or verification, or when the owner retires this watch item.
 
 ## What a nudge means
 

@@ -4,7 +4,7 @@ Load this reference from `<merge-base>` for any behavioural or guarded product c
 
 ## 1. The five-tier verification pyramid
 
-Map the change's behavioural claims across all five tiers. Each tier is observed proof at its real boundary or a justified N/A (for example, a pure state-machine slice with no wiring yet). Omitting a required tier (even when named as a gap), or moving real-boundary coverage into a mocked layer, is Blocking; only the owner waives a run with the real programs.
+Map the change's behavioural claims across all five tiers. Each tier is observed proof at its real boundary or a justified N/A (for example, a pure state-machine slice with no wiring yet). Omitting a required tier, or moving real-boundary coverage into a mocked layer, is Blocking (see [PROOF-GAP-01](../../../../REVIEW.md#proof-gap-01--missing-required-proof-blocks)).
 
 | Tier | What it proves | Mechanism here | Lane |
 | --- | --- | --- | --- |
