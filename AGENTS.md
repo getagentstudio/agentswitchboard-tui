@@ -2,9 +2,12 @@
 
 The native Rust AgentSwitchboard TUI in `ui-rs/` uses the public interfaces
 of the vendored OpenCode `cli-rs`. The root Rust workspace under `crates/`
-owns the gateway, launcher, daemon, projection and driving core. Review criteria are in [REVIEW.md](REVIEW.md); verification routes are in
-[VERIFICATION.md](VERIFICATION.md); every automated command is indexed in
-[AUTOMATIONS.md](AUTOMATIONS.md).
+owns the gateway, launcher, daemon, projection and driving core.
+
+- [REVIEW.md](REVIEW.md) — review criteria; read by the Reviewer before judging a change and the Builder before opening a pull request.
+- [VERIFICATION.md](VERIFICATION.md) — verification routes; read by the Verifier before observing a change and the Builder before handing one over.
+- [RELEASE.md](RELEASE.md) — release steps; read by the Initiative Lead, or whoever releases, before staging, a deploy or a release.
+- [AUTOMATIONS.md](AUTOMATIONS.md) — index of automated commands; read by whoever reads a red check or edits CI.
 
 ## Standards
 
