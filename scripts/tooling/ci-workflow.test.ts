@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TemporaryGitRepository } from "../../review/src/test-support/temporary-git-repository.ts";
 
@@ -170,6 +171,43 @@ test("release is manual, production-only and has no shared cache", () => {
   expect(steps(signing).find((step) => step.uses === "oven-sh/setup-bun@v2")?.with).toMatchObject({
     "no-cache": true,
   });
+});
+
+test("main dispatch passes the validated tag to both release manifest commands", () => {
+  const step = steps(signing).find(
+    (item) => item.name === "Bind notices and verify the extracted release",
+  );
+  if (!step) throw new Error("Missing release notices step");
+  const root = mkdtempSync(join(tmpdir(), "release-notices-"));
+  try {
+    mkdirSync(join(root, "bundle"));
+    writeFileSync(join(root, "bundle", "example"), "fixture\n");
+    // Record what each Bun process receives while the workflow packs and extracts the fixture.
+    writeFileSync(
+      join(root, "bun"),
+      '#!/bin/sh\nset -eu\ntest "$1" = run\nprintf "%s %s\\n" "$2" "$GITHUB_REF_NAME" >> "$RUNNER_TEMP/calls"\n',
+      { mode: 0o755 },
+    );
+    const result = runScript(
+      step,
+      {
+        PATH: `${root}:${process.env.PATH}`,
+        RUNNER_TEMP: root,
+        GITHUB_REF_NAME: "main",
+        RELEASE_TAG: "v1.2.3",
+      },
+      root,
+    );
+    expect(result).toBe(0);
+    expect(readFileSync(join(root, "calls"), "utf8").trimEnd().split("\n")).toEqual([
+      "scripts/tooling/generate-release-notices.ts v1.2.3",
+      "scripts/tooling/verify-release-licenses.ts v1.2.3",
+    ]);
+    expect(step.env).toMatchObject({ RELEASE_TAG: "${{ steps.version.outputs.tag }}" });
+    expect(step.env).not.toHaveProperty("GITHUB_REF_NAME");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("release accepts only direct version tags or explicit versions from main", () => {

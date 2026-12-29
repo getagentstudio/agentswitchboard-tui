@@ -8,9 +8,11 @@ The `Validate changes` workflow selects a plan for every pull request and
 push to `main`. The selected jobs run in parallel on Linux. `CI Gate` checks
 the plan and all four job results, including skips.
 
-- `docs` skips all four for root Markdown and documentation assets under
-  `docs/`. Legal files always get full CI.
-- `ts_only` runs `typescript` for skill guidance and links, optionally with docs.
+- `docs` skips all four for ordinary root Markdown and documentation assets
+  under `docs/`. Policy files run review checks. Legal files always get full CI.
+- `ts_only` runs `typescript` for skill guidance, skill links and the root
+  policy files `AGENTS.md`, `REVIEW.md`, `VERIFICATION.md` and `AUTOMATIONS.md`,
+  alone or with ordinary docs.
 - `ui_only` runs `typescript` and `rust-ui` for `ui-rs/` changes, optionally
   with guidance and docs. The UI job also runs the root architecture and cycle
   checks in this mode.
@@ -69,7 +71,8 @@ Cargo test or run executable before launch.
 | Module-cycle ratchet | `cargo gc nextest run -p workspace-architecture-check --run-ignored only` | No new or grown module cycle (needs cargo-modules 0.28.0) |
 | Bless a shrunk cycle baseline | `ARCHITECTURE_BLESS=1 cargo gc nextest run -p workspace-architecture-check --run-ignored only` | Rewrites `architecture/module-cycle-baseline.json`; refuses growth |
 | Dependency policy | `cargo deny check` | Advisories, licenses, bans, sources |
-| Workflow checks | `actionlint .github/workflows/ci.yml .github/workflows/release.yml` and `bun test scripts/tooling/select-ci-plan.test.ts scripts/tooling/ci-workflow.test.ts` | Workflow syntax, path classification, job routing, gate outcomes and dispatch guards |
+| Workflow lint | `actionlint .github/workflows/ci.yml` and separately `actionlint .github/workflows/release.yml` | CI must exit 0. Compare release diagnostics with the merge base and require zero new findings. |
+| Workflow tests | `bun test scripts/tooling/select-ci-plan.test.ts scripts/tooling/ci-workflow.test.ts` | Path classification, job routing, gate outcomes, dispatch guards and release tag propagation |
 | TypeScript tests | `bun test` | Tooling and verification-apparatus tests |
 | Review checks (judged R001–R003) | `node review/src/review-checks.ts --base <rev> --head <rev>` after `pnpm --dir review install --frozen-lockfile` | Nudges only; needs `OPENROUTER_API_KEY` for judged pieces |
 | Review apparatus | `pnpm --dir review run check`, `lint`, `format:check`, `test` | The runner itself, credential-free |

@@ -18,7 +18,11 @@ export function selectCiMode(event: string, changes: readonly ChangedPath[]): Ci
       mode = "ui_only";
       continue;
     }
-    if (path.startsWith(".agents/skills/") || path.startsWith(".claude/skills/")) {
+    if (
+      /^(?:AGENTS|REVIEW|VERIFICATION|AUTOMATIONS)\.md$/iu.test(path) ||
+      path.startsWith(".agents/skills/") ||
+      path.startsWith(".claude/skills/")
+    ) {
       if (/\.(?:rs|tsx?|js|json|ya?ml|toml|sh)$/iu.test(path)) return "full";
       if (!symlink && !/\.(?:md|txt)$/iu.test(path)) return "full";
       if (mode === "docs") mode = "ts_only";

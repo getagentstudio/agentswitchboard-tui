@@ -142,15 +142,17 @@ jobs:
             esac
           done < "$RUNNER_TEMP/libs"
       - name: Bind notices and verify the extracted release
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          bun run scripts/tooling/generate-release-notices.ts bundle
+          GITHUB_REF_NAME="$RELEASE_TAG" bun run scripts/tooling/generate-release-notices.ts bundle
           (cd bundle && find . -type f ! -name SHA512SUMS | sed 's|^./||' | LC_ALL=C sort | while IFS= read -r file; do shasum -a 512 "$file"; done > SHA512SUMS)
           COPYFILE_DISABLE=1 tar -C bundle -czf release.tar.gz .
           extract="$(mktemp -d "$RUNNER_TEMP/release.XXXXXX")"
           tar -xzf release.tar.gz -C "$extract"
           (cd "$extract" && shasum -a 512 -c SHA512SUMS)
-          bun run scripts/tooling/verify-release-licenses.ts --extracted "$extract" --manifest "$extract/licenses/distribution-manifest.json"
+          GITHUB_REF_NAME="$RELEASE_TAG" bun run scripts/tooling/verify-release-licenses.ts --extracted "$extract" --manifest "$extract/licenses/distribution-manifest.json"
           # Homebrew keeps all four siblings in libexec,
           # links the three public commands into bin, installs licenses in
           # prefix/licenses, and tests agstui --version.

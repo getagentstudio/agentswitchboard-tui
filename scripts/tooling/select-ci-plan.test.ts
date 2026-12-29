@@ -48,6 +48,19 @@ test("root markdown and documentation assets qualify, including non-ASCII paths"
   expect(modeFor(".claude/skills/example/notes.txt")).toBe("ts_only");
 });
 
+for (const policy of ["REVIEW.md", "AGENTS.md", "VERIFICATION.md", "AUTOMATIONS.md"]) {
+  test(`${policy} runs review checks alone and alongside ordinary docs`, () => {
+    expect([modeFor(policy), modeFor(doc, policy), modeFor(policy, doc)]).toEqual([
+      "ts_only",
+      "ts_only",
+      "ts_only",
+    ]);
+    expect(modeFor(ui, policy)).toBe("ui_only");
+    expect(modeFor(policy, "CLA.md")).toBe("full");
+    expect(modeFor(`docs/${policy}`)).toBe("docs");
+  });
+}
+
 test("legal, tooling, shared and unknown paths force full CI even in a mixed change", () => {
   for (const path of [
     "LICENSE",
