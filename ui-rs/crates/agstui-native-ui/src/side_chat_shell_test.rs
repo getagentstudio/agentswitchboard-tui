@@ -112,6 +112,7 @@ fn exercise(case: Case) {
     });
     let resume = crate::resume_report::ResumeReport::new(transport.clone(), None, None);
     let observed = calls.clone();
+    let connection = transport.clone();
     let parent = transport.read_chat(|_, _, _, _, _, target| target.unwrap().clone());
     let timer = clock.clone();
     let exercise = |tui: &Rc<opencode_tui::Tui>| {
@@ -346,6 +347,7 @@ fn exercise(case: Case) {
                     cx.app().defer(move |cx| key(cx.app(), "enter"));
                 }
                 64 if !screen.contains("Enter to reopen.")
+                    && connection.connection().live()
                     && observed.lock().unwrap().observations.len() >= 2 =>
                 {
                     assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(), "");

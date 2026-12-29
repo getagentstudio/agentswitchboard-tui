@@ -222,6 +222,7 @@ pub struct CentralPersonLinkClient<T: CentralEndpointTarget = PersonLinkUrl> {
     clock: Arc<dyn LinkClock>,
     grants: std::sync::Mutex<std::collections::BTreeMap<workspace_ids::MachineId, WorkspaceGrant>>,
     dial: Mutex<DialOwner<T>>,
+    recovered: tokio::sync::watch::Sender<()>,
 }
 
 pub(super) enum SendPhase {
@@ -229,6 +230,7 @@ pub(super) enum SendPhase {
     Attempted,
 }
 struct DialOwner<T> {
+    disconnected: bool,
     provider: Box<dyn PersonUpgradeCredentialProvider<T>>,
     socket: Option<(PersonSocket, LinkInstant)>,
     ledger: SpentBearerLedger,
@@ -237,6 +239,9 @@ struct DialOwner<T> {
 }
 
 impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
+    pub fn recoveries(&self) -> tokio::sync::watch::Receiver<()> {
+        self.recovered.subscribe()
+    }
     pub fn target(&self) -> &T {
         &self.url
     }
@@ -252,7 +257,9 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             issuer,
             clock,
             grants: Default::default(),
+            recovered: tokio::sync::watch::channel(()).0,
             dial: Mutex::new(DialOwner {
+                disconnected: false,
                 provider: settings.provider,
                 socket: None,
                 ledger: SpentBearerLedger::default(),
@@ -481,7 +488,7 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
                 let open = tokio::select! {
                     opened = Box::pin(self.dial_once(dial, &dial_stage)) => opened,
                     () = connect_limit => Err(PersonLinkError::DialTimedOut { stage: dial_stage.current() }),
-                }?;
+                }.inspect_err(|_|dial.disconnected=true)?;
                 (open, CALL_LIMIT)
             }
         };
@@ -493,6 +500,11 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         };
         if !outcome.as_ref().is_err_and(PersonLinkError::ends_socket) {
             dial.socket = Some((open, self.clock.now()));
+            if std::mem::take(&mut dial.disconnected) {
+                self.recovered.send_replace(());
+            }
+        } else {
+            dial.disconnected = true;
         }
         outcome
     }

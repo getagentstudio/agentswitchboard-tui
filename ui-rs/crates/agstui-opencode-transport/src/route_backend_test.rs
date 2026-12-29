@@ -46,6 +46,7 @@ pub struct Backend {
     pub expire_pin: AtomicBool,
     pub page_unavailable: AtomicBool,
     pub oversized_newest: AtomicBool,
+    pub large_assistant: bool,
     pub capability_ending: Option<&'static str>,
     pub page_calls: AtomicUsize,
     pub hold_page: AtomicBool,
@@ -200,7 +201,7 @@ impl GatewayBackendPort for Backend {
             if self.oversized_newest.load(Ordering::SeqCst) {
                 return Ok(ReadPageReply::MessageTooLarge {
                     target: args.target,
-                    needed_bytes: 550000,
+                    needed_bytes: 1_500_000,
                     limit_bytes: args.max_bytes,
                 });
             }
@@ -215,6 +216,22 @@ impl GatewayBackendPort for Backend {
             });
             if let Some(run) = self.router_run.lock().unwrap().as_ref() {
                 page["asOf"] = json!({"kind":"inMemoryRun","routerRunId":run,"event":"0"});
+            }
+            if self.large_assistant {
+                let items=(1..=30).map(|order|json!({
+                    "id":format!("a{order}"),"order":order.to_string(),"firstSeenAtMs":10,
+                    "body":{"kind":"assistant","group":{"id":"answer","order":"1"},
+                    "body":{"kind":"message","text":{"text":"x".repeat(30*1024),"cut":false}}}
+                })).collect::<Vec<_>>();
+                let bytes = serde_json::to_vec(&items).unwrap().len();
+                if bytes > usize::try_from(args.max_bytes).unwrap() {
+                    return Ok(ReadPageReply::MessageTooLarge {
+                        target: args.target,
+                        needed_bytes: bytes.try_into().unwrap(),
+                        limit_bytes: args.max_bytes,
+                    });
+                }
+                page["messages"] = json!([{"items":items}]);
             }
             let newest = self.newest_order.load(Ordering::SeqCst);
             if newest > 0 {

@@ -225,11 +225,23 @@ impl SwitchboardTransport {
             .model
             .as_ref()
             .and_then(|id| capabilities.models.iter().find(|m| m.id == *id));
-        if let (Some(mode), Some(model)) = (mode, model) {
-            let label = agstui_projection::SanitizedText::sanitize(&format!(
-                "Last known · {} · {}",
-                mode.name, model.name
-            ));
+        let awaiting_model = !local_change
+            && screen.selection.stale_choices.as_ref() == Some(target)
+            && screen.selection.last_known.contains_key(target)
+            && matches!(
+                capabilities.current.model.as_deref(),
+                None | Some("" | "default")
+            );
+        if awaiting_model {
+            // The reconnect snapshot has modes, but no model report yet. Keep the display only.
+            screen.selection.stale_choices = Some(target.clone());
+        } else if let Some(model) = model.filter(|m| m.id != "default") {
+            let reported = mode.map_or_else(
+                || model.name.clone(),
+                |m| format!("{} · {}", m.name, model.name),
+            );
+            let label =
+                agstui_projection::SanitizedText::sanitize(&format!("Last known · {reported}"));
             screen
                 .selection
                 .last_known
@@ -259,7 +271,8 @@ impl SwitchboardTransport {
         screen.selection.folder = capabilities.working_directory.clone();
         if let Some(a) = screen.attachment.as_mut().filter(|a| &a.target == target) {
             a.labels.agent = program(capabilities.agent_program).1;
-            if let Some(turn) = a.projection.running_turn_id()
+            if !awaiting_model
+                && let Some(turn) = a.projection.running_turn_id()
                 && a.labels.correct(turn, &capabilities)
             {
                 for message in a.projection.messages().iter().filter(|m| {

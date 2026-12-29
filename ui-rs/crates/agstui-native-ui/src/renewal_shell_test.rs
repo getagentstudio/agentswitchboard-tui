@@ -85,6 +85,13 @@ fn exercise(refused: bool, removed: bool, running: bool) {
             ui.app.on_headless_frame(move |cx, frame| {
                 let ui = weak.upgrade().unwrap();
                 let text = frame.text();
+                if !refused {
+                    assert!(!text.contains("Connection lost"), "{text}");
+                    assert!(!matches!(
+                        source.connection(),
+                        agstui_driving_core::ChatConnection::Lost { .. }
+                    ));
+                }
                 let draft = || {
                     ui.textarea
                         .borrow()
@@ -149,6 +156,7 @@ fn exercise(refused: bool, removed: bool, running: bool) {
                         }
                         clock.advance(Duration::from_secs(1));
                     } else if source.connection().live()
+                        && text.contains("Transcript ses_one")
                         && observations == count + 1
                         && (!text.contains("esc interrupt") && !text.contains("Ready"))
                     {
@@ -185,6 +193,9 @@ fn exercise(refused: bool, removed: bool, running: bool) {
                 }
                 if draft() != "send once" {
                     return;
+                }
+                if !refused {
+                    clock.advance(Duration::from_secs(270));
                 }
                 step += 1;
                 waiting = true;

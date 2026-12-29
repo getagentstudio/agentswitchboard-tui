@@ -425,13 +425,18 @@ impl QuestionForm {
         self.too_long = !answer.fits_limit();
         (!self.too_long).then_some(answer)
     }
+    pub fn would_submit(&self, fields: &[Field]) -> bool {
+        self.reviewing
+            || (Self::single(fields)
+                && (self.index + 1..fields.len()).all(|i| self.skipped(fields, i)))
+    }
     pub fn answer(&mut self, fields: &[Field]) -> Option<GatewayApprovalAnswer> {
         if fields.is_empty() {
             return None;
         }
         let answer = self.validate(fields)?;
         let next = (self.index + 1..fields.len()).find(|&i| !self.skipped(fields, i));
-        if self.reviewing || (next.is_none() && Self::single(fields)) {
+        if self.would_submit(fields) {
             return Some(GatewayApprovalAnswer::Question { answer });
         }
         if let Some(next) = next {

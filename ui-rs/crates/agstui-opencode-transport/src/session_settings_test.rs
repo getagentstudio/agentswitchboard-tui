@@ -574,3 +574,26 @@ mod mode_change;
 
 #[path = "project_history_test.rs"]
 mod project_history;
+
+#[tokio::test]
+async fn reconnect_with_a_partial_catalog_keeps_the_last_label_until_a_real_report() {
+    let (t, backend) = setup_with_backend(driver());
+    open(&t).await;
+    let caps = backend.catalog.clone().unwrap();
+    let mut screen = t.lock();
+    let target = screen.focused.clone().unwrap();
+    t.install_choices(&mut screen, &target, caps.clone(), false);
+    screen.selection.stale_choices = Some(target.clone());
+    for placeholder in [None, Some("default".into())] {
+        let mut cold = caps.clone();
+        cold.current.model = placeholder;
+        t.install_choices(&mut screen, &target, cold, false);
+        assert_eq!(screen.selection.stale_choices.as_ref(), Some(&target));
+        assert_eq!(
+            screen.selection.last_known[&target],
+            "Last known · Code · A"
+        );
+    }
+    t.install_choices(&mut screen, &target, caps, false);
+    assert!(screen.selection.stale_choices.is_none());
+}

@@ -367,7 +367,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             if calls.oversized_newest {
                 return tab_json(
                     rpc,
-                    json!({"kind":"messageTooLarge","target":args["target"],"neededBytes":550000,"limitBytes":409600}),
+                    json!({"kind":"messageTooLarge","target":args["target"],"neededBytes":1500000,"limitBytes":1310720}),
                 );
             }
             let text = format!("Transcript {}", session());

@@ -198,7 +198,7 @@ fn run(case: Case) {
                     &["g", "o", "enter"]
                 }
                 1 if home && arrived.get() == BOTH => &["g", "o", "enter"],
-                2 if case == Case::Deadline => {
+                2 if case == Case::Deadline && screen.contains(waiting) => {
                     assert!(screen.contains(waiting));
                     timer.advance(std::time::Duration::from_secs(15));
                     phase = 3;

@@ -1,0 +1,37 @@
+use super::*;
+use agentstudio_link_wire::{FollowEnd, TicketRefusalReason};
+#[test]
+fn failures_wake_only_the_admitted_link_and_bursts_are_bounded() {
+    let clock = Arc::new(agentstudio_link_quiche::ManualLinkClock::at_unix_ms(1000));
+    let (sender, mut rx) = mpsc::channel(1);
+    let mut wake = RefreshWake {
+        sender,
+        clock: clock.clone(),
+        next: None,
+    };
+    let id = ConnectionNumber(2);
+    let refusal = |connection| GatewayOutput::WorkspaceTicketRefused {
+        connection,
+        reason: TicketRefusalReason::AuthorityUnavailable,
+    };
+    wake.observe(id, &refusal(ConnectionNumber(1)));
+    wake.observe(id, &GatewayOutput::FollowEnded(FollowEnd::Continue));
+    assert!(rx.try_recv().is_err());
+    for signal in [
+        GatewayOutput::FollowEnded(FollowEnd::Stop),
+        GatewayOutput::FollowEnded(FollowEnd::NotAdmitted),
+        GatewayOutput::PageEnded {
+            request: agentstudio_link_wire::RequestId(7),
+            end: agentstudio_link_wire::PageEnd::Refused {
+                reason: agentstudio_link_wire::PageRefusalReason::NotAdmitted,
+            },
+        },
+        refusal(id),
+    ] {
+        wake.observe(id, &signal);
+        rx.try_recv().unwrap();
+        wake.observe(id, &signal);
+        assert!(rx.try_recv().is_err());
+        clock.advance(super::super::person_link_ticket_refresh::RETRY_AFTER);
+    }
+}

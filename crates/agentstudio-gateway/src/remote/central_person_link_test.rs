@@ -139,7 +139,7 @@ impl tokio_tungstenite::tungstenite::handshake::server::Callback for CheckUpgrad
         let mut seen = seen.lock().map_err(|_| ErrorResponse::new(None))?;
         let mut expected = format!("{LINK_SUBPROTOCOL}, bearer.{token}");
         if after != AfterReply::KeepOpen && !seen.is_empty() {
-            expected.push_str(".1");
+            expected.push_str(&format!(".{}", seen.len()));
         }
         if header(SEC_WEBSOCKET_PROTOCOL).map(HeaderValue::as_bytes) != Some(expected.as_bytes()) {
             let mut refusal = ErrorResponse::new(None);

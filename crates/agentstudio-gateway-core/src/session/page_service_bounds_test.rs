@@ -243,3 +243,27 @@ fn a_hit_from_another_history_expires_instead_of_opening() {
     };
     assert_eq!(page.hit_depth, Some(4));
 }
+
+#[test]
+fn newest_assembles_nine_hundred_kib_but_never_splits_a_group_to_fit() {
+    let budget = 1280 * 1024;
+    assert!(u64::from(budget) <= ReadLimits::CANDIDATE.page_bytes);
+    for count in [30, 50] {
+        let text = "a".repeat(30 * 1024);
+        let messages = (1..=count)
+            .map(|n| assistant_item(&format!("a{n}"), n, "group", 1, &text))
+            .collect();
+        let result = read_with(&service(messages), PageSelector::Newest, 60, budget);
+        if count == 30 {
+            let ReadPageReply::Ok { page, .. } = result else {
+                panic!("whole group refused")
+            };
+            assert_eq!(page.messages.len(), 1);
+            assert_eq!(page.messages[0].items.len(), 30);
+        } else {
+            assert!(
+                matches!(result,ReadPageReply::MessageTooLarge{needed_bytes,limit_bytes,..} if needed_bytes>limit_bytes)
+            );
+        }
+    }
+}

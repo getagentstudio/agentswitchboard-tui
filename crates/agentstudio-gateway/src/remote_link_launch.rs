@@ -280,6 +280,8 @@ pub(crate) async fn serve_remote_link(
                     ),
                 );
             let (refresh_now, refresh_rings) = mpsc::channel(1);
+            let mut renewal = link.renewal;
+            renewal.reloads = Some(refresh_rings);
             let (reload_tx, reload_rx) =
                 watch::channel::<PendingProvider>(std::sync::Mutex::new(None));
             let reloader = OwnedTask(tokio::spawn(run_central_bearer_reloader(
@@ -290,13 +292,13 @@ pub(crate) async fn serve_remote_link(
             )));
             let workspace_ids = reader.scope.workspace_ids.clone();
             let refreshing = keep_link_ticket_fresh(
-                link.renewal,
+                renewal,
                 reader.client,
                 diagnostics.clone(),
                 clock.clone(),
                 reader.scope,
                 reader.expires_at_ms,
-                refresh_rings,
+                link.refresh_requests,
             );
             TicketMode::Central(CentralRefresh {
                 url: reader.url,

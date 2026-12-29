@@ -3,7 +3,7 @@ use super::{ProjectionLimits, ProjectionLimitsError as Error};
 fn limits_validate_each_bound_before_open() {
     assert_eq!(
         ProjectionLimits::default(),
-        ProjectionLimits::new(400, 4 * 1024 * 1024, 60, 400 * 1024, 600, 256 * 1024).unwrap()
+        ProjectionLimits::new(400, 4 * 1024 * 1024, 60, 1280 * 1024, 600, 256 * 1024).unwrap()
     );
     for ((messages, bytes, page, cap, search, live), error) in [
         ((0, 10, 1, 1, 1, 1024), Error::ZeroRetainedMessages),

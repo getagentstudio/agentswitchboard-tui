@@ -122,7 +122,10 @@ impl SwitchboardTransport {
                 .attachment
                 .as_ref()
                 .filter(|a| {
-                    !state.connection.live()
+                    matches!(
+                        state.connection,
+                        agstui_driving_core::ChatConnection::Lost { .. }
+                    ) || a.projection.observation_lost()
                         || (a.projection.snapshot_received()
                             && a.projection.running_turn_id().is_none())
                 })

@@ -131,7 +131,14 @@ fn exercise(ending: Ending) {
                 let screen = frame.text();
                 let keys: &[&str] = match phase {
                     0 if screen.contains("Native test") => &["enter"],
-                    1 if screen.contains("Claude · Code") && screen.contains("Sonnet 4") => {
+                    // Advancing the settings clock must not expire the independent startup approval read.
+                    1 if screen.contains("Claude · Code")
+                        && screen.contains("Sonnet 4")
+                        && agstui_switchboard_plugin::PluginHandle::for_window()
+                            .and_then(|handle| handle.picker_snapshot().active)
+                            .and_then(|chat| chat.approvals)
+                            .is_some_and(|slot| slot.fresh_items().is_some()) =>
+                    {
                         assert!(
                             ui.local
                                 .agents()

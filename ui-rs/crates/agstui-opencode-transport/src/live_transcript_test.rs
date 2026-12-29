@@ -504,3 +504,31 @@ async fn unreported_assistant_usage_is_absent() {
     assert!(row["data"].get("tokens").is_none() && row["data"].get("cost").is_none());
     assert_eq!(row["data"]["type"], "assistant");
 }
+
+#[tokio::test]
+async fn newest_large_answer_renders_all_parts_then_a_hard_refusal_keeps_the_previous_cut() {
+    let (transport, backend) = super::super::setup_with_backend(Backend {
+        large_assistant: true,
+        ..Default::default()
+    });
+    assert!(transport.refresh_sessions().await);
+    assert!(transport.open_session("ses_demo").await);
+    let content = |page: &Value| {
+        let rows = page["data"].as_array().unwrap();
+        let answer = rows.iter().find(|row| row["type"] == "assistant").unwrap();
+        let parts = answer["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 30);
+        for part in parts {
+            assert_eq!(part["text"].as_str().unwrap(), "x".repeat(30 * 1024));
+        }
+    };
+    let first = get(&transport, PAGE).await;
+    content(&first);
+    backend.oversized_newest.store(true, Ordering::SeqCst);
+    let refused = get(&transport, PAGE).await;
+    assert_eq!(
+        refused["data"][0]["text"],
+        "The newest message is too large to show here."
+    );
+    content(&refused);
+}

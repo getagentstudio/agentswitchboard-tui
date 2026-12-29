@@ -106,6 +106,7 @@ async fn a_fresh_ticket_is_presented_when_its_refresh_comes_due_and_again_when_a
         START_MS + 300_000,
         asked,
         RenewalLink {
+            reloads: None,
             events,
             present: Box::new(move |ticket: WorkspaceTicketBytes| {
                 let _ = presented.try_send(ticket);
@@ -175,6 +176,7 @@ async fn a_ticket_that_is_already_due_waits_the_retry_delay_instead_of_asking_ag
         START_MS - 1,
         asked,
         RenewalLink {
+            reloads: None,
             events,
             present: Box::new(move |ticket: WorkspaceTicketBytes| {
                 let _ = presented.try_send(ticket);
@@ -207,4 +209,68 @@ async fn a_ticket_that_is_already_due_waits_the_retry_delay_instead_of_asking_ag
     );
     assert_eq!(calls_short_of_delay, 1);
     assert_eq!(central.calls().len(), 2);
+}
+
+#[cfg(feature = "staged-authority")]
+#[tokio::test]
+async fn reconnect_presents_a_new_ticket_without_advancing_to_ordinary_renewal() {
+    let clock = ManualLinkClock::at_unix_ms(START_MS);
+    let central = FakePersonCentral::start(
+        answers(START_MS + 300_000, None),
+        Some(crate::remote::central_person_link::LINK_SUBPROTOCOL),
+        AfterReply::Close,
+    )
+    .await;
+    let client = Arc::new(crate::desktop_central_transport::desktop_client(
+        central.settings(),
+        Arc::new(clock.clone()),
+    ));
+    let machine = MACHINE.parse().unwrap();
+    let original = bounded(
+        "original ticket",
+        client.issue_machine_capability_ticket(machine, None),
+    )
+    .await
+    .unwrap();
+    let (_ask, asked) = mpsc::channel(1);
+    let (presented, mut seen) = mpsc::unbounded_channel();
+    let (answers, events) = mpsc::unbounded_channel();
+    let worker = keep_ticket_fresh(
+        client.clone(),
+        Arc::new(crate::desktop_diagnostics::StderrDiagnosticSink),
+        Arc::new(clock),
+        TicketScope {
+            machine_id: MACHINE.parse().unwrap(),
+            workspace_ids: None,
+        },
+        original.expires_at_ms,
+        asked,
+        RenewalLink {
+            reloads: None,
+            events,
+            present: Box::new(move |ticket| {
+                presented.send(ticket).unwrap();
+                answers.send(RenewalEvent::Answer(Ok(()))).unwrap();
+            }),
+        },
+    );
+    tokio::pin!(worker);
+    assert!(futures_util::poll!(&mut worker).is_pending());
+    assert!(seen.try_recv().is_err());
+    bounded(
+        "reconnect on directory read",
+        client.list_person_sessions(None),
+    )
+    .await
+    .unwrap();
+    let fresh = bounded("present after reconnect", async {
+        tokio::select! {
+            ()=&mut worker=>panic!("worker ended"), ticket=seen.recv()=>ticket.unwrap(),
+        }
+    })
+    .await;
+    assert_eq!(fresh.as_bytes(), b"ticket-2");
+    assert!(futures_util::poll!(&mut worker).is_pending());
+    assert!(seen.try_recv().is_err());
+    assert_eq!(central.calls().len(), 3);
 }

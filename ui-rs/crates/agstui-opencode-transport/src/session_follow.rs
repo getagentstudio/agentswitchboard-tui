@@ -14,6 +14,7 @@ impl SwitchboardTransport {
         while updates.changed().await.is_ok() {
             let mut next = updates.borrow_and_update().clone();
             let mut pause = 1;
+            let mut renewing = false;
             while let Some((generation, target)) = next.take() {
                 // A baseline alone is not a stable connection. A peer may
                 // accept every follow and immediately close it again.
@@ -21,15 +22,21 @@ impl SwitchboardTransport {
                 let Some(retrying) = self.may_follow(generation, &target) else {
                     break;
                 };
-                tokio::select! {
+                let silent = std::mem::take(&mut renewing);
+                let stopped = tokio::select! {
                     biased;
                     _ = updates.changed() => {
                         next = updates.borrow_and_update().clone();
                         pause = 1;
                         continue;
                     }
-                    _ = self.observe_session(generation, target.clone(), retrying, &mut live_since) => {},
+                    result = self.observe_session(generation, target.clone(), retrying, silent, &mut live_since) => result.unwrap_or(false),
                 };
+                if stopped && self.may_follow(generation, &target) == Some(false) {
+                    renewing = true;
+                    next = Some((generation, target));
+                    continue;
+                }
                 let Some(_) = self.may_follow(generation, &target) else {
                     break;
                 };
@@ -39,7 +46,7 @@ impl SwitchboardTransport {
                 ) {
                     self.apply_event(generation, Event::Ended(EndReason::Lost))?;
                 }
-                if !retrying
+                if (!retrying && !silent)
                     || live_since.is_some_and(|start| {
                         self.clock.now() >= start.after(Duration::from_secs(30))
                     })
@@ -97,28 +104,47 @@ impl SwitchboardTransport {
         generation: u64,
         target: SessionRef,
         retrying: bool,
+        silent: bool,
         live_since: &mut Option<agentstudio_link_core::LinkInstant>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         self.check_membership(generation, &target).await?;
-        let mut stream = run_with_budget(
-            self.clock.as_ref(),
-            METADATA_CALL_BUDGET,
-            self.backend.observe(target.clone()),
-        )
-        .await
-        .map_err(|e| {
-            self.note_follow_failure(generation, &e);
-            e.to_string()
-        })?;
-
-        // The subscription owns this reader. Switching sessions or losing
-        // the stream drops its in-flight request along with the follow.
-        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
-        if retrying {
-            self.restore_follow(generation, &target, &mut stream, &wake)
-                .await?;
+        if silent {
+            let mut state = self.lock();
+            if state.generation != generation || !state.connection.live() {
+                return Err("renewal superseded".into());
+            }
+            state.connection.returning(self.clock.now_unix_ms());
+            drop(state);
+            self.notify_change();
         }
-        *live_since = Some(self.clock.now());
+        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+        let subscribe = async {
+            let mut stream = run_with_budget(
+                self.clock.as_ref(),
+                METADATA_CALL_BUDGET,
+                self.backend.observe(target.clone()),
+            )
+            .await
+            .map_err(|e| {
+                self.note_follow_failure(generation, &e);
+                e.to_string()
+            })?;
+
+            if retrying || silent {
+                self.restore_follow(generation, &target, &mut stream, &wake)
+                    .await?;
+            }
+            Ok::<_, String>(stream)
+        };
+        let mut stream = if silent {
+            let until = self.clock.now().after(Duration::from_secs(2));
+            tokio::select! {biased; ()=self.clock.sleep_until(until)=>return Err("renewal timed out".into()), result=subscribe=>result?}
+        } else {
+            subscribe.await?
+        };
+        let started = self.clock.now();
+        *live_since = Some(started);
+        let mut established = retrying || silent;
         let reader = self.follow_approvals(generation, &wake);
         tokio::pin!(reader);
         while let Some(item) = tokio::select! {
@@ -130,7 +156,9 @@ impl SwitchboardTransport {
                 self.note_follow_failure(generation, &e);
                 e.to_string()
             })? {
-                gap @ Event::Gap { .. } => return self.apply_event(generation, gap),
+                gap @ Event::Gap { .. } => {
+                    return self.apply_event(generation, gap).map(|()| false);
+                }
                 Event::Result { epoch, records, .. } => {
                     for record in records {
                         self.apply_event(
@@ -144,15 +172,27 @@ impl SwitchboardTransport {
                             },
                         )?;
                     }
-                    return self.apply_event(generation, Event::Ended(EndReason::Completed));
+                    return self
+                        .apply_event(generation, Event::Ended(EndReason::Completed))
+                        .map(|()| false);
+                }
+                Event::Ended(EndReason::Stop)
+                    if established
+                        && (!silent
+                            || self.clock.now() >= started.after(Duration::from_secs(2))) =>
+                {
+                    return Ok(true);
                 }
                 Event::Ended(reason) => {
                     if !matches!(reason, EndReason::Lost | EndReason::NotAdmitted) {
                         self.apply_event(generation, Event::Ended(EndReason::Lost))?;
                     }
-                    return self.apply_event(generation, Event::Ended(reason));
+                    return self
+                        .apply_event(generation, Event::Ended(reason))
+                        .map(|()| false);
                 }
                 Event::SnapshotEnd(cursor) => {
+                    established = true;
                     self.apply_event(generation, Event::SnapshotEnd(cursor))?;
                     let mut state = self.lock();
                     if state.generation == generation
@@ -175,6 +215,6 @@ impl SwitchboardTransport {
                 }
             }
         }
-        Ok(())
+        Ok(false)
     }
 }
