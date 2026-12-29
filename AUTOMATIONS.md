@@ -36,14 +36,24 @@ The addition time cannot be in the future. Expiry must follow it by at most
 14 days. Every non-docs plan rejects malformed, duplicate, future-dated or
 expired entries. Remove or fix them before retrying.
 
-Core safety and invariant tests must stay blocking. The
-[validator](scripts/tooling/validate-flake-quarantine.ts) rejects all tests in
-`agentstudio-link-quiche`, `agentstudio-link-core`, `agentstudio-gateway`,
-`agentstudio-gateway-core` and `workspace-architecture-check`. In every crate
-it also rejects protected test name segments regardless of case. These cover
-lost messages, delivery and receipts, stop and interrupt handling, approvals,
-sign-in and authentication, security and key custody, store upgrades,
-migrations and recovery.
+The [validator](scripts/tooling/validate-flake-quarantine.ts) permits quarantine
+only for these workspace and crate pairs.
+
+| Workspace | Eligible crates |
+| --- | --- |
+| `root` | `agstui-projection`, `agstui-driving-core` |
+| `ui-rs` | `agstui-native-ui`, `agstui-opencode-transport` |
+
+A workspace mismatch fails validation. All other crates stay protected by
+default, including newly added crates, `local-peer-auth`, `agstui-launcher`
+and the daemon, broker, gateway, link, plugin, test support and architecture crates.
+
+Even in eligible crates, core safety and invariant tests must stay blocking.
+The validator matches whole test name segments regardless of case, including
+listed inflections such as `cancels`, `authenticated`, `receipts` and `persisted`.
+Protected terms cover lost messages and delivery, stop and interrupt handling,
+approvals, sign-in and authentication, security and key custody, store upgrades,
+migrations and recovery. Use the in-binary test path without the crate prefix.
 
 Each workspace excludes only validated crate and test pairs from its blocking
 suite and runs them separately with visible warnings. Feature-specific runs remain

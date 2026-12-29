@@ -231,7 +231,7 @@ test("warm plan emits only the active workspace's filters at the injected time",
   const fixture = {
     id: "ui-01",
     workspace: "ui-rs",
-    crate: "adapter",
+    crate: "agstui-native-ui",
     test: "view::draw",
     reason: "Intermittent draw failure",
     cause: "cause unknown, being looked at",
@@ -255,7 +255,7 @@ test("warm plan emits only the active workspace's filters at the injected time",
     "run_rust_ui=true",
     "quarantine_root_exclude=",
     "quarantine_root_include=",
-    "quarantine_ui_exclude=not ((package(=adapter) & test(=view::draw)))",
-    "quarantine_ui_include=(package(=adapter) & test(=view::draw))",
+    "quarantine_ui_exclude=not ((package(=agstui-native-ui) & test(=view::draw)))",
+    "quarantine_ui_include=(package(=agstui-native-ui) & test(=view::draw))",
   ]);
 });

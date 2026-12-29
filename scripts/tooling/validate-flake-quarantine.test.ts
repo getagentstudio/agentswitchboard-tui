@@ -12,7 +12,7 @@ import {
 const entry = {
   id: "root-01",
   workspace: "root",
-  crate: "gateway",
+  crate: "agstui-projection",
   test: "link::connect",
   reason: "Reconnect sometimes loses the first frame",
   cause: "The view may render before the initial frame arrives",
@@ -92,16 +92,141 @@ test("rejects unsafe identifiers, invalid approvals, dates and unrelated issues"
   }
 });
 
-test("protected crates cannot quarantine even ordinary rendering tests", () => {
-  for (const crate of [
-    "agentstudio-link-quiche",
+test("non-finite clocks invalidate empty and populated registries", () => {
+  for (const clock of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    for (const entries of [[], [entry]]) {
+      expect(() => validateFlakeQuarantine({ version: 1, entries }, clock)).toThrow(
+        "Invalid clock",
+      );
+    }
+  }
+});
+
+test("peer authentication tests stay blocking regardless of their names", () => {
+  for (const name of [
+    "reject_nonregular_writable_and_symlink",
+    "same_uid_is_insufficient_without_code_identity",
+  ]) {
+    expect(() => validateEntries({ ...entry, crate: "local-peer-auth", test: name })).toThrow(
+      /local-peer-auth.*protected/,
+    );
+  }
+});
+
+test("only explicitly eligible workspace and crate pairs can quarantine tests", () => {
+  const protectedRoot = [
+    "agstui-launcher",
+    "agentstudio-daemon",
+    "agentstudio-router-broker",
+    "agentstudio-link-wire",
     "agentstudio-link-core",
+    "agentstudio-link-quiche",
+    "agentstudio-gateway-contract",
     "agentstudio-gateway",
     "agentstudio-gateway-core",
+    "agentstudio-test-support",
     "workspace-architecture-check",
+    "agstui-native-ui",
+    "agstui-opencode-transport",
+    "future-security-crate",
+  ];
+  const protectedUi = [
+    "agstui-switchboard-plugin",
+    "agstui-projection",
+    "agstui-driving-core",
+    "future-security-crate",
+  ];
+  for (const [workspace, crates] of [
+    ["root", protectedRoot],
+    ["ui-rs", protectedUi],
+  ] as const) {
+    for (const crate of crates) {
+      expect(() => validateEntries({ ...entry, workspace, crate, test: "view::draw" })).toThrow(
+        `crate ${crate} in workspace ${workspace} is protected`,
+      );
+    }
+  }
+});
+
+test("held prompt cancellation stays blocking in an eligible UI crate", () => {
+  for (const name of [
+    "shell_assembly::tests::home_lists::held_prompt::dialog_cancels_home_hold",
+    "shell_assembly::tests::home_lists::held_prompt::dialog_cancels_session_hold",
   ]) {
-    expect(() => validateEntries({ ...entry, crate, test: "view::draw" })).toThrow(
-      /protected crate/,
+    expect(() =>
+      validateEntries({ ...entry, workspace: "ui-rs", crate: "agstui-native-ui", test: name }),
+    ).toThrow(/protected test segment cancels/);
+  }
+});
+
+test("inflected safety segments stay blocking in eligible crates", () => {
+  for (const token of [
+    "authentication",
+    "authenticated",
+    "authenticate",
+    "authenticating",
+    "authorized",
+    "authorizing",
+    "cancels",
+    "canceled",
+    "cancelled",
+    "canceling",
+    "cancelling",
+    "cancellation",
+    "stops",
+    "stopped",
+    "stopping",
+    "interrupts",
+    "interrupted",
+    "interrupting",
+    "interruption",
+    "aborts",
+    "aborted",
+    "aborting",
+    "revokes",
+    "revoked",
+    "revoking",
+    "receipts",
+    "approve",
+    "approves",
+    "approved",
+    "approving",
+    "permissions",
+    "persists",
+    "persisted",
+    "persisting",
+    "persistence",
+    "secrets",
+    "refusals",
+    "lost_messages",
+    "message_deliveries",
+    "outboxes",
+    "durability",
+    "migrate",
+    "migrated",
+    "migrating",
+    "upgraded",
+    "upgrading",
+    "rollbacks",
+    "schemas",
+    "corrupted",
+    "corruption",
+    "recover",
+    "recovered",
+    "recovering",
+    "reopens",
+    "reopened",
+    "reopening",
+    "passkeys",
+    "mlkem",
+    "ml_kem",
+    "mtls",
+    "pins",
+    "pinned",
+    "pinning",
+  ]) {
+    expect(() => validateEntries({ ...entry, test: `tests::${token}_case` })).toThrow(
+      `protected test segment ${token}`,
     );
   }
 });
@@ -166,8 +291,8 @@ test("safety segments stay blocking across case and separator variations", () =>
 
 test("UI layout names remain eligible when only substrings resemble safety tokens", () => {
   for (const name of [
-    "agstui-native-ui::shell_assembly::tests::home_lists::home_navigation::home_start_mode::refused_plan_returns_to_auto_with_the_draft",
-    "agstui-native-ui::dialog_layout::tests::wrapping_keeps_words",
+    "shell_assembly::tests::home_lists::home_navigation::home_start_mode::refused_plan_returns_to_auto_with_the_draft",
+    "dialog_layout::tests::wrapping_keeps_words",
   ]) {
     const ui = {
       ...entry,
@@ -181,7 +306,9 @@ test("UI layout names remain eligible when only substrings resemble safety token
 });
 
 test("IDs are global, test identity is scoped to workspace and crate", () => {
-  expect(() => validateEntries(entry, { ...entry, workspace: "ui-rs" })).toThrow(/duplicate id/i);
+  expect(() =>
+    validateEntries(entry, { ...entry, workspace: "ui-rs", crate: "agstui-native-ui" }),
+  ).toThrow(/duplicate id/i);
   expect(() => validateEntries(entry, { ...entry, id: "other" })).toThrow(/duplicate test/i);
 });
 
@@ -189,12 +316,14 @@ test("filters match exact pairs in crate then test order within one workspace", 
   const ui = {
     ...entry,
     id: "ui-01",
+    crate: "agstui-opencode-transport",
     workspace: "ui-rs",
     issueUrl: "https://linear.app/tui/issue/CI-42",
   };
   const earlier = { ...entry, id: "root-02", test: "dialog::start" };
-  const single = "(package(=gateway) & test(=link::connect))";
-  const pair = "(package(=gateway) & test(=dialog::start)) | " + single;
+  const single = "(package(=agstui-projection) & test(=link::connect))";
+  const uiFilter = "(package(=agstui-opencode-transport) & test(=link::connect))";
+  const pair = "(package(=agstui-projection) & test(=dialog::start)) | " + single;
   for (const workspace of ["root", "ui-rs"] as const) {
     expect(buildNextestIncludeFilter([], workspace)).toBe("");
     expect(buildNextestExcludeFilter([], workspace)).toBe("");
@@ -202,11 +331,16 @@ test("filters match exact pairs in crate then test order within one workspace", 
   const entries = validateEntries(entry, ui, earlier);
   expect(buildNextestIncludeFilter(entries, "root")).toBe(pair);
   expect(buildNextestExcludeFilter(entries, "root")).toBe(`not (${pair})`);
-  expect(buildNextestIncludeFilter(entries, "ui-rs")).toBe(single);
-  expect(buildNextestExcludeFilter(entries, "ui-rs")).toBe(`not (${single})`);
-  const other = validateEntries(entry, { ...entry, id: "abc", crate: "adapter", test: "zzz" });
+  expect(buildNextestIncludeFilter(entries, "ui-rs")).toBe(uiFilter);
+  expect(buildNextestExcludeFilter(entries, "ui-rs")).toBe(`not (${uiFilter})`);
+  const other = validateEntries(entry, {
+    ...entry,
+    id: "abc",
+    crate: "agstui-driving-core",
+    test: "zzz",
+  });
   expect(buildNextestIncludeFilter(other, "root")).toBe(
-    `(package(=adapter) & test(=zzz)) | ${single}`,
+    `(package(=agstui-driving-core) & test(=zzz)) | ${single}`,
   );
   expect(buildNextestExcludeFilter(other, "ui-rs")).toBe("");
 });
