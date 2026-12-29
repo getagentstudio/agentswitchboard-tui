@@ -72,10 +72,17 @@ The `ci-${{ github.ref }}` concurrency group uses
 cancel older runs for the same PR. A push to `main` lets the running workflow
 finish saving its caches.
 
-CI sets `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`. Each
-Rust job uses its own GitHub cache through `mbx`. Only successful pushes to
-`main` can save Rust caches. The gateway variants live in `$RUNNER_TEMP`
-outside the cached build tree.
+CI sets `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`.
+`MBX_RESTORE_HARDLINK=0` and `MBX_STORE_HARDLINK=0` disable hardlinks on
+restore and save. Each Rust job uses its own GitHub cache through `mbx` with
+`cache-generation: v2`, `incremental: "false"` and `compiler-warm: "false"`.
+Only successful Rust jobs on pushes to `main` can save Rust caches. The
+gateway variants live in `$RUNNER_TEMP` outside the cached build tree.
+
+On pushes to `main`, once the plan and all three Rust jobs succeed,
+`prune-caches` deletes superseded caches on `refs/heads/main` and checks the
+10 GB repository budget across all refs. PR caches count toward the budget
+and remain untouched. CI Gate does not wait for pruning.
 
 Signed Apple Silicon journeys still require local proof through
 `verify-agentswitchboard-tui`. The separate macOS release workflow runs
@@ -89,6 +96,7 @@ only by manual dispatch in the `production` environment, without shared caches.
 | `ci.yml` · `typescript` | All except `docs` and `cache_warm` | Frozen root Bun install, quarantine validation, `bun test` for verification and tooling, and credential-free review checks with pnpm. | Failed step names the suite | `review-agentswitchboard-tui`, `sunstack-review-checks` |
 | `ci.yml` · `rust-ui` | `ui_only`, `full` and `cache_warm` | All modes stage OpenTUI, format, check `agstui-switchboard-plugin` independently of workspace features and run Clippy. `cache_warm` compiles UI tests without running them. `ui_only` and `full` run the tests, verify release licenses and the tree-sitter-hcl pin, and run cargo deny. `ui_only` also runs root architecture and cycle checks. | Failed build, test, pin or dependency check | `review-agentswitchboard-tui` |
 | `ci.yml` · `ci-gate` | Always | Requires a successful plan, consistent flags and success for every selected job. Others may succeed or skip. | Invalid plan, required skip, failure or cancellation | `debug-investigation` |
+| `ci.yml` · `prune-caches` | Push to `main` after Rust cache writers succeed | Logs the plan before deleting superseded main caches by ID, then checks repository usage. | Invalid inventory, ambiguous saves, GitHub CLI failure or usage above 10 GB | `debug-investigation` |
 | `release.yml` · `release` | Manual dispatch on a version tag, or on `main` with a tag input | Checks the exact tag and, for an input, ancestry on `main`. Builds, signs and verifies the macOS archive. | Failed validation, signing or archive step | `verify-agentswitchboard-tui` |
 
 ## Local commands
@@ -117,7 +125,8 @@ Cargo test or run executable before launch.
 | Dependency policy | `cargo deny check` | Advisories, licenses, bans, sources |
 | Workflow lint | `actionlint .github/workflows/ci.yml` and separately `actionlint .github/workflows/release.yml` | CI must exit 0. Compare release diagnostics with the merge base and require zero new findings. |
 | Quarantine validation | `bun run scripts/tooling/validate-flake-quarantine.ts` | Checks schema, uniqueness and expiry. Use `--print-filter root` or `--print-include-filter ui-rs` to inspect Nextest filters. |
-| Workflow tests | `bun test scripts/tooling/select-ci-plan.test.ts scripts/tooling/ci-workflow.test.ts scripts/tooling/validate-flake-quarantine.test.ts` | Path classification, job routing, gate outcomes, dispatch guards and release tag propagation |
+| Workflow tests | `bun test scripts/tooling/select-ci-plan.test.ts scripts/tooling/ci-workflow.test.ts scripts/tooling/validate-flake-quarantine.test.ts scripts/tooling/prune-main-caches.test.ts` | Path classification, job routing, gate outcomes, cache pruning and budget, dispatch guards and release tag propagation |
+| Preview cache pruning | `bun run scripts/tooling/prune-main-caches.ts --plan <utc-timestamp>` | Reads cache inventory JSON from stdin and prints the plan using the first writer's start time. Makes no GitHub calls. |
 | TypeScript tests | `bun test` | Tooling and verification-apparatus tests |
 | Review checks (judged R001–R003) | `node review/src/review-checks.ts --base <rev> --head <rev>` after `pnpm --dir review install --frozen-lockfile` | Nudges only; needs `OPENROUTER_API_KEY` for judged pieces |
 | Review apparatus | `pnpm --dir review run check`, `lint`, `format:check`, `test` | The runner itself, credential-free |
