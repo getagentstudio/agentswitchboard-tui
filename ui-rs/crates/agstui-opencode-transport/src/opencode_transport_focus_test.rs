@@ -7,6 +7,9 @@ use agentstudio_gateway_contract::local_approval_wire::{
 use agstui_driving_core::DecisionKey;
 use futures_util::{FutureExt, StreamExt};
 
+#[path = "home_focus_test.rs"]
+mod home_focus;
+
 #[tokio::test]
 async fn foreground_reads_wait_for_explicit_focus_without_redirecting_background_reads() {
     let (transport, backend) = setup_with_backend(Backend {
@@ -131,7 +134,13 @@ async fn second_pane_catches_up_to_the_shared_gateway_switch() {
     let (t, backend) = setup();
     backend.gateway_switch.store(2, Ordering::SeqCst);
     get(&t, "session").await;
-    assert_eq!(t.focus("ses_demo").await.unwrap().status, 200);
+    assert_eq!(
+        t.focus("ses_demo", &t.begin_focus_navigation("ses_demo"))
+            .await
+            .unwrap()
+            .status,
+        200
+    );
     assert_eq!(*backend.focus_numbers.lock().unwrap(), [1, 3]);
     assert_eq!(t.lock().focused.as_ref().unwrap().session_id, "ses_demo");
 }
@@ -143,7 +152,13 @@ async fn focus_catchup_is_bounded_and_does_not_retry_transport_errors() {
         backend.fail_focus.store(failed, Ordering::SeqCst);
         backend.reject_focus.store(true, Ordering::SeqCst);
         get(&t, "session").await;
-        assert_eq!(t.focus("ses_demo").await.unwrap_err().status, 409);
+        assert_eq!(
+            t.focus("ses_demo", &t.begin_focus_navigation("ses_demo"))
+                .await
+                .unwrap_err()
+                .status,
+            409
+        );
         assert_eq!(
             backend.focus_calls.load(Ordering::SeqCst),
             if failed { 1 } else { 3 }
@@ -161,7 +176,8 @@ async fn superseded_focus_cannot_retry_over_a_local_switch() {
     });
     backend.gateway_switch.store(2, Ordering::SeqCst);
     get(&t, "session").await;
-    let mut pending = Box::pin(t.focus("ses_demo"));
+    let navigation = t.begin_focus_navigation("ses_demo");
+    let mut pending = Box::pin(t.focus("ses_demo", &navigation));
     assert!(futures_util::poll!(&mut pending).is_pending());
     let other = t.listed("ses_1").unwrap().0;
     t.lock()
@@ -356,17 +372,14 @@ async fn lagged_listener_keeps_the_same_gateway_observation() {
     );
     event(&mut events, "session.execution.started").await;
 
-    // Leave the receiver idle through the 70-row refresh and one later event.
     let list = get(&transport, "session").await;
     assert_eq!(list["data"].as_array().unwrap().len(), 70);
-    get(&transport, "permission/request").await;
+    event(&mut events, "switchboard.sessions.updated").await;
+    for _ in 0..70 {
+        transport.emit("session.text.delta", serde_json::json!({}));
+    }
     let lag = event(&mut events, "switchboard.events.lagged").await;
     assert_eq!(lag["data"]["skipped"], 6);
-    for index in 6..70 {
-        let created = event(&mut events, "session.created").await;
-        assert_eq!(created["data"]["sessionID"], format!("ses_{index}"));
-    }
-
     // Only the original observation owns this receiver. A reconnect cannot pass.
     updates.try_send(turn(2)).unwrap();
     assert_eq!(
@@ -570,3 +583,6 @@ async fn unavailable_and_invalid_plugin_decisions_leave_both_requests_open() {
         assert!(events.is_empty(), "unexpected decision events {events:?}");
     }
 }
+
+#[path = "directory_events_test.rs"]
+mod directory_events;

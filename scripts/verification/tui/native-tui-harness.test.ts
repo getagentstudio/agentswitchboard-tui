@@ -11,7 +11,7 @@ import {
 } from "./native-tui-harness.ts";
 
 const needle = "wterm-needle-beta-77";
-const checkpoint = `Historical checkpoint #120 containing ${needle} for Ctrl+F search jump verification.`;
+const checkpoint = `Historical checkpoint #120 containing ${needle} for /search search jump verification.`;
 const tail = "Wterm user prompt #519\nWterm assistant reply #520";
 
 test("the default script has 520 distinct ordered messages and two live assistant batches", (): void => {

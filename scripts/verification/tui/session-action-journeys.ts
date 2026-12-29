@@ -1,3 +1,4 @@
+import { commands } from "./command-titles.ts";
 import assert from "node:assert/strict";
 
 interface SessionDriver {
@@ -25,7 +26,7 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
     await observe(
       label,
       (screen) =>
-        screen.includes("Queued prompts") &&
+        screen.includes("1 waiting") &&
         screen.includes(label) &&
         log().slice(offset).includes("action=queuePrompt"),
     );
@@ -36,7 +37,7 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
     return observe(
       action,
       (screen) =>
-        !screen.includes("Queued prompts") &&
+        !screen.includes("1 waiting") &&
         log()
           .slice(offset)
           .includes("action=" + action),
@@ -50,17 +51,17 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   }
   await enqueue("parked");
   advance();
-  await visible("paused", "Paused (Restart)");
-  await palette("resume", "Resume queue");
+  await visible("paused", "1 waiting · held: the Router was restarted");
+  await palette("resume", commands.resume);
   await observe(
     "resumed",
-    (s) => s.includes("Queued prompts") && log().includes("action=resumeQueue"),
+    (s) => s.includes("1 waiting") && log().includes("action=resumeQueue"),
   );
-  await change("Send queued prompt now", "sendQueuedNow");
+  await change(commands.send, "sendQueuedNow");
   await enqueue("discard");
-  await change("Delete queued prompt", "deleteQueued");
+  await change(commands.delete, "deleteQueued");
   await enqueue("recover");
-  await change("Pull back queued prompt", "pullBackQueued");
+  await change(commands.pull, "pullBackQueued");
   const restored = await visible("draft-restored", "recover");
   assert.equal(restored.split("recover").length, 2, "one restored draft");
   completed.push("Queue send, delete, pull back and simulated restart resume");
@@ -77,13 +78,13 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   await visible("turn-changed", "Turn changed");
   send("Escape");
   await visible("second-turn-armed", "Press again to interrupt");
-  send("F6");
-  await visible("interrupt-reset", "Sessions  F6");
+  send("-l", "/sessions", "Enter");
+  await visible("interrupt-reset", "Sessions");
   assert(!log().slice(start).includes("action=interruptTurn"), "stopped the replacement turn");
   send("Escape");
   await observe(
     "interrupt-ready",
-    (s) => !s.includes("Sessions  F6") && s.includes("Interrupt turn"),
+    (s) => !s.includes("Sessions") && s.includes("Interrupt turn"),
   );
   send("Escape");
   await visible("armed", "Press again to interrupt");
@@ -103,26 +104,26 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   );
   completed.push("Turn change and focus reset, then double Escape stopped one named turn");
 
-  await palette("rename", "Rename Switchboard session");
+  await palette("rename", commands.rename);
   await visible("rename-dialog", "New session title");
   send("-l", "Daily fixture renamed", "Enter");
   await observe(
     "rename-live",
     (s) => s.includes("Daily fixture renamed") && log().includes("action=renameSession"),
   );
-  send("F6");
+  send("-l", "/sessions", "Enter");
   await visible("rename-picker", "> Daily fixture renamed");
   send("Escape");
-  await observe("rename-closed", (s) => !s.includes("Sessions  F6"));
-  await palette("fork", "Fork Switchboard session");
+  await observe("rename-closed", (s) => !s.includes("Sessions"));
+  await palette("fork", commands.fork);
+  await visible("whole-fork", "Full session");
+  send("Enter");
   await observe(
     "fork-refusal",
-    (s) => s.includes("ForkUnsupported") && log().includes("action=forkSession"),
+    (s) => s.includes("This agent can't copy a session.") && log().includes("action=forkSession"),
   );
   send("C-x", "u");
-  await observe(
-    "rewind-refusal",
-    (s) => s.includes("RewindUnsupported") && log().includes("action=rewindSession"),
-  );
+  await visible("rewind-refusal", "Rewind is unavailable.");
+  assert(!log().includes("action=rewindSession"), "an unserved undo was sent");
   completed.push("Live title, fork and rewind refusal");
 }

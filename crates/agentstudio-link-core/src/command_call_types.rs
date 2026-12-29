@@ -239,6 +239,8 @@ pub struct OutboundCall {
 /// by the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallAnswer {
+    /// The daemon identified an unsupported request before forwarding it.
+    OlderRouter,
     /// The Router holds a receipt (inline, finalize, or a status answer):
     /// its event number and the request's state (R43, R62).
     OnRecord {

@@ -1,4 +1,8 @@
 //! Portable, bounded transcript projection for one gateway attachment.
+mod chat_title;
+pub use chat_title::{ChatTitle, NameSource, title_line};
+mod chat_state;
+pub use chat_state::{Availability, AvailabilityEvent, ChatState, ChatTurn, ExecutionOutcome};
 mod item_decoder;
 mod live_parts;
 mod pending_page;
@@ -6,10 +10,13 @@ mod projected_item;
 mod projection_events;
 mod projection_limits;
 mod retained_window;
+pub mod router_reason_words;
 mod sanitized_text;
 mod session_projection;
+mod tool_activity;
 mod tool_input;
 mod tool_projection;
+pub use tool_activity::ToolActivity;
 
 pub use projected_item::{
     HistoryScope, MessageIdentity, ProjectedBoundedText, ProjectedChangeKind, ProjectedFileChange,
@@ -28,7 +35,7 @@ pub use projection_limits::{
 pub use sanitized_text::SanitizedText;
 pub use session_projection::SessionProjection;
 /// Named by the projected items above.
-pub use switchboard_session_payloads::{PlanEntryState, SearchOver};
+pub use switchboard_session_payloads::{PlanEntryState, SearchOver, ToolKind};
 pub use tool_input::{ProjectedInputValue, ProjectedToolInput, approval_input_members};
 
 #[cfg(test)]

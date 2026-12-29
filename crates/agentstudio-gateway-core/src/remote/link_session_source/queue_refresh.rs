@@ -31,7 +31,7 @@ impl PageClient {
         session: LinkSessionRef,
         request: &SourcePageRequest,
         cancellation: &CancellationToken,
-        queue: &mut Vec<router::WaitingPromptSummary>,
+        queue: &mut super::super::link_page_calls::QueueCut,
     ) -> Result<SourcePageOutcome, SourceReadError> {
         let query = page_query(request).map_err(|_| unavailable())?;
         match self.ask_page(session, query, cancellation).await? {
@@ -73,9 +73,12 @@ impl PageClient {
         };
         match serde_json::from_slice::<router::InspectResponse>(reply.as_bytes()) {
             Ok(router::SessionCallResponse::Ok {
-                waiting_prompts, ..
+                waiting_prompts,
+                unreadable_waiting,
+                ..
             }) => Ok(super::super::link_follow_observations::queue_event(
                 waiting_prompts,
+                unreadable_waiting,
             )),
             Ok(
                 router::SessionCallResponse::Ending {
@@ -105,6 +108,14 @@ impl PageClient {
         query: PageQuery,
         cancellation: &CancellationToken,
     ) -> Result<PageAnswer, SourceReadError> {
+        self.ask(Some(session), query, cancellation).await
+    }
+    pub(super) async fn ask(
+        &self,
+        session: Option<LinkSessionRef>,
+        query: PageQuery,
+        cancellation: &CancellationToken,
+    ) -> Result<PageAnswer, SourceReadError> {
         let request = RequestId(self.next_request.fetch_add(1, Ordering::SeqCst));
         let (answer, answered) = oneshot::channel();
         {
@@ -125,13 +136,26 @@ impl PageClient {
             // Stamped and sent under the focus lock, so the link sees asks and switches in the
             // order the focus moved.
             let current = lock(&self.current_focus);
-            let focus = Self::stamped_focus(&current, &session);
-            (self.commands)(GatewayCommand::RequestPage(PageRequest {
-                request_id: request,
-                session,
-                query,
-                focus,
-            }));
+            if let Some(session) = session {
+                let focus = Self::stamped_focus(&current, &session);
+                (self.commands)(GatewayCommand::RequestPage(PageRequest {
+                    request_id: request,
+                    session,
+                    query,
+                    focus,
+                }));
+            } else if let PageQuery::RouterCall {
+                tool: agentstudio_link_wire::RouterReadTool::StartOptions,
+                arguments,
+            } = query
+            {
+                (self.commands)(GatewayCommand::RequestStartOptions {
+                    request_id: request,
+                    arguments,
+                });
+            } else {
+                return Err(unavailable());
+            }
         }
         let outcome = tokio::select! {
             answer = answered => answer.map_err(|_| unavailable()),

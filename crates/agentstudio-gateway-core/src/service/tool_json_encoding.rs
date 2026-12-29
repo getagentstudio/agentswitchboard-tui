@@ -20,7 +20,9 @@ pub(super) fn encode_source_error(
     let error = error.into();
     let kind = match error {
         SourceReadError::Source(SessionSourceError::Denied) => "notFound",
-        SourceReadError::Source(SessionSourceError::Unavailable) => "unavailable",
+        SourceReadError::Source(
+            SessionSourceError::Unavailable | SessionSourceError::RouterUnreachable,
+        ) => "unavailable",
         SourceReadError::Cancelled => "cancelled",
     };
     encode_tool_response(

@@ -6,8 +6,7 @@ use agentstudio_gateway_contract::session_command_wire::{
     SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-    SessionCreateReply,
+    ClientTool, SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
@@ -61,25 +60,52 @@ impl Fd3GatewayBackend {
         if wire.len()
             > if name == "session_command_submit" {
                 COMMAND_REQUEST_BYTES
+            } else if name
+                == agentstudio_gateway_contract::session_commands_ext_wire::ATTACHMENT_APPEND
+            {
+                REQUEST_BYTES + 4096
             } else {
                 REQUEST_BYTES
             }
         {
             return Err(transport("gateway request too large"));
         }
+        let mut headers = vec![
+            (VERSION_HEADER, WIRE_VERSION),
+            ("content-type", "application/json"),
+            ("accept", accept),
+        ];
+        if name == "events_observe" {
+            headers.push((
+                agentstudio_gateway_contract::observation_records::TURN_EVENTS_HEADER,
+                "1",
+            ));
+            headers.push((
+                agentstudio_gateway_contract::observation_records::WAITING_HEADER,
+                "1",
+            ));
+        }
+        if name == "session_list" {
+            headers.push((
+                agentstudio_gateway_contract::session_list_wire::DIRECTORY_HEADER,
+                "1",
+            ));
+        }
         let response = self
             .http
-            .send(
-                Method::Post,
-                &[
-                    (VERSION_HEADER, WIRE_VERSION),
-                    ("content-type", "application/json"),
-                    ("accept", accept),
-                ],
-                &wire,
-            )
+            .send(Method::Post, &headers, &wire)
             .await
             .map_err(transport)?;
+        if name == "events_observe"
+            && response.status == 200
+            && response.content_type == "application/json"
+        {
+            decode_result::<serde_json::Value>(
+                &response.bytes(RESPONSE_BYTES).await.map_err(transport)?,
+                &id,
+            )?;
+            return Err(transport("missing observation stream"));
+        }
         if response.status != 200 || response.content_type != accept {
             return Err(transport(format!(
                 "gateway HTTP {} ({})",
@@ -107,7 +133,7 @@ impl Fd3GatewayBackend {
         args: impl Serialize,
         id: &str,
     ) -> Result<SessionCommandResult, BackendError> {
-        if !valid_uuid(id) {
+        if !agentstudio_link_core::request_ids::valid_command_id(id) {
             return Err(transport("invalid command id"));
         }
         let result: SessionCommandResult = self.call(name, args).await?;
@@ -116,17 +142,6 @@ impl Fd3GatewayBackend {
         }
         Ok(result)
     }
-}
-
-pub(crate) fn valid_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
-            }
-        })
 }
 
 impl GatewayBackendPort for Fd3GatewayBackend {
@@ -222,6 +237,26 @@ impl GatewayBackendPort for Fd3GatewayBackend {
                 .await
         })
     }
+    fn session_activity(
+        &self,
+        query: agentstudio_gateway_contract::session_activity::ActivityQuery,
+    ) -> BoxFuture<
+        '_,
+        Result<Option<agentstudio_gateway_contract::session_activity::ActivityReply>, BackendError>,
+    > {
+        Box::pin(async move {
+            match self.call("session_activity", query).await {
+                // The old dispatcher refuses an unknown tool before reading its arguments.
+                Err(BackendError::Transport { message })
+                    if message.starts_with("gateway HTTP 403 ")
+                        || message.starts_with("gateway HTTP 400 ") =>
+                {
+                    Ok(None)
+                }
+                other => other.map(Some),
+            }
+        })
+    }
     fn list_approvals(
         &self,
         args: SessionApprovalsArguments,
@@ -240,11 +275,63 @@ impl GatewayBackendPort for Fd3GatewayBackend {
     ) -> BoxFuture<'_, Result<SessionCreateReply, BackendError>> {
         Box::pin(async move { self.call("session_create", args).await })
     }
+    fn client_tool(&self, tool: ClientTool) -> BoxFuture<'_, Result<Value, BackendError>> {
+        Box::pin(async move {
+            let omit_effort =
+                matches!(tool, ClientTool::SessionSettingsChange { effort: None, .. });
+            let mut call = serde_json::to_value(tool).map_err(transport)?;
+            if omit_effort
+                && let Some(arguments) = call.get_mut("arguments").and_then(Value::as_object_mut)
+            {
+                arguments.remove("effort");
+            }
+            let name = call
+                .get("tool")
+                .and_then(Value::as_str)
+                .ok_or_else(|| transport("missing tool"))?;
+            let arguments = call
+                .get("arguments")
+                .ok_or_else(|| transport("missing arguments"))?;
+            self.call(name, arguments).await
+        })
+    }
     fn session_capabilities(
         &self,
         args: SessionCapabilitiesArguments,
-    ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
-        Box::pin(async move { self.call("session_capabilities", args).await })
+    ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
+        Box::pin(async move {
+            use agentstudio_gateway_contract::session_commands_ext_wire::{Routed, client};
+            let (id, response) = self
+                .send("session_capabilities", args, "application/json")
+                .await?;
+            let wire = response.bytes(RESPONSE_BYTES).await.map_err(transport)?;
+            let value = match crate::gateway_envelope::capability_reply(&wire, &id)? {
+                Ok(value) => value,
+                Err(ending) => return Ok(Err(ending)),
+            };
+            // The prior gateway wraps capabilities in a status envelope.
+            // A 403 by itself cannot distinguish age from a scope refusal.
+            if value.get("status").and_then(Value::as_str) == Some("ready")
+                && value
+                    .pointer("/capabilities/supportsStructuredStaging")
+                    .is_some_and(Value::is_boolean)
+                && value
+                    .pointer("/capabilities/remoteWorkingDirectory")
+                    .is_some_and(Value::is_string)
+            {
+                return Ok(Err("olderGateway".into()));
+            }
+            let reply: Routed<client::CapabilitiesResponse> =
+                serde_json::from_value(value).map_err(transport)?;
+            Ok(match reply {
+                Routed::Reply(client::ClientReply::Answer(caps)) => Ok(Box::new(caps)),
+                Routed::Reply(client::ClientReply::End(client::ClientEnding::Refused)) => {
+                    Err("refused".into())
+                }
+                Routed::Reply(client::ClientReply::End(_)) => Err("offline".into()),
+                Routed::Older(_) => Err("olderRouter".into()),
+            })
+        })
     }
     fn observe(
         &self,

@@ -84,7 +84,7 @@ fn each_approval_is_announced_once_and_a_question_is_left_to_opencode() {
     let host = Notified::default();
     let mut notices = WaitingNotices::default();
     let mut fenced = session("one", &["a"]);
-    fenced.approvals_fenced = true;
+    fenced.transcript_ready = false;
     let mut refreshing = session("one", &["a", "b", "c"]);
     refreshing.approvals.as_mut().unwrap().latest_generation = 2;
     for (step, total) in [

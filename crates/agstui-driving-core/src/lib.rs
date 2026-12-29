@@ -1,16 +1,19 @@
 //! Portable state transitions and backend calls for driving gateway sessions.
 mod approval_tracking;
 mod backend_port;
+pub mod client_capability;
 mod command_request;
 mod command_tracking;
 mod drive_types;
 mod driving_core;
 mod session_key;
 mod session_state;
+pub mod writing_book;
 
 pub use backend_port::{
-    APPROVAL_CALL_BUDGET, BackendError, COMMAND_CALL_BUDGET, GatewayBackendPort,
-    METADATA_CALL_BUDGET, ObservationStream, SESSION_LIST_CALL_BUDGET, run_with_budget,
+    APPROVAL_CALL_BUDGET, BackendError, COMMAND_CALL_BUDGET, CapabilitiesResult,
+    GatewayBackendPort, METADATA_CALL_BUDGET, ObservationStream, SESSION_LIST_CALL_BUDGET,
+    run_with_budget,
 };
 pub use command_request::{
     CommandValidationError, ValidatedCommandRequest, ValidatedInterruptRequest,
@@ -41,3 +44,9 @@ mod oracle;
 #[cfg(test)]
 #[path = "session_history_test.rs"]
 mod session_history;
+
+mod tab_mark;
+pub use tab_mark::TabMark;
+
+mod chat_connection;
+pub use chat_connection::{ChatConnection, LossCause};

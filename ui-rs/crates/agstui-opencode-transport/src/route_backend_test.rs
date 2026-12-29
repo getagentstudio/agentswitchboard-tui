@@ -6,8 +6,7 @@ use agentstudio_gateway_contract::session_command_wire::{
     SessionCommandResult, SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-    SessionCreateReply,
+    SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
@@ -32,15 +31,48 @@ use std::sync::{
 
 #[derive(Default)]
 pub struct Backend {
+    pub status_calls: Mutex<Vec<String>>,
+    pub samples: Mutex<Vec<Vec<SessionRef>>>,
+    pub activity_answers: Mutex<
+        std::collections::VecDeque<
+            Option<Vec<agentstudio_gateway_contract::session_activity::Activity>>,
+        >,
+    >,
+    pub block_activity: AtomicBool,
+    pub release_activity: tokio::sync::Notify,
     /// Answers page reads for `ses_demo` from one numbered history.
     pub scripted_pages: Option<crate::scripted_pages::ScriptedPages>,
     pub newest_order: AtomicUsize,
     pub expire_pin: AtomicBool,
     pub page_unavailable: AtomicBool,
+    pub oversized_newest: AtomicBool,
+    pub capability_ending: Option<&'static str>,
     pub page_calls: AtomicUsize,
+    pub hold_page: AtomicBool,
+    pub router_run: Mutex<Option<String>>,
+    pub fail_dial: AtomicBool,
+    pub hold_dial: AtomicBool,
     pub first_approval_release: Option<tokio::sync::Notify>,
     pub approval_calls: AtomicUsize,
+    pub hold_next_list: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
+    pub approval_replies: Mutex<std::collections::VecDeque<Option<SessionApprovalsReply>>>,
+    pub hold_options: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
+    pub settings_gate: Option<tokio::sync::Notify>,
+    pub settings_reply: Mutex<Option<serde_json::Value>>,
+    pub directory_reads: AtomicUsize,
+    pub catalog_reads: AtomicUsize,
+    pub catalog_override:
+        Mutex<Option<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>>,
+    pub catalog:
+        Option<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>,
+    #[cfg(unix)]
+    pub upload_socket: Mutex<Option<std::os::unix::net::UnixStream>>,
+    pub upload_replies: Mutex<std::collections::VecDeque<Option<serde_json::Value>>>,
+    pub tools: Mutex<Vec<agentstudio_gateway_contract::session_commands_ext_wire::ClientTool>>,
+    pub starts: Mutex<Vec<SessionCreateArguments>>,
+    pub directory: Option<SessionListReply>,
     pub extra_sessions: usize,
+    pub create_child: bool,
     /// Listed after the demo sessions, such as the same ID on another Mac.
     pub listed_elsewhere: Vec<ListedSession>,
     pub focus_calls: AtomicUsize,
@@ -48,14 +80,17 @@ pub struct Backend {
     pub gateway_switch: std::sync::atomic::AtomicU64,
     pub reject_focus: AtomicBool,
     pub fail_focus: AtomicBool,
+    pub release_command: Option<tokio::sync::Notify>,
     pub release_focus: Option<tokio::sync::Notify>,
     pub stall_focus: AtomicBool,
     pub observation: Mutex<Option<ObservationStream>>,
     pub fail: AtomicBool,
     pub stall: AtomicBool,
     pub expected_action: Option<&'static str>,
+    pub next_prompt_action: Mutex<Option<&'static str>>,
     /// Confirm each rename with the title it asked for.
     pub echo_rename: bool,
+    pub status_reply: Mutex<Option<SessionCommandResult>>,
     pub command_reply: Option<(SessionCommandOutcome, Option<serde_json::Value>)>,
     pub decision_reply: Option<ApprovalDecideReply>,
     pub answers: Mutex<Vec<ApprovalDecideArguments>>,
@@ -116,18 +151,32 @@ impl GatewayBackendPort for Backend {
         _args: SessionListArguments,
     ) -> BoxFuture<'_, Result<SessionListReply, BackendError>> {
         Box::pin(async move {
+            self.directory_reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(directory) = &self.directory {
+                return Ok(directory.clone());
+            }
             let session = json!({
                 "sessionId":"ses_demo", "machineId":"m", "title":"Demo",
                 "endpoint":{"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"}
             });
-            let demo: ListedSession = serde_json::from_value(session).unwrap();
+            let mut demo: ListedSession = serde_json::from_value(session).unwrap();
+            if self.catalog.is_some() {
+                demo.workspace_id = Some("01938a3e-7c2d-7a11-8b22-334455667741".into());
+            }
             let mut sessions = vec![demo.clone()];
-            sessions.extend((1..=self.extra_sessions).map(|index| ListedSession {
+            let count = if self.create_child && !self.starts.lock().unwrap().is_empty() {
+                1
+            } else {
+                self.extra_sessions
+            };
+            sessions.extend((1..=count).map(|index| ListedSession {
                 session_id: format!("ses_{index}"),
                 ..demo.clone()
             }));
             sessions.extend(self.listed_elsewhere.iter().cloned());
             Ok(SessionListReply {
+                machines: None,
+                workspaces: None,
                 partial: true,
                 workspace_filter_applied: None,
                 sessions,
@@ -140,10 +189,20 @@ impl GatewayBackendPort for Backend {
     ) -> BoxFuture<'_, Result<ReadPageReply, BackendError>> {
         Box::pin(async move {
             self.page_calls.fetch_add(1, Ordering::SeqCst);
+            if self.hold_page.load(Ordering::SeqCst) {
+                return std::future::pending().await;
+            }
             if let Some(pages) = &self.scripted_pages
                 && args.target.session_id == "ses_demo"
             {
                 return Ok(pages.read(args).await);
+            }
+            if self.oversized_newest.load(Ordering::SeqCst) {
+                return Ok(ReadPageReply::MessageTooLarge {
+                    target: args.target,
+                    needed_bytes: 550000,
+                    limit_bytes: args.max_bytes,
+                });
             }
             if self.page_unavailable.load(Ordering::SeqCst) {
                 return Err(BackendError::Transport {
@@ -154,6 +213,9 @@ impl GatewayBackendPort for Backend {
                 "messages":[],"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"},
                 "pinId":"test","asOf":{"kind":"savedHistory","historyId":"h","event":"0"}
             });
+            if let Some(run) = self.router_run.lock().unwrap().as_ref() {
+                page["asOf"] = json!({"kind":"inMemoryRun","routerRunId":run,"event":"0"});
+            }
             let newest = self.newest_order.load(Ordering::SeqCst);
             if newest > 0 {
                 use agentstudio_gateway_contract::session_read_wire::{
@@ -227,9 +289,20 @@ impl GatewayBackendPort for Backend {
         &self,
         args: SessionCommandArguments,
     ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
-        Box::pin(
-            async move { self.record_command(args, self.expected_action.unwrap_or("autoPrompt")) },
-        )
+        Box::pin(async move {
+            let expected = self
+                .next_prompt_action
+                .lock()
+                .unwrap()
+                .take()
+                .or(self.expected_action)
+                .unwrap_or("autoPrompt");
+            let reply = self.record_command(args, expected);
+            if let Some(gate) = &self.release_command {
+                gate.notified().await;
+            }
+            reply
+        })
     }
     fn interrupt_command(
         &self,
@@ -242,15 +315,57 @@ impl GatewayBackendPort for Backend {
     }
     fn command_status(
         &self,
-        _args: SessionCommandStatusArguments,
+        args: SessionCommandStatusArguments,
     ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
-        Box::pin(async move { Err(offline()) })
+        Box::pin(async move {
+            self.status_calls
+                .lock()
+                .unwrap()
+                .push(args.command_id.clone());
+            let reply = self
+                .status_reply
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(offline)?;
+            assert_eq!(reply.command_id, args.command_id);
+            Ok(reply)
+        })
     }
     fn read_body_range(
         &self,
         _args: SessionBodyRangeArguments,
     ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
         Box::pin(async move { Err(offline()) })
+    }
+    fn session_activity(
+        &self,
+        query: agentstudio_gateway_contract::session_activity::ActivityQuery,
+    ) -> BoxFuture<
+        '_,
+        Result<Option<agentstudio_gateway_contract::session_activity::ActivityReply>, BackendError>,
+    > {
+        use agentstudio_gateway_contract::session_activity::{ActivityReply, ActivityRow};
+        Box::pin(async move {
+            self.samples.lock().unwrap().push(query.targets.clone());
+            if self
+                .block_activity
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                self.release_activity.notified().await;
+            }
+            let Some(answer) = self.activity_answers.lock().unwrap().pop_front() else {
+                return Err(offline());
+            };
+            Ok(answer.map(|answers| ActivityReply {
+                rows: query
+                    .targets
+                    .into_iter()
+                    .zip(answers)
+                    .map(|(target, activity)| ActivityRow { target, activity })
+                    .collect(),
+            }))
+        })
     }
     fn list_approvals(
         &self,
@@ -261,6 +376,13 @@ impl GatewayBackendPort for Backend {
                 && let Some(release) = &self.first_approval_release
             {
                 release.notified().await;
+            }
+            let held = self.hold_next_list.lock().unwrap().take();
+            if let Some(hold) = held {
+                hold.notified().await;
+            }
+            if let Some(reply) = self.approval_replies.lock().unwrap().pop_front() {
+                return reply.ok_or_else(offline);
             }
             let items = json!([
                 {
@@ -298,17 +420,105 @@ impl GatewayBackendPort for Backend {
     }
     fn create_session(
         &self,
-        _args: SessionCreateArguments,
+        args: SessionCreateArguments,
     ) -> BoxFuture<'_, Result<SessionCreateReply, BackendError>> {
-        Box::pin(async move { Err(offline()) })
+        self.starts.lock().unwrap().push(args.clone());
+        if self.create_child {
+            return Box::pin(async move {
+                Ok(SessionCreateReply::Created {
+                    target: SessionRef {
+                        session_id: "ses_1".into(),
+                        endpoint: args.endpoint.clone(),
+                    },
+                    provider_endpoint: args.endpoint,
+                    central_session_id: args.operation_id,
+                })
+            });
+        }
+        Box::pin(async { Err(offline()) })
     }
     fn session_capabilities(
         &self,
-        _args: SessionCapabilitiesArguments,
-    ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
-        Box::pin(async move { Err(offline()) })
+        _: SessionCapabilitiesArguments,
+    ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
+        Box::pin(async move {
+            self.catalog_reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(reason) = self.capability_ending
+                && self.catalog_override.lock().unwrap().is_none()
+            {
+                return Ok(Err(reason.into()));
+            }
+            self.catalog_override
+                .lock()
+                .unwrap()
+                .clone()
+                .or_else(|| self.catalog.clone())
+                .map(|c| Ok(Box::new(c)))
+                .ok_or_else(offline)
+        })
+    }
+    fn client_tool(
+        &self,
+        tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
+    ) -> BoxFuture<'_, Result<serde_json::Value, BackendError>> {
+        use agentstudio_gateway_contract::session_commands_ext_wire::ClientTool;
+        self.tools.lock().unwrap().push(tool.clone());
+        #[cfg(unix)]
+        if let Some(socket) = self.upload_socket.lock().unwrap().as_mut() {
+            use std::io::{BufRead, BufReader, Write};
+            serde_json::to_writer(&mut *socket, &tool).unwrap();
+            socket.write_all(b"\n").unwrap();
+            let mut line = String::new();
+            BufReader::new(socket).read_line(&mut line).unwrap();
+            let answer: Option<serde_json::Value> = serde_json::from_str(&line).unwrap();
+            return Box::pin(async move { answer.ok_or_else(offline) });
+        }
+        if self.fail.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(offline()) });
+        }
+        Box::pin(async move {
+            if matches!(tool, ClientTool::SessionStartOptions { .. }) {
+                let held = self.hold_options.lock().unwrap().take();
+                if let Some(hold) = held {
+                    hold.notified().await;
+                }
+            }
+            if matches!(tool, ClientTool::SessionSettingsChange { .. })
+                && let Some(gate) = &self.settings_gate
+            {
+                gate.notified().await;
+            }
+            match tool {
+                ClientTool::SessionAttachmentAppend { .. } if self.stall.load(Ordering::SeqCst) => {
+                    std::future::pending().await
+                }
+                ClientTool::SessionAttachmentBegin { .. }
+                | ClientTool::SessionAttachmentAppend { .. }
+                | ClientTool::SessionAttachmentFinalize { .. }
+                | ClientTool::SessionAttachmentCancel { .. } => self
+                    .upload_replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .flatten()
+                    .ok_or_else(offline),
+                ClientTool::SessionStartOptions { endpoint, .. } => Ok(
+                    json!({"agents":[{"agentProgram":"claude","endpoint":endpoint,"modes":[{"id":"code","name":"code"},{"id":"plan","name":"plan"}],"models":[],"catalogue":"lastSeen"}],"folders":["/demo"],"foldersTruncated":false}),
+                ),
+                ClientTool::SessionSettingsChange { mode, effort, .. } => Ok(self.settings_reply.lock().unwrap().take().unwrap_or_else(||
+                    json!({"current":{"model":"a","mode":mode,"effort":effort},"applied":{"mode":mode,"effort":effort}})),
+                ),
+                _ => Err(offline()),
+            }
+        })
     }
     fn observe(&self, _: SessionRef) -> BoxFuture<'_, Result<ObservationStream, BackendError>> {
+        if self.hold_dial.load(Ordering::SeqCst) {
+            return Box::pin(std::future::pending());
+        }
+        if self.fail_dial.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(offline()) });
+        }
         if let Some(stream) = self.observation.lock().unwrap().take() {
             return Box::pin(async move { Ok(stream) });
         }

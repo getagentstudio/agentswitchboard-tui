@@ -15,6 +15,7 @@ use agentstudio_gateway_core::ports::{
     link_dialer::{LinkDialError, LinkDialer},
 };
 use agentstudio_gateway_core::remote::central_person_link::CentralPersonLinkClient;
+use agentstudio_gateway_core::remote::person_link_ticket_refresh::{RenewalEvent, RenewalLink};
 use agentstudio_link_quiche::{
     GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs, LinkClock, NegativeControls,
 };
@@ -37,6 +38,8 @@ impl Drop for OwnedTask {
 /// Why a machine's link did not open.
 #[derive(Debug, thiserror::Error)]
 pub enum MachineLinkRefusal {
+    #[error("daemon requires version 1")]
+    Legacy,
     #[error("the machine id is not one a ticket names")]
     MachineId,
     #[error("Central issued no workspace ticket: {0}")]
@@ -51,6 +54,7 @@ pub enum MachineLinkRefusal {
 
 /// The daemon's first answer to the presented ticket.
 enum TicketAnswer {
+    Legacy,
     Accepted,
     Refused(String),
 }
@@ -71,6 +75,7 @@ pub(crate) struct OpenedMachineLink {
     pub(crate) connection: ConnectionNumber,
     pub(crate) outputs: mpsc::Receiver<GatewayOutput>,
     pub(crate) redial: MachineRedial,
+    pub(crate) renewal: RenewalLink,
     /// Before the connection, so leaving that is not told as a loss.
     pub(crate) handoff: OwnedTask,
     pub(crate) open_connection: OpenConnection,
@@ -92,16 +97,46 @@ pub(crate) async fn open_machine_link(
     directory: QuichePeerDirectoryAdapter,
     clock: Arc<dyn LinkClock>,
 ) -> Result<OpenedMachineLink, MachineLinkRefusal> {
+    let result = open_version(
+        machine_id,
+        ticket.clone(),
+        directory.clone(),
+        clock.clone(),
+        agentstudio_link_wire::CURRENT_WIRE_VERSION,
+    )
+    .await;
+    if matches!(result, Err(MachineLinkRefusal::Legacy)) {
+        return open_version(
+            machine_id,
+            ticket,
+            directory,
+            clock,
+            agentstudio_link_wire::WireVersion(1),
+        )
+        .await;
+    }
+    result
+}
+async fn open_version(
+    machine_id: MachineId,
+    ticket: WorkspaceTicketBytes,
+    directory: QuichePeerDirectoryAdapter,
+    clock: Arc<dyn LinkClock>,
+    version: agentstudio_link_wire::WireVersion,
+) -> Result<OpenedMachineLink, MachineLinkRefusal> {
     let (gateway, link_outputs) = GatewayHandle::new(clock.clone(), NegativeControls::none());
+    gateway.set_wire_version(version);
     let open_connection = OpenConnection(gateway.clone());
     let (first_answer, answered) = oneshot::channel();
     let (to_source, outputs) = mpsc::channel(HANDOFF_QUEUE_CAPACITY);
     let (events, lifecycle) = mpsc::unbounded_channel();
+    let (renew, answers) = mpsc::unbounded_channel();
     let handoff = OwnedTask(tokio::spawn(hand_on_outputs(
         link_outputs,
         to_source,
         first_answer,
         events,
+        renew,
     )));
     let dialer = Arc::new(QuicheLinkDialer {
         gateway: gateway.clone(),
@@ -120,6 +155,7 @@ pub(crate) async fn open_machine_link(
         () = limit => None,
     };
     match answer {
+        Some(TicketAnswer::Legacy) => return Err(MachineLinkRefusal::Legacy),
         Some(TicketAnswer::Accepted) => {}
         Some(TicketAnswer::Refused(reason)) => {
             eprintln!("gateway-link-refused stage=ticket reason={reason}");
@@ -130,7 +166,14 @@ pub(crate) async fn open_machine_link(
             return Err(MachineLinkRefusal::TicketUnanswered);
         }
     }
+    let sender = gateway.clone();
     Ok(OpenedMachineLink {
+        renewal: RenewalLink {
+            events: answers,
+            present: Box::new(move |ticket| {
+                sender.send(GatewayCommand::RefreshWorkspaceTicket(ticket))
+            }),
+        },
         gateway,
         connection,
         outputs,
@@ -172,7 +215,7 @@ impl MachineRedial {
 
 /// Presents a new ticket on `gateway`'s live connection before each one expires.
 pub(crate) fn keep_link_ticket_fresh<T: CentralEndpointTarget>(
-    gateway: GatewayHandle,
+    renewal: RenewalLink,
     client: Arc<CentralPersonLinkClient<T>>,
     diagnostics: Arc<dyn DiagnosticSink>,
     clock: Arc<dyn LinkClock>,
@@ -187,7 +230,7 @@ pub(crate) fn keep_link_ticket_fresh<T: CentralEndpointTarget>(
         scope,
         first_expires_at_ms,
         refresh_now,
-        move |ticket| gateway.send(GatewayCommand::RefreshWorkspaceTicket(ticket)),
+        renewal,
     )))
 }
 
@@ -199,11 +242,13 @@ pub(crate) fn link_session_source(
     addresses: Arc<dyn LinkSessionAddresses>,
     clock: Arc<dyn LinkClock>,
 ) -> LinkSessionSource {
+    let version = gateway.wire_version();
     LinkSessionSource::new(
         Arc::new(move |command| gateway.send(command)),
         outputs,
         addresses,
     )
+    .with_wire_version(version)
     .with_command_driving(clock, Some(connection))
 }
 
@@ -215,9 +260,35 @@ async fn hand_on_outputs(
     to_source: mpsc::Sender<GatewayOutput>,
     first_answer: oneshot::Sender<TicketAnswer>,
     events: mpsc::UnboundedSender<LinkLifecycleEvent>,
+    renewal: mpsc::UnboundedSender<RenewalEvent>,
 ) {
     let mut first_answer = Some(first_answer);
+    let mut admitted = None;
     while let Some(output) = outputs.recv().await {
+        let feedback = match &output {
+            GatewayOutput::WorkspaceTicketAccepted { connection, .. }
+                if admitted == Some(*connection) =>
+            {
+                Some(RenewalEvent::Answer(Ok(())))
+            }
+            GatewayOutput::WorkspaceTicketAccepted { connection, .. } => {
+                admitted = Some(*connection);
+                first_answer.is_none().then_some(RenewalEvent::Online)
+            }
+            GatewayOutput::WorkspaceTicketRefused { connection, reason }
+                if admitted == Some(*connection) =>
+            {
+                Some(RenewalEvent::Answer(Err(*reason)))
+            }
+            GatewayOutput::ConnectionLost { connection } if admitted == Some(*connection) => {
+                admitted = None;
+                Some(RenewalEvent::Offline)
+            }
+            _ => None,
+        };
+        if let Some(answer) = feedback {
+            let _ = renewal.send(answer);
+        }
         let event = match &output {
             GatewayOutput::WorkspaceTicketAccepted { connection, .. } => {
                 Some(LinkLifecycleEvent::TicketAccepted(*connection))
@@ -233,6 +304,12 @@ async fn hand_on_outputs(
             _ => None,
         };
         let answer = match &output {
+            GatewayOutput::ControlRefused(
+                agentstudio_link_wire::ControlRefusal::UnsupportedVersion {
+                    offered: 2,
+                    served: 1,
+                },
+            ) => Some(TicketAnswer::Legacy),
             GatewayOutput::WorkspaceTicketAccepted {
                 grant_generation, ..
             } => {

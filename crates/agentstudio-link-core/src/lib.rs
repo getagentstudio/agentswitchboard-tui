@@ -24,6 +24,7 @@ pub mod offer_machine;
 pub mod page_effects;
 pub mod page_table;
 pub mod peer_directory;
+pub mod request_ids;
 pub mod stage_piece_plan;
 pub mod stage_upload_machine;
 pub mod upward_call_queue;

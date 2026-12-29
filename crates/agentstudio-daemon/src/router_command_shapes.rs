@@ -39,6 +39,7 @@ pub fn command_tool(kind: CommandCallKind) -> RouterCommandTool {
         CommandCallKind::StageBegin => RouterCommandTool::StageBegin,
         CommandCallKind::StageFinalize => RouterCommandTool::StageFinalize,
         CommandCallKind::StageCancel => RouterCommandTool::StageCancel,
+        CommandCallKind::SettingsChange => RouterCommandTool::SettingsChange,
         CommandCallKind::BodyRange => RouterCommandTool::BodyRange,
     }
 }

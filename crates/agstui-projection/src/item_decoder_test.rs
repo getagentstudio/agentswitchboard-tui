@@ -76,7 +76,7 @@ fn assistant_group_keeps_first_actual_order_plan_tool_and_usage() {
         ProjectedItem::AssistantMessage { text, .. },
         ProjectedItem::ToolCall(call),
         ProjectedItem::Plan { entries, .. },
-        ProjectedItem::Usage { reading, .. },
+        ProjectedItem::Usage { readings, .. },
     ] = message.items.as_slice()
     else {
         panic!("wrong group {message:?}")
@@ -86,6 +86,9 @@ fn assistant_group_keeps_first_actual_order_plan_tool_and_usage() {
     assert_eq!(entries[0].text.as_str(), "yes");
     assert_eq!(entries[0].state, PlanEntryState::InProgress);
     assert_eq!(entries[0].priority, Some(PlanEntryPriority::High));
+    let [reading] = readings.as_slice() else {
+        panic!("expected one typed reading")
+    };
     assert!(matches!(&reading.amount,UsageAmount::Count{value,..} if value.get()==420));
     assert_eq!(call.omitted_locations, Some(5));
     assert_eq!(call.locations[0].line, Some(3));
@@ -468,4 +471,47 @@ fn message_seen_span_covers_every_item_and_tolerates_future_times() {
             latest: 9_000
         })
     );
+}
+
+#[test]
+fn recorded_claude_usage_is_metadata_even_if_unreadable() {
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../tests/fixtures/claude-usage.json")).unwrap();
+    for mut item in items {
+        for text in [
+            item["body"]["body"]["text"].clone(),
+            json!("bad data"),
+            json!(null),
+        ] {
+            item["body"]["body"]["text"] = text;
+            let decoded = DecodedItem::decode(&raw(item.clone())).unwrap();
+            assert!(
+                matches!(decoded.item, ProjectedItem::Usage { .. }),
+                "{decoded:?}"
+            );
+            assert!(decoded.usage);
+        }
+    }
+}
+
+#[test]
+fn last_claude_usage_wins_per_turn_without_rounding_cost() {
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../tests/fixtures/claude-usage.json")).unwrap();
+    let groups = items.into_iter().map(|item| single(raw(item))).collect();
+    let projection = loaded(ProjectionLimits::default(), page(84, groups));
+    let [context, cost] = projection.context_usage("first").unwrap() else {
+        panic!("missing cost")
+    };
+    assert!(
+        matches!(&context.amount, UsageAmount::Count{value,capacity:Some(size)} if value.get()==27286 && size.get()==1000000)
+    );
+    assert!(
+        matches!(&cost.amount, UsageAmount::Money{amount,currency} if amount.as_str()=="0.007370179999999999" && currency.as_str()=="USD")
+    );
+    let [context] = projection.context_usage("second").unwrap() else {
+        panic!("cost leaked across turns")
+    };
+    assert!(matches!(&context.amount,UsageAmount::Count{value,..} if value.get()==6116));
+    assert!(projection.context_usage("absent").is_none());
 }

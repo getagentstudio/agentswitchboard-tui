@@ -148,6 +148,34 @@ pub(crate) fn form_answer(item: &Offer, input: &Value) -> Option<Answer> {
     })
 }
 
+use adapter_api::generated::{FormCancelledData, FormRepliedData};
+pub(crate) fn settled_form_event(
+    session: &str,
+    request: &str,
+    answer: &Answer,
+) -> Option<(&'static str, Value)> {
+    let Answer::Question { answer } = answer else {
+        return None;
+    };
+    Some(match answer {
+        GatewayQuestionAnswer::Answered { .. } => (
+            "form.replied",
+            json!(FormRepliedData {
+                id: request.into(),
+                session_id: session.to_owned(),
+                answer: Default::default(),
+            }),
+        ),
+        GatewayQuestionAnswer::Declined {} => (
+            "form.cancelled",
+            json!(FormCancelledData {
+                id: request.into(),
+                session_id: session.to_owned(),
+            }),
+        ),
+    })
+}
+
 #[cfg(test)]
 #[path = "approval_forms_test.rs"]
 mod tests;

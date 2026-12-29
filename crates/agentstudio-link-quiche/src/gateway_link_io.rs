@@ -337,7 +337,20 @@ impl GatewayLink {
             {
                 return;
             }
-            transport.set_urgency(stream_id, self.class_for(&request.session).quiche_urgency());
+            let (class, message) = match request {
+                super::PageAsk::Session(request) => (
+                    self.class_for(&request.session),
+                    LinkMessage::PageRequest(request),
+                ),
+                super::PageAsk::Start(request_id, arguments) => (
+                    OfferClass::Background,
+                    LinkMessage::StartOptions {
+                        request_id,
+                        arguments,
+                    },
+                ),
+            };
+            transport.set_urgency(stream_id, class.quiche_urgency());
             if let Some(streams) = self.connections.get_mut(&number) {
                 streams.streams.insert(
                     stream_id,
@@ -355,7 +368,7 @@ impl GatewayLink {
                         application: ApplicationTag::Sessions,
                         kind: StreamKind::Page,
                     }),
-                    LinkMessage::PageRequest(request),
+                    message,
                 ],
                 true,
             );

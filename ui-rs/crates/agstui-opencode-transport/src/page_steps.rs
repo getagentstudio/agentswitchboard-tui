@@ -114,6 +114,11 @@ impl PageJob {
         }
         let whole = matches!(a.projection.older(), OlderEdge::Exhausted);
         match &self.goal {
+            PageGoal::Newest if a.projection.newest_too_large() => {
+                return Ok(PageStep::Ready(a.unavailable_page(
+                    "The newest message is too large to show here.",
+                )));
+            }
             PageGoal::Newest => {
                 let rows = a.rows(|_, _| true);
                 return Ok(PageStep::Ready(a.page_response(rows, None)));
@@ -122,6 +127,18 @@ impl PageJob {
             PageGoal::Before { token, before } => {
                 let rows = a.rows(|_, message| message.position < *before);
                 if !rows.is_empty() || whole {
+                    // A tail refresh can walk back into a page the store
+                    // still shows. Keep the longer prefix for live edits.
+                    let extends_prefix = a.first_window.as_ref().is_none_or(|window| {
+                        let current = a.projection.messages().first();
+                        let held = window.messages.messages();
+                        !current.is_some_and(|row| {
+                            held.iter().skip(1).any(|m| m.identity == row.identity)
+                        })
+                    });
+                    if extends_prefix {
+                        a.remember_displayed_page();
+                    }
                     let token = token.clone();
                     return Ok(PageStep::Ready(a.page_response(rows, Some(&token))));
                 }
@@ -161,7 +178,12 @@ impl Attachment {
         });
     }
 
-    fn page_response(&mut self, rows: Vec<Value>, cursor: Option<&str>) -> Response {
+    fn page_response(&mut self, mut rows: Vec<Value>, cursor: Option<&str>) -> Response {
+        if matches!(self.projection.older(), OlderEdge::Exhausted)
+            && let Some(origin) = &self.fork_row
+        {
+            rows.push(origin.clone());
+        }
         let previous = cursor.map(|value| {
             self.cursors
                 .issue(format!("latest-{value}"), PageEdge::LiveTail)
@@ -184,7 +206,9 @@ impl Attachment {
             .as_ref()
             .map_or(&self.projection, |first| &first.messages);
         let rows_of = |range: std::ops::Range<usize>| {
-            window_rows(window, self.opened_at_ms, |index, _| range.contains(&index))
+            window_rows(window, &self.labels, self.opened_at_ms, |index, _| {
+                range.contains(&index)
+            })
         };
         let messages = window.messages();
         let count = messages.len();
@@ -193,6 +217,12 @@ impl Attachment {
         while rows.len() < limit && end < count {
             end = count.min(end + limit - rows.len());
             rows = rows_of(start..end);
+        }
+        if start == 0
+            && matches!(window.older(), OlderEdge::Exhausted)
+            && let Some(origin) = &self.fork_row
+        {
+            rows.push(origin.clone());
         }
         rows.reverse();
         let place = |index: usize| messages.get(index).map(|message| message.position);
@@ -237,16 +267,31 @@ impl Attachment {
         ticket: &PageTicket,
         reply: ReadPageReply,
     ) -> Result<(), PageRefusal> {
+        let fenced = self.projection.approvals_fenced();
         let delta = self
             .projection
             .publish(ticket.clone(), reply)
             .map_err(|_| PageRefusal::Invalid)?;
         match delta {
             WindowDelta::Replaced { .. } | WindowDelta::PrependedOlder { .. } => {
+                if fenced && !self.projection.approvals_fenced() {
+                    self.queue_approval_refresh();
+                }
                 self.record_older_edge(ticket);
                 Ok(())
             }
             WindowDelta::IgnoredStale => Err(PageRefusal::Superseded),
+            WindowDelta::Notice(ProjectionNotice::MessageTooLarge { .. })
+                if ticket.selector_kind == PageSelectorKind::Newest =>
+            {
+                self.cursors.clear();
+                self.forget_first_page();
+                self.replace_history = self.live_during_page;
+                if fenced && !self.projection.approvals_fenced() {
+                    self.queue_approval_refresh();
+                }
+                Ok(())
+            }
             WindowDelta::Notice(notice) => {
                 if matches!(notice, ProjectionNotice::StartAgain { .. }) {
                     self.cursors.clear();
@@ -270,6 +315,13 @@ impl PageRefusal {
         match self {
             Self::Invalid => refusal(502, "invalid page"),
             Self::Superseded => refusal(409, "superseded page"),
+            Self::Notice(ProjectionNotice::MessageTooLarge { .. }) => {
+                let message = agstui_projection::router_reason_words::MESSAGE_TOO_LARGE;
+                crate::opencode_route_table::json_response(
+                    400,
+                    serde_json::json!({"message":message,"error":message}),
+                )
+            }
             Self::Notice(notice) => refusal(409, &format!("{notice:?}")),
         }
     }

@@ -13,6 +13,7 @@ fn a_delivered_prompt_stays_visible_while_its_turn_runs() {
         activity: TurnActivity::Running,
     };
     let gateway = ScriptedGateway {
+        capabilities: None,
         page: vec![
             prompt(1, 10, "saved question"),
             answer(2, 20, "saved answer"),

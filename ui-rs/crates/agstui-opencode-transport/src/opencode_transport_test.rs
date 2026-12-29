@@ -121,10 +121,10 @@ async fn quiet_home_and_attached_streams_keep_the_same_decoder_active() {
                 "attached={attached}"
             );
         }
-        get(&t, "session").await;
+        t.emit("server.connected", json!({}));
         assert_eq!(
             decoded.next().await.unwrap().unwrap().tag(),
-            "session.created"
+            "server.connected"
         );
         assert_eq!(activity.load(Ordering::SeqCst), 6);
     }
@@ -141,7 +141,7 @@ async fn real_event_restarts_the_keepalive_interval() {
     assert!(futures_util::poll!(events.body.next()).is_pending());
     clock.advance(Duration::from_secs(10));
     get(&t, "session").await;
-    event(&mut events, "session.created").await;
+    event(&mut events, "switchboard.sessions.updated").await;
     for seconds in [5, 9] {
         clock.advance(Duration::from_secs(seconds));
         assert!(futures_util::poll!(events.body.next()).is_pending());
@@ -274,7 +274,12 @@ async fn composer_catalog_selects_one_available_switchboard_model() {
     ) else {
         panic!("expected a single agent, provider and model");
     };
-    assert_eq!(agent.id.as_str(), "switchboard");
+    assert_eq!(agent.id.as_str(), "not known yet");
+    assert_eq!(provider.name, "not known yet");
+    assert_eq!(model.name, "not known yet");
+    let info = client.server_info().await.unwrap();
+    assert_eq!(info.pid, i64::from(std::process::id()));
+    assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(agent.mode, AgentInfoMode::Primary);
     assert!(!agent.hidden);
     let selected = agent.model.as_ref().expect("missing agent default");
@@ -322,7 +327,7 @@ async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
     client.location_get(&Default::default()).await.unwrap();
     client.command_list(&Default::default()).await.unwrap();
     client.config_get(&Default::default()).await.unwrap();
-    client.project_list(&Default::default()).await.unwrap();
+    assert!(client.project_list(&Default::default()).await.is_err());
     client.vcs_get(&Default::default()).await.unwrap();
     client.plugin_list(&Default::default()).await.unwrap();
     client.skill_list(&Default::default()).await.unwrap();
@@ -334,10 +339,12 @@ async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
         .unwrap();
     client.reference_list(&Default::default()).await.unwrap();
     client.integration_list(&Default::default()).await.unwrap();
-    client
-        .experimental_job_list(&Default::default())
-        .await
-        .unwrap();
+    assert!(
+        client
+            .experimental_job_list(&Default::default())
+            .await
+            .is_err()
+    );
     assert_eq!(
         json!(client.experimental_migration_v1_status().await.unwrap()),
         json!({"status":"completed"})
@@ -373,7 +380,7 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
     let mut events = send(&t, "event", None).await;
     event(&mut events, "server.connected").await;
     open(&t).await;
-    event(&mut events, "session.created").await;
+    event(&mut events, "switchboard.sessions.updated").await;
     event(&mut events, "switchboard.turn.changed").await;
     // OpenCode marks the session working for OSC 7501.
     event(&mut events, "session.execution.started").await;
@@ -400,16 +407,16 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
         let body: Value = serde_json::from_slice(&refused.bytes().await.unwrap()).unwrap();
         assert_eq!(
             body,
-            json!({"error":"decide this request in the approval dialog (F7)"})
+            json!({"error":"decide this request in the approval dialog"})
         );
     }
     assert!(backend.answers.lock().unwrap().is_empty());
     backend.fail.store(true, Ordering::SeqCst);
-    for (path, input) in [
-        ("session/ses_demo/prompt", json!({"text":"draft"})),
-        (form, json!({"answer":{"2":"test"}})),
+    for (path, input, status) in [
+        ("session/ses_demo/prompt", json!({"text":"draft"}), 502),
+        (form, json!({"answer":{"2":"test"}}), 409),
     ] {
-        assert_eq!(send(&t, path, Some(input)).await.status, 502, "{path}");
+        assert_eq!(send(&t, path, Some(input)).await.status, status, "{path}");
     }
     let target = t.lock().focused.clone().unwrap();
     t.interrupt_turn(&target, "turn-a").await;
@@ -434,7 +441,13 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
         text: "sent".into(),
         ..Default::default()
     };
+    // The interrupt above is still unresolved on turn-a.
+    *backend.next_prompt_action.lock().unwrap() = Some("queuePrompt");
     let reply = client.session_prompt(&prompt).await.unwrap();
+    assert_eq!(
+        backend.commands.lock().unwrap()[2].request["action"]["kind"],
+        "queuePrompt"
+    );
     assert_eq!(reply.payload.text, "sent");
     assert_eq!(
         backend.commands.lock().unwrap()[2].request["action"]["parts"][0]["text"],
@@ -472,7 +485,7 @@ async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
         let mut events = send(&transport, "event", None).await;
         event(&mut events, "server.connected").await;
         open(&transport).await;
-        event(&mut events, "session.created").await;
+        event(&mut events, "switchboard.sessions.updated").await;
         event(&mut events, "switchboard.turn.changed").await;
         {
             let (path, input) = ("session/ses_demo/prompt", json!({"text":"draft"}));
@@ -480,7 +493,19 @@ async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
             assert_eq!(response.status, 409, "{path} {outcome:?}");
             assert_eq!(
                 serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
-                json!({"error":"command not confirmed"})
+                {
+                    let reason = match outcome {
+                        SessionCommandOutcome::Refused {
+                            reason: CommandRefusalCause::NotAdmitted,
+                        } => "This Mac didn't admit the session.",
+                        SessionCommandOutcome::OnRecord { .. } => "That turn has already ended.",
+                        SessionCommandOutcome::Unknown { .. } => {
+                            "It may have been sent. Look at the session before you send it again."
+                        }
+                        _ => "It may have been sent. Look at the session before you send it again.",
+                    };
+                    json!({"error":reason,"message":reason})
+                }
             );
         }
         let target = transport.lock().focused.clone().unwrap();
@@ -496,42 +521,6 @@ async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
                 assert_eq!(command.router_reply, router_reply);
             }
         });
-    }
-}
-
-#[tokio::test]
-async fn unsaved_decisions_never_acknowledge_a_form() {
-    use agentstudio_gateway_contract::local_approval_wire::ApprovalDecideReply;
-    for reply in [
-        ApprovalDecideReply::AlreadyDecided {
-            reason: "answered elsewhere".into(),
-        },
-        ApprovalDecideReply::Unavailable {
-            reason: "offline".into(),
-        },
-        ApprovalDecideReply::Invalid {
-            reason: "invalid answer".into(),
-        },
-    ] {
-        let (transport, backend) = setup_with_backend(Backend {
-            decision_reply: Some(reply.clone()),
-            ..Default::default()
-        });
-        open(&transport).await;
-        get(&transport, "permission/request").await;
-        get(&transport, "form").await;
-        let response = send(
-            &transport,
-            "session/ses_demo/form/frm_demo/reply",
-            Some(json!({"answer":{"2":"test"}})),
-        )
-        .await;
-        assert_eq!(response.status, 409, "{reply:?}");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
-            json!({"error":"decision not saved"})
-        );
-        assert_eq!(backend.answers.lock().unwrap().len(), 1);
     }
 }
 
@@ -556,7 +545,7 @@ async fn one_decision_keeps_its_operation_id_across_timeout_and_cancellation() {
     clock.advance(Duration::from_secs(64));
     assert!(futures_util::poll!(&mut attempt).is_pending());
     clock.advance(Duration::from_secs(1));
-    assert_eq!(attempt.await.status, 502);
+    assert_eq!(attempt.await.status, 409);
     let mut retry = Box::pin(answer());
     assert!(futures_util::poll!(&mut retry).is_pending());
     assert_eq!(answer().await.status, 409);

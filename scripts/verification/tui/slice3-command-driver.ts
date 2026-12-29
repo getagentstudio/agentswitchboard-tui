@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { until } from "./fixture-terminal.ts";
 import { encodeTerminalKeys } from "./wterm-key-encoder.ts";
+import { terminalTap } from "./terminal-tap.ts";
 import { renderOriginal } from "./wterm-original-capture.ts";
 import type { ManagedPty } from "./wterm-pty-session.ts";
 import {
@@ -15,11 +16,8 @@ import {
 } from "./wterm-terminal-core.ts";
 
 export const commandStates = [
-  "01-btw-empty",
-  "02-btw-pending",
-  "03-btw-answered",
-  "04-btw-error",
-  "05-btw-copy",
+  "01-unserved-command",
+  "04-archived-prompt",
   "06-compact-success",
   "07-compact-busy",
   "08-fork-success",
@@ -32,7 +30,6 @@ export const commandStates = [
 ] as const;
 export type CommandState = (typeof commandStates)[number];
 
-const sidePanelTitle = "Side chat";
 const boxDrawing = /[\u2500-\u259f]/g;
 
 export function flatten(text: string): string {
@@ -42,26 +39,10 @@ export function flatten(text: string): string {
 export interface ScreenView {
   readonly raw: string;
   readonly all: string;
-  /** The transcript side. Empty when the side chat covers the screen. */
-  readonly main: string;
-  /** The side chat. Empty when it is closed. */
-  readonly panel: string;
 }
 
-/** Splits a frame at the side chat's left edge so wrapped rows of one side never join the other. */
-export function splitScreen(raw: string): ScreenView {
-  const lines = raw.split("\n");
-  const title = lines.find(
-    (line) => line.includes(sidePanelTitle) && /\[(split|full)\]/.test(line),
-  );
-  const all = flatten(raw);
-  if (!title) return { raw, all, main: all, panel: "" };
-  const left = title.indexOf(sidePanelTitle);
-  const cut = (from: number, to?: number): string =>
-    flatten(lines.map((line) => line.slice(from, to)).join("\n"));
-  return title.includes("[full]")
-    ? { raw, all, main: "", panel: all }
-    : { raw, all, main: cut(0, left), panel: cut(left) };
+function splitScreen(raw: string): ScreenView {
+  return { raw, all: flatten(raw) };
 }
 
 /** The status bar stacks "Interrupt turn" over "Running", which flattens into a false refusal. */
@@ -74,7 +55,8 @@ export function saysTurnIsRunning(text: string): boolean {
 /** Texts the terminal received through OSC 52, in the order they arrived. */
 export function clipboardWrites(bytes: Uint8Array): readonly string[] {
   const text = Buffer.from(bytes).toString("latin1");
-  return Array.from(text.matchAll(/\x1b\]52;[a-z]*;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)/g), (match) =>
+  const sequence = new RegExp(String.raw`\x1b\]52;[a-z]*;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)`, "g");
+  return Array.from(text.matchAll(sequence), (match) =>
     Buffer.from(match[1] ?? "", "base64").toString("utf8"),
   );
 }
@@ -120,6 +102,10 @@ export class CommandDriver {
   /** 120 columns docks the side chat. The two narrow grids give it the whole screen. */
   get split(): boolean {
     return this.context.grid.columns >= 120;
+  }
+
+  tap(label: string): void {
+    this.send("-l", terminalTap(this.screen().raw, label));
   }
 
   send(...keys: string[]): void {
@@ -227,15 +213,15 @@ export class CommandDriver {
     }
   }
 
-  /** A notice lasts five seconds. An earlier one would cover the next state's picture. */
+  /** A notice lasts twelve seconds. An earlier one would cover the next state's picture. */
   private async noticesGone(): Promise<void> {
     const notice = /\u2503 .* x +\u2503/;
-    await until("notices to clear", () => (notice.test(this.screen().raw) ? undefined : true));
+    await until("notices to clear", () => (notice.test(this.screen().raw) ? undefined : true), 15_000);
   }
 
   /** Escape on a bare transcript arms the interrupt, so only a visible overlay gets one. */
   private async dismissOverlays(): Promise<void> {
-    const overlay = /Side chat|Sessions F6|Search sessions|Fork session|Archive this session/;
+    const overlay = /Sessions|Search sessions|Fork session|Archive this chat/;
     for (let attempt = 0; attempt < 4 && overlay.test(this.screen().all); attempt++) {
       this.send("Escape");
       await Bun.sleep(300);
@@ -251,3 +237,4 @@ export class CommandDriver {
     }
   }
 }
+

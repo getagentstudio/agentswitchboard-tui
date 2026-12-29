@@ -42,7 +42,9 @@ impl LiveParts {
                 ..
             } => (item_id, part_id, part_revision, Some(from_byte), text, None),
             FollowFrame::Baseline { .. } => return Ok(ObservationDelta::Ignored),
-            FollowFrame::Event { .. } | FollowFrame::End { .. } => {
+            FollowFrame::WaitingListChanged { .. }
+            | FollowFrame::Event { .. }
+            | FollowFrame::End { .. } => {
                 return Err("unexpected live frame");
             }
         };

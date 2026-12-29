@@ -127,7 +127,6 @@ impl DaemonLink {
             .collect();
         for stream_id in serving {
             self.cancel_upstream_read(stream_id);
-            self.streams.insert(stream_id, DaemonStream::Refused);
         }
         for (session, (stream_id, _)) in std::mem::take(&mut self.follow_lanes) {
             self.cancel_upstream_follow(session, stream_id);
@@ -135,6 +134,14 @@ impl DaemonLink {
         // Commands with the source stay with it: the source lets go of them
         // in `connection_closed_on`, and nothing is sent again (R42).
         self.awaiting_command.clear();
+        for stream in std::mem::take(&mut self.streams).into_keys() {
+            self.offers.close_lane(stream);
+            self.forget_read_fence(stream);
+        }
+        self.finish_after_drain.clear();
+        self.direct_writes.clear();
+        self.page_sessions.clear();
+        self.update_tracked();
         self.deliver_upstream_cancels(source);
         source.connection_closed_on(self.serial);
     }

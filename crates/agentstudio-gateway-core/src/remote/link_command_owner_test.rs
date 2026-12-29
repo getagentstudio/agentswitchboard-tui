@@ -137,7 +137,7 @@ async fn nothing_is_sent_while_no_connection_admits_reads_and_the_command_waits(
 
 fn structured_request(payload: &str) -> Map<String, Value> {
     json!({"requestId":command_id(20),"action":{"kind":"autoPrompt","parts":[
-        {"kind":"text","text":payload},{"kind":"fileRef","path":"src/main.rs"}
+        {"kind":"text","text":payload},{"kind":"attachment","attachmentId":"01938a3e-7c2d-7a11-8b22-334455667743"}
     ],"settings":{"mode":"code"}}})
     .as_object()
     .unwrap()
@@ -158,9 +158,7 @@ fn prompt_admission_charges_each_retained_buffer_once() {
         };
         let staged = parsed.inline_arguments.len() > COMMAND_INLINE_MAX_BYTES;
         let charge = if staged {
-            stage_manifest(&request, prompt).len()
-                + prompt.staged_body.content().len()
-                + if structured { text.len() } else { 0 }
+            stage_manifest(&request, prompt).len() + prompt.text.as_deref().unwrap().len()
         } else {
             parsed.inline_arguments.len() + text.len()
         };
@@ -188,10 +186,7 @@ fn prompt_admission_charges_each_retained_buffer_once() {
         assert_eq!(held.prompt_text.as_deref(), Some(text.as_str()));
         assert_eq!(held.staged.is_some(), staged);
         if let Some((_, body)) = &held.staged {
-            assert_eq!(
-                Arc::ptr_eq(held.prompt_text.as_ref().unwrap(), body),
-                !structured
-            );
+            assert!(Arc::ptr_eq(held.prompt_text.as_ref().unwrap(), body));
         }
     }
 }
@@ -238,19 +233,20 @@ async fn structured_parts_round_trip_through_begin_utf8_pieces_and_finalize() {
     let next = || sent.lock().unwrap().pop_front().unwrap();
     assert!(owner.supports_structured_staging());
     let request = structured_request(&"€".repeat(140_000));
-    let expected = request["action"]["parts"].to_string();
+    let expected = "€".repeat(140_000);
     let waiting = submit(&owner, &request);
     let GatewayCommand::SendCommandCall { call, .. } = next() else {
         panic!("missing stage begin")
     };
     assert_eq!(call.kind, CommandCallKind::StageBegin);
     let manifest: Value = serde_json::from_slice(call.arguments.as_bytes()).unwrap();
+    assert_eq!(manifest["mediaType"], "text/plain");
+    assert_eq!(manifest["isText"], true);
     assert_eq!(
-        manifest["mediaType"],
-        "application/vnd.switchboard.prompt+json"
+        manifest["attachments"],
+        json!(["01938a3e-7c2d-7a11-8b22-334455667743"])
     );
-    assert_eq!(manifest["isText"], false);
-    assert_eq!(manifest["name"], "prompt-parts.json");
+    assert_eq!(manifest["name"], "prompt.txt");
     assert_eq!(manifest["settings"], json!({"mode":"code"}));
     assert_eq!(manifest["encodedLen"], expected.len());
     let staging = json!({"kind":"staging","stageId":"stage-1","expiresAtMs":1_800_000_060_000_u64});

@@ -38,7 +38,7 @@ pub(super) struct FixtureCommands(Mutex<BTreeMap<Uuid, (u64, SessionCommandResul
 struct QueuedPrompt {
     version: u32,
     display: String,
-    composer: String,
+    parts: Vec<Value>,
 }
 
 /// Waiting prompts and the child sessions this fixture serves.
@@ -49,8 +49,11 @@ pub(super) struct FixtureDrivingState {
     #[cfg(any(test, feature = "fixture-gateway"))]
     archived: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "fixture-gateway"))]
+    closed: std::sync::atomic::AtomicBool,
+    #[cfg(any(test, feature = "fixture-gateway"))]
     side_chat: Mutex<Option<FixtureSideChat>>,
     daily: Mutex<Option<DailySession>>,
+    attachments: Mutex<BTreeMap<String, Value>>,
     waiting: Mutex<BTreeMap<String, QueuedPrompt>>,
     children: Mutex<BTreeMap<String, Arc<FixtureSessionSource>>>,
 }
@@ -97,7 +100,6 @@ impl FixtureSessionSource {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    #[cfg(any(test, feature = "fixture-gateway"))]
     pub(in crate::fixture) fn fork_ids(&self) -> Vec<String> {
         self.driving
             .children
@@ -224,6 +226,9 @@ impl FixtureSessionSource {
         let mut child =
             Self::from_records(1, Vec::new()).with_timing(super::ReadTiming::default(), clock);
         child.session_id = id.to_owned();
+        if id.starts_with("ses_daily_") {
+            child.enable_daily_driving();
+        }
         if let Some(message) = assistant {
             child.append_message(TranscriptItemKind::AgentMessage, message)?;
         }
@@ -247,12 +252,33 @@ impl FixtureSessionSource {
             .checked_add(1)
             .ok_or(SessionSourceError::Unavailable)?;
         let cursor = state.cursor;
-        let record = record(
-            cursor.sequence,
+        // Approval and turn signals advance the receipt but take no
+        // transcript place. Keep the next place for the scripted reply.
+        let order = if kind == TranscriptItemKind::UserMessage {
+            super::items_as_of(&state.retained, cursor.sequence)
+                .last()
+                .map_or(0, |saved| saved.view.order)
+                .checked_add(1)
+                .ok_or(SessionSourceError::Unavailable)?
+        } else {
+            cursor.sequence
+        };
+        let mut record = record(
+            order,
             &format!("msg_fixture_{}_{}", cursor.epoch, cursor.sequence),
             kind,
             text,
         );
+        if order != cursor.sequence {
+            let saved = super::items_as_of(std::slice::from_ref(&record), order)
+                .pop()
+                .ok_or(SessionSourceError::Unavailable)?;
+            record.event =
+                agentstudio_gateway_contract::observation_records::TranscriptEvent::SessionItem {
+                    item: saved.item,
+                };
+            record.sequence = cursor.sequence;
+        }
         state.retained.push(record.clone());
         let _ = self.live.send(FixtureUpdate::Item { cursor, record });
         eprintln!(
@@ -351,13 +377,22 @@ impl FixtureSessionSource {
             });
         };
         let (cursor, ending) = match (kind, action_kind) {
+            #[cfg(any(test, feature = "fixture-gateway"))]
+            (DrivingKind::Prompt(_), _)
+                if self
+                    .driving
+                    .closed
+                    .load(std::sync::atomic::Ordering::Acquire) =>
+            {
+                self.refuse_fixture("sessionClosed")?
+            }
             (DrivingKind::Prompt(prompt), "queuePrompt") => {
                 let order = self.enqueue(
                     &id,
                     QueuedPrompt {
                         version: 1,
-                        display: display_text(prompt, action),
-                        composer: prompt.text.clone().unwrap_or_default(),
+                        display: self.display_prompt(prompt, action)?,
+                        parts: self.prompt_parts(prompt)?,
                     },
                 )?;
                 let cursor = self.publish_queue()?;
@@ -367,7 +402,7 @@ impl FixtureSessionSource {
                 (cursor, ending)
             }
             (DrivingKind::Prompt(prompt), _) => {
-                let text = display_text(prompt, action);
+                let text = self.display_prompt(prompt, action)?;
                 let cursor = self.append_message(TranscriptItemKind::UserMessage, &text)?;
                 self.start_daily_turn(&id)?;
                 (cursor, received(cursor))
@@ -387,28 +422,8 @@ impl FixtureSessionSource {
                 )
             }
             #[cfg(any(test, feature = "fixture-gateway"))]
-            (_, "closeSession" | "archiveSession") => {
-                let mut daily = self
-                    .driving
-                    .daily
-                    .lock()
-                    .map_err(|_| SessionSourceError::Unavailable)?;
-                if let Some(session) = daily.as_mut() {
-                    session.end_turn(self)?;
-                }
-                let cursor = self.append_event(
-                    1,
-                    agentstudio_gateway_contract::observation_records::TranscriptEvent::ReceiptStep,
-                )?;
-                let ending = if action_kind == "archiveSession" {
-                    self.driving
-                        .archived
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    "archived"
-                } else {
-                    "closed"
-                };
-                (cursor, json!({"kind":ending,"eventNumber":cursor.sequence}))
+            (_, "closeSession" | "reopenSession" | "archiveSession") => {
+                self.change_chat_state(action_kind)?
             }
             #[cfg(any(test, feature = "fixture-gateway"))]
             (_, "sideChat" | "closeSideChat") => self.side_chat_action(
@@ -522,7 +537,7 @@ impl FixtureSessionSource {
             ),
             QueueChange::PullBack => (
                 self.append_message(TranscriptItemKind::Notice, "fixture pullBackQueued")?,
-                json!({ "kind": "pulledBack", "parts": [{ "kind": "text", "text": prompt.composer }] }),
+                json!({ "kind": "pulledBack", "parts": prompt.parts }),
             ),
         };
         self.publish_queue()?;
@@ -558,30 +573,11 @@ impl FixtureSessionSource {
     }
 }
 
-/// R53. Append labels in part order. Neither inline bytes nor viewer source metadata are displayed.
-fn display_text(
-    prompt: &crate::session::command_requests::PromptRequest,
-    action: Option<&Value>,
-) -> String {
-    let mut text = prompt.text.clone().unwrap_or_default();
-    let parts = action
-        .and_then(|a| a.get("parts"))
-        .and_then(Value::as_array);
-    for part in parts.into_iter().flatten() {
-        let (label, field) = match part.get("kind").and_then(Value::as_str) {
-            Some("skill") => ("skill", "name"),
-            Some("fileRef") => ("file", "path"),
-            Some("inlineAttachment") => ("attachment", "name"),
-            _ => continue,
-        };
-        let value = part.get(field).and_then(Value::as_str).unwrap_or("unnamed");
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&format!("[{label}:{value}]"));
-    }
-    text
-}
+#[path = "fixture_attachments.rs"]
+mod fixture_attachments;
+#[cfg(any(test, feature = "fixture-gateway"))]
+#[path = "fixture_chat_state.rs"]
+mod fixture_chat_state;
 
 /// The Router's ending for a command it saved as received.
 fn received(cursor: Cursor) -> Value {

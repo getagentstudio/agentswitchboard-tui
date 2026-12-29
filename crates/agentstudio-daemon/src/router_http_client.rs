@@ -25,7 +25,10 @@ use serde_json::value::RawValue;
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 
+#[path = "router_admission.rs"]
+mod router_admission;
 use crate::router_sse_events::{SseDecodeError, SseEventDecoder};
+use router_admission::{ConnectionPlace, Priority, RouterAdmission};
 
 /// The Router's session read endpoint.
 pub const ROUTER_SESSION_PATH: &str = "/mcp/session";
@@ -47,6 +50,9 @@ pub enum RouterReadTool {
     Page,
     Search,
     WaitingApprovals,
+    Capabilities,
+    StartOptions,
+    FilesFind,
     Follow,
 }
 
@@ -56,6 +62,9 @@ impl RouterReadTool {
             Self::Inspect => "session_read_inspect",
             Self::Page => "session_read_page",
             Self::Search => "session_read_search",
+            Self::Capabilities => "session_capabilities",
+            Self::StartOptions => "session_start_options",
+            Self::FilesFind => "session_files_find",
             Self::WaitingApprovals => "session_read_waiting_approvals",
             Self::Follow => "session_read_follow",
         }
@@ -73,6 +82,7 @@ pub enum RouterCommandTool {
     StageCancel,
     Status,
     BodyRange,
+    SettingsChange,
 }
 
 impl RouterCommandTool {
@@ -84,6 +94,7 @@ impl RouterCommandTool {
             Self::StageFinalize => "session_command_stage_finalize",
             Self::StageCancel => "session_command_stage_cancel",
             Self::Status => "session_command_status",
+            Self::SettingsChange => "session_settings_change",
             Self::BodyRange => "session_command_body_range",
         }
     }
@@ -191,6 +202,7 @@ impl Drop for ConnectionDriver {
 /// An open follow stream. Dropping it closes the connection.
 #[derive(Debug)]
 pub struct RouterFollowStream {
+    catalog: Arc<tokio::sync::Mutex<Option<router_version::Catalog>>>,
     body: Incoming,
     decoder: SseEventDecoder,
     ready: std::collections::VecDeque<String>,
@@ -205,8 +217,12 @@ impl RouterFollowStream {
                 return parse_follow_event(&data).map(Some);
             }
             let Some(frame) = self.body.frame().await else {
+                *self.catalog.lock().await = None;
                 return Ok(None);
             };
+            if frame.is_err() {
+                *self.catalog.lock().await = None;
+            }
             let frame = frame.map_err(|error| RouterCallError::StreamBroken(error.to_string()))?;
             if let Ok(data) = frame.into_data() {
                 let events = self.decoder.feed(&data).map_err(|error| match error {
@@ -272,6 +288,9 @@ fn parse_follow_event(data: &str) -> Result<FollowStreamEvent, RouterCallError> 
 /// Calls the Router at one address.
 #[derive(Clone, Debug)]
 pub struct RouterHttpClient {
+    admission: Arc<std::sync::OnceLock<Arc<RouterAdmission>>>,
+    background: bool,
+    catalog: Arc<tokio::sync::Mutex<Option<router_version::Catalog>>>,
     transport: RouterTransport,
 }
 #[derive(Clone)]
@@ -295,11 +314,48 @@ impl RouterHttpClient {
     pub fn new(address: SocketAddr) -> Self {
         Self {
             transport: RouterTransport::Tcp(address),
+            catalog: Arc::default(),
+            admission: Arc::default(),
+            background: false,
         }
     }
 
     pub fn with_transport(transport: RouterTransport) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            catalog: Arc::default(),
+            admission: Arc::default(),
+            background: false,
+        }
+    }
+    // All clients cloned by the bridge share this gate, including previously
+    // cloned handles and the pin reader's deferred DELETE.
+    pub(crate) fn bind_clock(&self, clock: Arc<dyn agentstudio_link_core::LinkClock>) {
+        self.admission
+            .get_or_init(|| Arc::new(RouterAdmission::new(clock)));
+    }
+    pub(crate) fn background(&self) -> Self {
+        Self {
+            background: true,
+            ..self.clone()
+        }
+    }
+    fn priority(&self, tool: &str) -> Priority {
+        if self.background {
+            return Priority::Background;
+        }
+        match tool {
+            "session_command_stage_begin"
+            | "session_command_stage_append"
+            | "session_command_stage_finalize" => Priority::Upload,
+            "session_read_follow" | "session_read_page" | "session_read_waiting_approvals" => {
+                Priority::Front
+            }
+            "session_command_submit"
+            | "session_settings_change"
+            | "session_command_stage_cancel" => Priority::Person,
+            _ => Priority::Background,
+        }
     }
     pub fn address(&self) -> Option<SocketAddr> {
         match self.transport {
@@ -338,13 +394,30 @@ impl RouterHttpClient {
         credential: &RouterCredential,
         reader: &ReaderSessionId,
     ) -> Result<ToolReply, RouterCallError> {
-        let (response, _driver) = self.send(tool_name, arguments, credential, reader).await?;
-        let body = Limited::new(response.into_body(), MAX_UNARY_REPLY_BYTES)
-            .collect()
-            .await
-            .map_err(|_| RouterCallError::MalformedReply("a reply past its bound or broken"))?
-            .to_bytes();
-        parse_unary(&body)
+        let Some(arguments) = self
+            .prepare(tool_name, arguments, credential, reader)
+            .await?
+        else {
+            return router_version::older();
+        };
+        let result = async {
+            let (response, _driver) = self.send(tool_name, &arguments, credential, reader).await?;
+            let body = Limited::new(response.into_body(), MAX_UNARY_REPLY_BYTES)
+                .collect()
+                .await
+                .map_err(|_| RouterCallError::MalformedReply("a reply past its bound or broken"))?
+                .to_bytes();
+            if router_version::unknown(&body) {
+                *self.catalog.lock().await = None;
+                return router_version::older();
+            }
+            parse_unary(&body)
+        }
+        .await;
+        if result.is_err() {
+            *self.catalog.lock().await = None;
+        }
+        result
     }
 
     /// Opens a follow with `arguments` (the follow request object).
@@ -354,28 +427,40 @@ impl RouterHttpClient {
         credential: &RouterCredential,
         reader: &ReaderSessionId,
     ) -> Result<FollowReply, RouterCallError> {
-        let (response, driver) = self
-            .send(RouterReadTool::Follow.name(), arguments, credential, reader)
-            .await?;
-        let event_stream = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.starts_with("text/event-stream"));
-        if !event_stream {
-            let body = Limited::new(response.into_body(), MAX_UNARY_REPLY_BYTES)
-                .collect()
-                .await
-                .map_err(|_| RouterCallError::MalformedReply("a reply past its bound or broken"))?
-                .to_bytes();
-            return parse_unary(&body).map(FollowReply::Ended);
+        let name = RouterReadTool::Follow.name();
+        let Some(arguments) = self.prepare(name, arguments, credential, reader).await? else {
+            return router_version::older().map(FollowReply::Ended);
+        };
+        let result = async {
+            let (response, driver) = self.send(name, &arguments, credential, reader).await?;
+            let event_stream = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("text/event-stream"));
+            if !event_stream {
+                let body = Limited::new(response.into_body(), MAX_UNARY_REPLY_BYTES)
+                    .collect()
+                    .await
+                    .map_err(|_| {
+                        RouterCallError::MalformedReply("a reply past its bound or broken")
+                    })?
+                    .to_bytes();
+                return parse_unary(&body).map(FollowReply::Ended);
+            }
+            Ok(FollowReply::Stream(RouterFollowStream {
+                body: response.into_body(),
+                decoder: SseEventDecoder::new(MAX_FOLLOW_EVENT_BYTES),
+                ready: std::collections::VecDeque::new(),
+                _driver: driver,
+                catalog: self.catalog.clone(),
+            }))
         }
-        Ok(FollowReply::Stream(RouterFollowStream {
-            body: response.into_body(),
-            decoder: SseEventDecoder::new(MAX_FOLLOW_EVENT_BYTES),
-            ready: std::collections::VecDeque::new(),
-            _driver: driver,
-        }))
+        .await;
+        if result.is_err() {
+            *self.catalog.lock().await = None;
+        }
+        result
     }
 
     async fn send(
@@ -392,6 +477,7 @@ impl RouterHttpClient {
             "params": { "name": tool_name, "arguments": arguments },
         });
         self.exchange(
+            self.priority(tool_name),
             Request::post(ROUTER_SESSION_PATH).header(header::CONTENT_TYPE, "application/json"),
             Bytes::from(serde_json::to_vec(&body).unwrap_or_default()),
             credential,
@@ -407,6 +493,7 @@ impl RouterHttpClient {
         reader: &ReaderSessionId,
     ) -> Result<(), RouterCallError> {
         self.exchange(
+            Priority::Background,
             Request::delete(ROUTER_SESSION_PATH),
             Bytes::new(),
             credential,
@@ -418,16 +505,22 @@ impl RouterHttpClient {
 
     async fn exchange(
         &self,
+        priority: Priority,
         request: hyper::http::request::Builder,
         body: Bytes,
         credential: &RouterCredential,
         reader: &ReaderSessionId,
     ) -> Result<(hyper::Response<Incoming>, ConnectionDriver), RouterCallError> {
+        let place = match self.admission.get() {
+            Some(gate) => Some(gate.enter(priority).await),
+            None => None,
+        };
         let unreachable = |error: std::io::Error| RouterCallError::Unreachable(error.to_string());
         match &self.transport {
             RouterTransport::Tcp(address) => {
                 let stream = TcpStream::connect(address).await.map_err(unreachable)?;
                 Self::send_on(
+                    place,
                     stream,
                     address.to_string(),
                     request,
@@ -449,6 +542,7 @@ impl RouterHttpClient {
                 .await
                 .map_err(unreachable)?;
                 Self::send_on(
+                    place,
                     socket,
                     "localhost".into(),
                     request,
@@ -461,6 +555,7 @@ impl RouterHttpClient {
         }
     }
     async fn send_on(
+        place: Option<ConnectionPlace>,
         stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         host: String,
         request: hyper::http::request::Builder,
@@ -473,6 +568,7 @@ impl RouterHttpClient {
             .map_err(|error| RouterCallError::Unreachable(error.to_string()))?;
         let driver = ConnectionDriver(tokio::spawn(async move {
             let _closed = connection.await;
+            drop(place);
         }));
         let request = request
             .header(header::HOST, host)
@@ -492,6 +588,8 @@ impl RouterHttpClient {
     }
 }
 
+#[path = "router_version.rs"]
+mod router_version;
 #[cfg(test)]
 #[path = "router_http_client_test.rs"]
 mod tests;

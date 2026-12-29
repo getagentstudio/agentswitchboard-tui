@@ -169,6 +169,16 @@ async fn only_archive_ends_the_listed_session() {
             .as_deref(),
         Some("ended")
     );
+    let prompt = json!({"kind":"autoPrompt","parts":[{"kind":"text","text":"back"}]});
+    assert_eq!(
+        submit(&source, 4, prompt.clone()).await["reason"],
+        "sessionClosed"
+    );
+    assert_eq!(
+        submit(&source, 5, json!({"kind":"reopenSession"})).await["kind"],
+        "reopened"
+    );
+    assert_eq!(submit(&source, 6, prompt).await["kind"], "received");
     assert_eq!(
         submit(&source, 3, json!({"kind":"archiveSession"})).await["kind"],
         "archived"
@@ -189,7 +199,11 @@ fn request(sequence: u8, action: Value) -> Map<String, Value> {
     request
 }
 
-async fn submit(source: &Arc<FixtureSessionSource>, sequence: u8, action: Value) -> Value {
+pub(super) async fn submit(
+    source: &Arc<FixtureSessionSource>,
+    sequence: u8,
+    action: Value,
+) -> Value {
     let result = source
         .drive(DrivingCall::Submit {
             target: fixture_target(),
@@ -376,8 +390,8 @@ async fn live_submitted_user_item_matches_its_saved_page_before_the_running_sign
     use futures_util::{FutureExt, StreamExt};
     let source = Arc::new(FixtureSessionSource::from_records(1, vec![]));
     source.enable_daily_driving();
-    let mut stream = source
-        .observe(
+    let follow = || {
+        source.observe(
             ObserveArguments {
                 target: fixture_target(),
                 timeout_seconds: 5,
@@ -388,8 +402,18 @@ async fn live_submitted_user_item_matches_its_saved_page_before_the_running_sign
             },
             CancellationToken::new(),
         )
-        .await
-        .unwrap();
+    };
+    let mut stream = follow().await.unwrap();
+    assert!(matches!(
+        stream.next().await,
+        Some(SessionObservation::History {
+            record: agentstudio_gateway_contract::observation_records::OrderedRecord {
+                event: TranscriptEvent::TurnBaseline { open_turn_id: None },
+                ..
+            },
+            ..
+        })
+    ));
     assert!(matches!(
         stream.next().await,
         Some(SessionObservation::SnapshotEnd(_))
@@ -415,6 +439,17 @@ async fn live_submitted_user_item_matches_its_saved_page_before_the_running_sign
     };
     assert!(matches!(record.event, TranscriptEvent::TurnActivity { .. }));
     submit(&source, 2, json!({"kind":"closeSession"})).await;
+    while matches!(stream.next().await, Some(SessionObservation::Live { .. })) {}
+    assert!(follow().await.is_err());
+    assert_eq!(
+        submit(&source, 4, json!({"kind":"reopenSession"})).await["kind"],
+        "reopened"
+    );
+    let mut stream = follow().await.unwrap();
+    while matches!(
+        stream.next().await,
+        Some(SessionObservation::History { .. })
+    ) {}
     submit(&source, 3, json!({"kind":"compactSession"})).await;
     let mut notices = Vec::new();
     while let Some(Some(SessionObservation::Live { record, .. })) = stream.next().now_or_never() {
@@ -426,4 +461,133 @@ async fn live_submitted_user_item_matches_its_saved_page_before_the_running_sign
         }
     }
     assert_eq!(notices, [json!("Session compacted")]);
+}
+
+#[tokio::test]
+async fn lost_file_finalize_can_be_recovered_and_taken_back_without_the_body() {
+    use crate::fixture::{
+        fixture_script::ClientScenario, fixture_workspace_ext::FixtureWorkspaceExt,
+    };
+    use crate::session::session_workspace_ext::SessionWorkspaceExtSource;
+    use agentstudio_gateway_contract::session_commands_ext_wire::ClientTool;
+    let source = FixtureSessionSource {
+        client_scenario: ClientScenario::LostFinalize,
+        ..Default::default()
+    };
+    let source = Arc::new(source);
+    let workspace = FixtureWorkspaceExt::new(
+        source.clone(),
+        Arc::new(crate::clock_tracker::TrackedClock::default()),
+    )
+    .unwrap();
+    let target = fixture_target();
+    let id = "01900000-0000-7000-8000-000000000099";
+    let begin = ClientTool::SessionAttachmentBegin {
+        target: target.clone(),
+        request_id: id.into(),
+        expires_at_ms: u64::MAX - 1,
+        encoded_len: 4,
+        sha256_hex: crate::session::command_requests::sha256_hex(b"YWJj"),
+        name: "a.pdf".into(),
+        media_type: "application/pdf".into(),
+    };
+    let call = |tool| workspace.client_tool(tool, CancellationToken::new());
+    let opened = call(begin.clone()).await.unwrap();
+    assert_eq!(opened["stageId"], id);
+    let appended = call(ClientTool::SessionAttachmentAppend {
+        target: target.clone(),
+        stage_id: id.into(),
+        offset: 0,
+        piece: "YWJj".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(appended["receivedBytes"], 4);
+    assert!(
+        call(ClientTool::SessionAttachmentFinalize {
+            target,
+            stage_id: id.into()
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(call(begin).await.unwrap()["attachmentId"], id);
+    let queued=submit(&source,1,json!({"kind":"queuePrompt","parts":[{"kind":"text","text":"review"},{"kind":"attachment","attachmentId":id}],"settings":{}})).await;
+    assert_eq!(queued["kind"], "queued");
+    let pulled = submit(
+        &source,
+        2,
+        queue_change("pullBackQueued", "01900000-0000-7000-8000-000000000001", 1),
+    )
+    .await;
+    assert_eq!(
+        pulled["change"]["parts"],
+        json!([{"kind":"text","text":"review"},{"kind":"attachment","attachmentId":id,"name":"a.pdf","mediaType":"application/pdf","bytes":3}])
+    );
+}
+
+#[tokio::test]
+async fn expired_return_preserves_text_and_marks_only_the_attachment_expired() {
+    let source = Arc::new(FixtureSessionSource {
+        client_scenario: crate::fixture::fixture_script::ClientScenario::ExpiredReturn,
+        ..Default::default()
+    });
+    let id = "01900000-0000-7000-8000-000000000099";
+    source.remember_attachment(id,json!({"kind":"attachment","attachmentId":id,"name":"sample.png","mediaType":"image/png","bytes":3})).unwrap();
+    let queued=submit(&source,1,json!({"kind":"queuePrompt","parts":[{"kind":"text","text":"describe"},{"kind":"attachment","attachmentId":id}],"settings":{}})).await;
+    assert_eq!(queued["kind"], "queued");
+    let pulled = submit(
+        &source,
+        2,
+        queue_change("pullBackQueued", "01900000-0000-7000-8000-000000000001", 1),
+    )
+    .await;
+    let parts = &pulled["change"]["parts"];
+    assert_eq!(parts[0], json!({"kind":"text","text":"describe"}));
+    assert_eq!(parts[1]["expiresAtMs"], 0);
+    assert_eq!(parts[1]["attachmentId"], id);
+}
+
+#[tokio::test]
+async fn approval_hints_advance_the_receipt_but_do_not_overtake_the_scripted_reply() {
+    let source = Arc::new(FixtureSessionSource::from_records(
+        1,
+        vec![super::super::record(
+            520,
+            "previous",
+            agentstudio_gateway_contract::observation_records::TranscriptItemKind::UserMessage,
+            "previous",
+        )],
+    ));
+    for _ in 0..3 {
+        source.approvals_changed(&fixture_target()).unwrap();
+    }
+    let receipt = source
+        .drive(DrivingCall::Submit {
+            target: fixture_target(),
+            request: request(
+                1,
+                json!({"kind":"autoPrompt","parts":[{"kind":"text","text":"new prompt"}]}),
+            ),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        receipt.outcome,
+        agentstudio_gateway_contract::session_command_wire::SessionCommandOutcome::OnRecord {
+            receipt: 524
+        }
+    ));
+    let reply = json!({"id":"reply","order":"522","firstSeenAtMs":12,"body":{"kind":"assistant","group":{"id":"g","order":"522"},"body":{"kind":"message","text":{"text":"scripted","cut":false}}}});
+    source
+        .append_session_item(1, serde_json::value::to_raw_value(&reply).unwrap())
+        .unwrap();
+    let (cut, history) = source.snapshot().unwrap();
+    let page = super::super::items_as_of(&history, cut.sequence);
+    assert_eq!(
+        page.iter().map(|s| s.view.order).collect::<Vec<_>>(),
+        [520, 521, 522]
+    );
+    assert!(page[1].item.as_str().contains("new prompt"));
+    assert!(page[2].item.as_str().contains("scripted"));
 }

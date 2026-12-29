@@ -30,6 +30,11 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+pub struct ObservationOptions {
+    pub waiting_details: bool,
+    pub turn_events: bool,
+}
+
 pub struct GatewayToolCall {
     pub id: RequestId,
     pub tool_name: String,
@@ -40,6 +45,8 @@ pub struct GatewayToolCall {
 }
 pub const MAX_CONCURRENT_OBSERVATIONS: usize = 16;
 pub struct GatewayService<Source> {
+    pub(super) local_activity: bool,
+    start_catalog: super::start_catalog::StartCatalog,
     clock: Arc<dyn LinkClock>,
     diagnostics: Arc<dyn DiagnosticSink>,
     observations: Arc<Semaphore>,
@@ -62,6 +69,8 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
     ) -> Self {
         let source = Arc::new(source);
         Self {
+            local_activity: false,
+            start_catalog: Default::default(),
             clock,
             diagnostics: Arc::new(NoopDiagnosticSink),
             observations: Arc::new(Semaphore::new(MAX_CONCURRENT_OBSERVATIONS)),
@@ -76,6 +85,11 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn LinkClock>) -> Self {
         self.clock = clock;
+        self
+    }
+    #[must_use]
+    pub fn with_local_activity(mut self) -> Self {
+        self.local_activity = true;
         self
     }
     pub fn clock(&self) -> &Arc<dyn LinkClock> {
@@ -117,6 +131,35 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
         call: GatewayToolCall,
         cancellation: CancellationToken,
     ) -> GatewayCallOutcome {
+        self.dispatch_with_extensions(call, cancellation, true, false)
+            .await
+    }
+    pub async fn dispatch_with_extensions(
+        &self,
+        call: GatewayToolCall,
+        cancellation: CancellationToken,
+        directory: bool,
+        waiting_details: bool,
+    ) -> GatewayCallOutcome {
+        self.dispatch_with_observation_options(
+            call,
+            cancellation,
+            directory,
+            ObservationOptions {
+                waiting_details,
+                turn_events: false,
+            },
+        )
+        .await
+    }
+
+    pub async fn dispatch_with_observation_options(
+        &self,
+        call: GatewayToolCall,
+        cancellation: CancellationToken,
+        directory: bool,
+        options: ObservationOptions,
+    ) -> GatewayCallOutcome {
         let cancel_on_drop = cancellation.clone().drop_guard();
         let GatewayToolCall {
             id,
@@ -126,10 +169,17 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
             raw_request_bytes,
         } = call;
         let bytes = raw_request_bytes.max(raw_arguments.get().len());
-        if bytes > COMMAND_REQUEST_BYTES || bytes > REQUEST_BYTES && tool_name != SUBMIT_TOOL {
+        if bytes > COMMAND_REQUEST_BYTES
+            || bytes > REQUEST_BYTES
+                && tool_name != SUBMIT_TOOL
+                && (tool_name
+                    != agentstudio_gateway_contract::session_commands_ext_wire::ATTACHMENT_APPEND
+                    || bytes > REQUEST_BYTES + 4096)
+        {
             return refusal(EnvelopeCode::FrameTooLarge);
         }
         let context = DispatchContext {
+            directory,
             id: id.clone(),
             diagnostics: self.diagnostics.as_ref(),
         };
@@ -140,6 +190,19 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
         let approvals = self.approvals.as_deref();
         let workspace_ext = self.workspace_ext.as_deref();
         match tool_name.as_str() {
+            "session_activity" => {
+                context.record("session_activity", String::new());
+                super::activity_dispatch::answer_activity(
+                    source,
+                    scope,
+                    self.local_activity,
+                    self.clock.as_ref(),
+                    id,
+                    raw_arguments.get(),
+                    cancellation,
+                )
+                .await
+            }
             "events_observe" => {
                 let Ok(arguments) = serde_json::from_str::<ObserveArguments>(raw_arguments.get())
                 else {
@@ -161,6 +224,8 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
                     return encode_source_error(id, SessionSourceError::Unavailable);
                 };
                 let limits = ObservationLimits {
+                    waiting_details: options.waiting_details,
+                    turn_events: options.turn_events,
                     max_events: arguments.max_events,
                     max_bytes: arguments.max_bytes,
                 };
@@ -210,13 +275,35 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
             "session_search" => {
                 answer_search(raw_arguments.get(), scope, pages, context, cancellation).await
             }
-            tool @ ("session_create" | "session_capabilities" | "session_fs_find") => {
+            tool @ ("session_capabilities"
+            | "session_start_options"
+            | "session_settings_change"
+            | "session_files_find"
+            | "session_attachment_begin"
+            | "session_attachment_append"
+            | "session_attachment_cancel"
+            | "session_attachment_finalize") => {
+                context.record(tool, String::new());
+                super::client_dispatch::dispatch(
+                    source,
+                    super::client_dispatch::ClientAccess {
+                        scope,
+                        extension: workspace_ext,
+                        catalog: &self.start_catalog,
+                    },
+                    id,
+                    tool,
+                    raw_arguments.get(),
+                    cancellation,
+                )
+                .await
+            }
+            tool @ "session_create" => {
                 answer_workspace_tool(
                     tool,
                     raw_arguments.get(),
                     scope,
                     workspace_ext,
-                    source.supports_structured_staging(),
                     context,
                     cancellation,
                 )

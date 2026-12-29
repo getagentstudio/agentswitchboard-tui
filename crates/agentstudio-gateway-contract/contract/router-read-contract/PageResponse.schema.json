@@ -743,6 +743,17 @@
         "older": {
           "$ref": "#/$defs/PageEdge"
         },
+        "openTurnId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only a version two newest page reports the turn open at its pinned event."
+        },
         "pinId": {
           "$ref": "#/$defs/PinId"
         }
@@ -1821,6 +1832,13 @@
       "description": "Whether a waiting prompt runs when its turn comes, or waits until someone acts.",
       "oneOf": [
         {
+          "enum": [
+            "cannotBeSent",
+            "mayHaveBeenSent"
+          ],
+          "type": "string"
+        },
+        {
           "const": "queued",
           "description": "It runs, first in first out, when the running turn ends (R66).",
           "type": "string"
@@ -1851,6 +1869,16 @@
         "preview": {
           "$ref": "#/$defs/BoundedText"
         },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitingReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "requestId": {
           "$ref": "#/$defs/RequestId"
         },
@@ -1872,6 +1900,26 @@
         "preview"
       ],
       "type": "object"
+    },
+    "WaitingReason": {
+      "enum": [
+        "turnRunning",
+        "stopSettling",
+        "recordingBehind",
+        "centralUnavailable",
+        "textUnreadable",
+        "stopped",
+        "sessionClosed",
+        "restarted",
+        "agentGone",
+        "confirmNeeded",
+        "behindHeld",
+        "contentUnsupported",
+        "textDamaged",
+        "senderMayNotDrive",
+        "mayHaveBeenSent"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1890,6 +1938,15 @@
         "kind": {
           "const": "ok",
           "type": "string"
+        },
+        "unreadableWaiting": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "waitingPrompts": {
           "items": {

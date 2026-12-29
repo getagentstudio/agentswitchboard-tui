@@ -280,7 +280,7 @@ fn wrong_build_credit_ledger_fails_the_message_list_has_no_allowance_message() {
             | LinkMessage::ControlRefused(_)
             | LinkMessage::Switch(_)
             | LinkMessage::StreamRefused(_)
-            | LinkMessage::PageRequest(_)
+            | LinkMessage::StartOptions{..}| LinkMessage::PageRequest(_)
             | LinkMessage::PageItem(_)
             | LinkMessage::PageEnd(_)
             | LinkMessage::FollowRequest(_)

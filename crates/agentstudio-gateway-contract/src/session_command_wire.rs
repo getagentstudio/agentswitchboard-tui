@@ -32,6 +32,7 @@ pub fn is_long_session_command(request: &Map<String, Value>) -> bool {
             "compactSession"
                 | "forkSession"
                 | "closeSession"
+                | "reopenSession"
                 | "archiveSession"
                 | "sideChat"
                 | "closeSideChat"
@@ -170,6 +171,7 @@ pub enum UnknownCommandCause {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CommandNotTakenReason {
+    OlderRouter,
     /// The request is not a command request the gateway can send.
     BadRequest,
     /// The same id with a different request.

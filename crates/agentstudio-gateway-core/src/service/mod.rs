@@ -1,4 +1,6 @@
+mod activity_dispatch;
 mod approval_dispatch;
+mod client_dispatch;
 mod driving_dispatch;
 pub mod gateway_service;
 mod gateway_service_typed;
@@ -6,6 +8,7 @@ mod observation_order;
 pub mod observation_stream;
 mod observation_tap;
 mod session_control_dispatch;
+mod start_catalog;
 mod tool_json_encoding;
 mod workspace_dispatch;
 use crate::ports::diagnostic_sink::{DiagnosticSink, GatewayDiagnostic};
@@ -20,6 +23,7 @@ pub enum GatewayCallOutcome {
 }
 struct DispatchContext<'a> {
     pub id: RequestId,
+    pub directory: bool,
     pub diagnostics: &'a dyn DiagnosticSink,
 }
 impl DispatchContext<'_> {

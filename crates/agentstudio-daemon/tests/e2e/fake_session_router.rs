@@ -39,6 +39,8 @@ pub type RouterBody = BoxBody<Bytes, Infallible>;
 /// Deliberate wrong builds of the read path behind the daemon.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RouterFaults {
+    pub first_catalog: bool,
+    pub append_loss: Option<crate::upload_resume::AppendLoss>,
     /// Every page holds the session's whole history, whatever was asked.
     pub whole_history_pages: bool,
     /// After a restart, every follow position is refused as start-again,
@@ -60,6 +62,9 @@ pub struct RouterCall {
 /// What a wait can read of the fake Router.
 #[derive(Clone, Debug, Default)]
 pub struct RouterSnapshot {
+    pub status_requests: usize,
+    pub catalog_requests: usize,
+    pub upload: crate::upload_resume::UploadTrace,
     pub calls: Vec<RouterCall>,
     pub dropped_calls: u64,
     pub follows_dropped: u64,

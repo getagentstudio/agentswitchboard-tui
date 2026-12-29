@@ -17,6 +17,8 @@ pub struct Desktop {
     pub dispatched: RefCell<Vec<String>>,
     pub opened: RefCell<Option<String>>,
     pub composer: RefCell<Option<String>>,
+    pub editor_hidden: std::cell::Cell<bool>,
+    pub discard_edit: std::cell::Cell<bool>,
     pub notices: RefCell<Vec<String>>,
     pub fetches: RefCell<Option<Vec<Fetch>>>,
     pub edits: RefCell<Vec<String>>,
@@ -28,6 +30,18 @@ pub struct Desktop {
 impl Read for Desktop {
     fn route(&self) -> Route {
         self.route.clone()
+    }
+    fn composer(&self) -> Option<opencode_plugin_abi::Composer> {
+        if self.editor_hidden.get() {
+            return None;
+        }
+        Some(
+            serde_json::from_value(json!({
+                "text": self.composer.borrow().as_deref().unwrap_or_default(),
+                "cursor": 0, "focused": self.opened.borrow().is_none()
+            }))
+            .unwrap(),
+        )
     }
     fn theme_mode(&self) -> ThemeMode {
         ThemeMode::Dark
@@ -60,6 +74,12 @@ impl Host for Desktop {
     }
     fn open_route(&self, _: &str) {
         panic!("open route")
+    }
+    fn edit_tab(&self, edit: opencode_plugin_abi::TabEdit) -> bool {
+        assert!(
+            matches!(edit,opencode_plugin_abi::TabEdit::Close{session:Some(id)} if matches!(&self.route,Route::Session{id:active} if *active==id))
+        );
+        true
     }
     fn navigate(&self, _: Route) {
         panic!("navigate")
@@ -99,9 +119,16 @@ impl Host for Desktop {
         }
     }
     fn edit_composer(&self, edit: ComposerEdit) {
+        if self.editor_hidden.get() || self.discard_edit.get() {
+            return;
+        }
         if let ComposerEdit::Insert { text } = &edit
             && self.fetches.borrow().is_some()
         {
+            self.composer
+                .borrow_mut()
+                .get_or_insert_with(String::new)
+                .push_str(text);
             self.edits.borrow_mut().push(text.clone());
             return;
         }
@@ -126,6 +153,9 @@ pub fn view_text(node: &Node) -> String {
 }
 
 impl Desktop {
+    pub fn can_disable(&self, name: &str) -> bool {
+        self.enabled.borrow().contains_key(name)
+    }
     pub fn command_enabled(&self, name: &str) -> bool {
         *self
             .enabled
@@ -135,12 +165,14 @@ impl Desktop {
     }
 
     pub fn open(&self, registry: &Registered, key: &str, name: &str) {
-        let (_, run) = registry
-            .layers()
-            .iter()
-            .find(|(l, _)| l.keys.iter().any(|b| b.key == key))
+        let (command, _) = registry
+            .commands()
+            .find(|(cmd, _)| {
+                cmd.slash.as_deref() == Some(key) || cmd.aliases.iter().any(|alias| alias == key)
+            })
             .unwrap();
-        assert_eq!(run(self, &key_event(key)), Handled::Consume);
+        assert_eq!(command.name, name);
+        assert_eq!(self.command(registry, name), Handled::Consume);
         assert_eq!(self.opened.borrow().as_deref(), Some(name));
     }
     pub fn command(&self, registry: &Registered, name: &str) -> Handled {

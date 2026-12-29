@@ -30,12 +30,23 @@ fn queued_session(paused: Option<QueuePauseReason>) -> ActiveSession {
         }))
         .unwrap(),
         approvals: None,
-        approvals_fenced: true,
+        connection: Default::default(),
+        live_revision: 0,
+        transcript_ready: false,
         pending: vec![],
         commands: vec![],
+        turn_unresolved: false,
         running_turn_id: None,
         newer_trimmed: false,
+        newest_too_large: false,
         queue_paused: paused,
+        catalog_notice: None,
+
+        closed: false,
+        archived: false,
+        approvals_slow: false,
+
+        unreadable_waiting: None,
         waiting_prompts: vec![
             serde_json::from_value(json!({
                 "entryId":ENTRY_ID, "version":7, "order":1, "state":state,
@@ -70,7 +81,7 @@ fn has_resume_button(node: &Node) -> bool {
             on_click: Some(click),
             ..
         } => {
-            *click == Click::command("switchboard.queue_resume")
+            *click == Click::command("switchboard.queue_resume.tap")
                 && spans.iter().any(|s| s.text.trim() == "Resume")
         }
         _ => false,
@@ -119,28 +130,31 @@ fn restart_bar_and_pull_back_wait_for_confirmation_and_restore_only_once() {
     let (host, mut registry) = queue_screen(Some(QueuePauseReason::Restart));
     let bar = registry
         .renders()
+        .filter(|(_, placement, _)| placement.path == "session.composer.top")
         .find_map(|(_, _, render)| {
             let Render::Show(Node::Box { children, .. }) =
                 render(&host, &Default::default(), &Default::default())
             else {
                 return None;
             };
-            Some(
-                children
-                    .iter()
-                    .filter_map(|n| {
-                        if let Node::Text { spans, .. } = n {
-                            Some(spans.iter().map(|s| s.text.as_str()).collect::<String>())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<String>(),
-            )
+            let text = children
+                .iter()
+                .filter_map(|n| {
+                    if let Node::Text { spans, .. } = n {
+                        Some(spans.iter().map(|s| s.text.as_str()).collect::<String>())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<String>();
+            text.contains("waiting").then_some(text)
         })
         .unwrap();
     assert!(
-        bar.contains("Paused (Restart)") && bar.contains("draft") && !bar.contains("hidden"),
+        bar.matches("held: the Router was restarted").count() == 1
+            && bar.contains("1 waiting · held: the Router was restarted")
+            && bar.contains("draft")
+            && !bar.contains("hidden"),
         "{bar}"
     );
     assert_eq!(
@@ -448,12 +462,11 @@ fn pull_back_fetch_and_wake_share_one_insertion_in_either_order() {
 #[test]
 fn manual_restore_before_wake_claims_and_inserts_the_pull_back_once() {
     let mut pull = PendingPullBack::submit();
-    pull.host.composer.replace(Some("typing".into()));
     pull.confirm(Origin::Submit);
     pull.refresh_status_before_wake();
     assert_eq!(pull.host.command(&pull.registry, RESTORE), Handled::Consume);
     assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
-    assert_eq!(pull.host.composer.borrow().as_deref(), Some("typing"));
+    assert_eq!(pull.host.composer.borrow().as_deref(), Some("full draft"));
     assert!(!pull.host.command_enabled(RESTORE));
     assert_eq!(pull.invoke_restore(), Handled::Pass);
     pull.wake();
@@ -508,3 +521,43 @@ fn pull_back_status_without_text_notifies_once_unless_refused() {
         pull.registry.dispose(Some(&pull.host));
     }
 }
+
+#[test]
+fn queue_controls_cannot_appear_before_their_commands_are_enabled() {
+    let host = Desktop::default();
+    let screen = Arc::new(Mutex::new(ScreenSnapshot::default()));
+    let current = screen.clone();
+    let handle = PluginHandle::new(SwitchboardPluginState::new(
+        move || current.lock().unwrap().clone(),
+        |_| panic!("unexpected dispatch"),
+    ));
+    let mut registry = Registered::new(plugin().id, None);
+    with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
+    screen.lock().unwrap().active = Some(queued_session(Some(QueuePauseReason::Restart)));
+    // An unrelated redraw may run after the transport publishes its snapshot
+    // and before the queued plugin wake reaches the UI thread.
+    let visible = |registry: &mut Registered| {
+        registry.renders().any(|(_, _, render)| {
+            matches!(
+                render(&host,&Default::default(),&Default::default()),
+                Render::Show(node) if has_resume_button(&node)
+            )
+        })
+    };
+    let pull = "switchboard.queue_pull_back";
+    assert_eq!(
+        visible(&mut registry),
+        host.command_enabled(pull),
+        "before wake"
+    );
+    host.wake(&registry);
+    assert!(
+        visible(&mut registry) && host.command_enabled(pull),
+        "after wake"
+    );
+}
+
+#[path = "navigation_actions_test.rs"]
+mod navigation_actions;
+#[path = "queue_recovery_test.rs"]
+mod queue_recovery;

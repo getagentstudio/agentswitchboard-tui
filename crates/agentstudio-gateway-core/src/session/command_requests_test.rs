@@ -75,6 +75,12 @@ fn a_stop_and_other_actions_are_told_apart_and_an_image_has_no_composer_text() {
         panic!("still a prompt");
     };
     assert_eq!(prompt.text, None);
+    for size in [1, 384 * 1024 + 1] {
+        assert_eq!(
+            prompt.delivery(size, true),
+            Err(CommandNotTakenReason::BadRequest)
+        );
+    }
 }
 
 #[test]
@@ -154,15 +160,15 @@ fn a_stage_manifest_names_the_bodys_length_hash_verb_and_the_requests_own_fields
 
 #[test]
 fn mixed_prompt_restores_only_text_and_preserves_every_part_for_staging() {
-    let parts = json!([{"kind":"text","text":"a"},{"kind":"fileRef","path":"file"},{"kind":"text","text":"中"}]);
+    let parts = json!([{"kind":"text","text":"a"},{"kind":"attachment","attachmentId":"01938a3e-7c2d-7a11-8b22-334455667743"},{"kind":"text","text":"中"}]);
     let request = object(json!({"requestId":ID,"action":{"kind":"autoPrompt","parts":parts}}));
     let DrivingKind::Prompt(prompt) = read_command_request(&request).unwrap().kind else {
         panic!("prompt")
     };
     assert_eq!(prompt.text.as_deref(), Some("a中"));
     assert_eq!(
-        prompt.staged_body,
-        StagedPromptBody::StructuredParts(parts.to_string())
+        json!(prompt.attachments),
+        json!(["01938a3e-7c2d-7a11-8b22-334455667743"])
     );
     assert_eq!(
         prompt.delivery(384 * 1024, false),
@@ -181,6 +187,8 @@ fn mixed_prompt_restores_only_text_and_preserves_every_part_for_staging() {
 #[test]
 fn malformed_parts_cannot_become_an_empty_or_truncated_stage() {
     for parts in [
+        json!([{"kind":"futurePart","path":"file"}]),
+        json!([{"kind":"attachment","attachmentId":"bad"}]),
         Value::Null,
         json!([{}]),
         json!([{"kind":"text","text":1}]),

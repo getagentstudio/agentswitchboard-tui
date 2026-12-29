@@ -162,3 +162,30 @@ export class ChromeDevtools {
     }
   }
 }
+
+// macOS can launch a transient code-signing clone without its framework.
+// Retry only that startup fault. Rendering and capture run exactly once.
+export async function startCaptureChrome<T extends Pick<ChromeDevtools, "loadPage" | "close">>(
+  launch: () => T,
+  url: string,
+): Promise<{ chrome: T; session: string }> {
+  const start = async () => {
+    const chrome = launch();
+    try {
+      return { chrome, session: await chrome.loadPage(url) };
+    } catch (error) {
+      await chrome.close();
+      throw error;
+    }
+  };
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await start();
+    } catch (error) {
+      if (attempt >= 3 || !(error instanceof Error) ||
+          !/^Chrome exited SIGABRT dyld\[\d+\]: Library not loaded: [^\n]*Google Chrome Framework/.test(error.message) ||
+          !error.message.includes("com.google.Chrome.code_sign_clone/")) throw error;
+      console.warn(`Chrome startup failed (dyld missing Chrome Framework in code_sign_clone). Trying launch ${attempt + 1} of 3.`);
+    }
+  }
+}

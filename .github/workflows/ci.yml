@@ -182,7 +182,7 @@ jobs:
       - run: cargo check --manifest-path ui-rs/Cargo.toml -p agstui-switchboard-plugin --locked
       - run: bun run scripts/tooling/verify-release-licenses.ts --mode ci
       - run: cargo clippy --manifest-path ui-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
-      - run: cargo nextest run --manifest-path ui-rs/Cargo.toml --workspace --locked
+      - run: cargo nextest run --manifest-path ui-rs/Cargo.toml --workspace --locked --no-fail-fast
       - name: UI dependency policy
         run: |
           awk '/^source = "git\+.*tree-sitter-hcl/ && !/#fad991865fee927dd1de5e172fb3f08ac674d914"$/ {exit 1}' ui-rs/Cargo.lock

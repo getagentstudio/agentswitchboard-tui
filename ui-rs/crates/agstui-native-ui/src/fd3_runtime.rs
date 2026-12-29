@@ -40,6 +40,10 @@ pub fn run_with_stream(
             Default::default(),
         )
         .map_err(|_| StartupError::Shell)?
+        // The Router's existing R60 stage manifest requires the SHA-256 of
+        // the encoded text, just as it does for a staged text prompt.
+        .with_attachment_digest(opencode_util::hash::sha256_hex)
+        .with_launch_directory(launch_cwd.clone())
         .with_workspace_filter(options.workspace.map(|id| id.to_string()))
         .with_launch_machine(
             options.session.map(|id| id.to_string()),
@@ -61,7 +65,7 @@ pub fn run_with_stream(
             route = initial_route(&transport, options) => Ok(route),
         }
     })?;
-    let guard = ShutdownGuard::monitor(&runtime, app.proxy(), driver);
+    let guard = ShutdownGuard::monitor(&runtime, transport.clone(), driver);
     let result = shell_assembly::run_shell(&app, transport, clock, route, resume, &guard, mounted);
     guard.stop(&runtime)?;
     result
@@ -70,7 +74,9 @@ pub fn run_with_stream(
 async fn initial_route(transport: &SwitchboardTransport, options: CliOptions) -> Route {
     if transport.refresh_sessions().await
         && let Some(id) = options.session.map(|id| id.to_string())
-        && transport.open_session(&id).await
+        && transport
+            .open_session_with_navigation(&id, transport.begin_focus_navigation(&id))
+            .await
     {
         return Route::Session { id: id.into() };
     }

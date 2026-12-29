@@ -70,6 +70,11 @@ fn kind(value: &Value) -> Option<&str> {
 }
 
 fn answer_of(step: &CallStep, reply: &Value, now_unix_ms: u64) -> CallAnswer {
+    // Preserve the raw version ending for drive_on_link. It is final even
+    // during staging, so a status answer must never replace it.
+    if kind(reply) == Some("olderRouter") {
+        return CallAnswer::OlderRouter;
+    }
     match step {
         CallStep::Submit | CallStep::Interrupt | CallStep::StageFinalize { .. } => {
             command_answer(reply)
@@ -112,17 +117,37 @@ fn command_answer(reply: &Value) -> CallAnswer {
 /// a rename, a fork and a queue change are received and ended at once; a started or steered
 /// prompt is placed, never "ran"; a recorded refusal keeps its reason.
 fn ending_state(ending: &Value) -> Option<RouterCommandState> {
-    Some(match kind(ending)? {
-        "received" => RouterCommandState::Received,
-        "queued" => RouterCommandState::Queued,
-        "started" | "steered" | "compactionStarted" => RouterCommandState::Placed,
-        "mayHaveHappened" => RouterCommandState::MayHaveHappened,
-        "stopRequested" | "queueChanged" | "renamed" | "forked" | "closed" | "archived"
-        | "sideChatAnswered" | "sideChatClosed" => RouterCommandState::Ended,
-        "refused" => RouterCommandState::Refused {
+    use switchboard_session_calls::CommandEnding as Ending;
+    // The old panel's receipts and refusal codes unknown to this pin still carry a state.
+    let Ok(decision) = serde_json::from_value::<Ending>(ending.clone()) else {
+        return match kind(ending)? {
+            "sideChatAnswered" | "sideChatClosed" => Some(RouterCommandState::Ended),
+            "refused" => Some(RouterCommandState::Refused {
+                reason: ending.get("reason")?.as_str()?.to_owned(),
+            }),
+            _ => None,
+        };
+    };
+    Some(match decision {
+        Ending::Received { .. } => RouterCommandState::Received,
+        Ending::Queued { .. } => RouterCommandState::Queued,
+        Ending::Started { .. } | Ending::Steered { .. } | Ending::CompactionStarted { .. } => {
+            RouterCommandState::Placed
+        }
+        Ending::MayHaveHappened { .. } => RouterCommandState::MayHaveHappened,
+        Ending::StopRequested { .. }
+        | Ending::QueueChanged { .. }
+        | Ending::Renamed { .. }
+        | Ending::Forked { .. }
+        | Ending::Closed { .. }
+        | Ending::Reopened { .. }
+        | Ending::Archived { .. } => RouterCommandState::Ended,
+        Ending::Refused { .. } => RouterCommandState::Refused {
             reason: ending.get("reason")?.as_str()?.to_owned(),
         },
-        _ => return None,
+        Ending::StopRequestedRecordingUnavailable { .. }
+        | Ending::BeingDelivered { .. }
+        | Ending::AlreadyPlaced { .. } => return None,
     })
 }
 

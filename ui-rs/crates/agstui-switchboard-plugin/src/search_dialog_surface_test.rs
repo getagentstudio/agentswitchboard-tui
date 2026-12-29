@@ -50,8 +50,8 @@ fn search_rejects_late_results_and_jumps_to_the_selected_match() {
         .as_mut()
         .unwrap()
         .newer_trimmed = true;
-    assert!(text(&fixture.view(NAME, (48, 12))).contains("Reload live tail  Ctrl+L"));
-    fixture.key(NAME, "ctrl+o");
+    assert!(text(&fixture.view(NAME, (48, 12))).contains("Reload live tail"));
+    fixture.tap(NAME, "through-hit");
     assert!(
         matches!(fixture.actions.try_recv(),Ok(PluginAction::NewestThroughHit{hit,..}) if hit.item_id=="two")
     );
@@ -110,7 +110,7 @@ fn a_hit_past_the_limit_is_not_opened_and_the_dialog_says_why() {
                 "{shown}"
             );
             assert_eq!(shown.contains("over 600"), !openable, "{shown}");
-            fixture.key(NAME, "ctrl+o");
+            fixture.tap(NAME, "through-hit");
             let sent = fixture.actions.try_recv();
             if openable {
                 assert!(
@@ -194,5 +194,60 @@ fn empty_reply_and_failure_render_distinctly() {
         fixture.event(NAME, json!({"type":"submit","node":"query","text":"hello"}));
         fixture.handle.state().finish_search(generation, reply);
         assert!(text(&fixture.view(NAME, (48, 12))).contains(label));
+    }
+}
+
+#[test]
+fn empty_enter_makes_no_request_and_search_has_a_frame() {
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(active()),
+        ..Default::default()
+    });
+    for text_in in ["", "   "] {
+        fixture.event(NAME, json!({"type":"submit","node":"query","text":text_in}));
+        assert!(fixture.actions.try_recv().is_err());
+        for grid in [(48, 24), (80, 30), (120, 36)] {
+            let node = fixture.view(NAME, grid);
+            assert!(matches!(
+                node,
+                opencode_plugin_abi::v2::Node::Box {
+                    border: Some(_),
+                    ..
+                }
+            ));
+            assert!(text(&node).contains("Type what you look for."));
+            assert!(!text(&node).contains("bytes"));
+        }
+    }
+}
+
+#[test]
+fn a_pre_focus_backspace_updates_only_the_saved_query() {
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(active()),
+        ..Default::default()
+    });
+    fixture.event(NAME, json!({"type":"change","node":"query","text":"work"}));
+    assert_eq!(
+        fixture.key(NAME, "backspace"),
+        opencode_plugin_abi::interact::Handled::Consume
+    );
+    assert_eq!(fixture.handle.state().interaction().query, "wor");
+}
+#[test]
+fn tapping_through_opens_exactly_the_selected_hit_at_both_widths() {
+    for width in [38, 120] {
+        let f = found(&[Some(22), Some(15)]);
+        f.view(NAME, (width, 24));
+        f.key(NAME, "down");
+        let shown = f.view(NAME, (width, 24));
+        assert!(shown.children().iter().any(
+            |row| row.id() == Some("through-hit") && text(row).contains("Open through latest")
+        ));
+        f.tap(NAME, "through-hit");
+        assert!(
+            matches!(f.actions.try_recv(),Ok(PluginAction::NewestThroughHit{hit,..}) if hit.item_id=="m1")
+        );
+        assert!(f.actions.try_recv().is_err());
     }
 }

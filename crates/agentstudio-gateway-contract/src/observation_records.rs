@@ -4,6 +4,12 @@ use serde_json::value::RawValue;
 
 use crate::closed_kind::deserialize_closed_kind;
 
+/// Opts an observation stream into extended waiting states and reasons.
+pub const WAITING_HEADER: &str = "agentstudio-waiting-details";
+
+/// Readers opting in understand turn baselines and approval hints.
+pub const TURN_EVENTS_HEADER: &str = "agentstudio-turn-events";
+
 #[derive(Debug)]
 pub struct RawRouterItem(Box<RawValue>);
 
@@ -172,12 +178,20 @@ pub struct OrderedRecord {
     deny_unknown_fields
 )]
 pub enum TranscriptEvent {
+    /// At this cut, absence means idle. No receipt implies a turn ended.
+    TurnBaseline {
+        open_turn_id: Option<String>,
+    },
+    /// Re-read this session’s authorized waiting list.
+    ApprovalsChanged,
     ReceiptStep,
     TitleChanged {
         title: String,
     },
     QueueSnapshot {
         entries: Vec<WaitingPromptSummary>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unreadable_waiting: Option<std::num::NonZeroU32>,
         paused: Option<QueuePauseReason>,
     },
     TurnActivity {
@@ -353,6 +367,8 @@ pub enum ResultReason {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WaitingPromptSummary {
     pub entry_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub version: std::num::NonZeroU32,
     pub order: std::num::NonZeroU32,
     pub state: WaitingPromptState,
@@ -364,6 +380,8 @@ pub struct WaitingPromptSummary {
 pub enum WaitingPromptState {
     Queued,
     Paused,
+    CannotBeSent,
+    MayHaveBeenSent,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]

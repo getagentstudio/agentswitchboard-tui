@@ -46,7 +46,7 @@ fn turmoil_link_a_version_the_daemon_does_not_serve_is_refused_with_no_source_re
             refusal,
             Some(ControlRefusal::UnsupportedVersion {
                 offered: 9,
-                served: 1
+                served: 2
             })
         );
         gateway.send(GatewayCommand::RequestPage(page(1, "a")));
@@ -462,6 +462,58 @@ fn turmoil_link_a_daemon_silent_after_taking_requests_asks_again_or_fails_at_the
         let publications = gateway.stats().publications;
         assert_eq!(publications.get(&RequestId(1)), Some(&1));
         assert_eq!(publications.get(&RequestId(2)), None);
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+#[test]
+fn legacy_hello_serves_reads_and_blocks_new_tools() {
+    use agentstudio_link_wire::{PageQuery, RouterCallArguments, RouterReadTool};
+    let mut sim = simulation();
+    let router = Arc::new(Mutex::new(ScriptedRouter::default()));
+    start_daemon(&mut sim, router.clone());
+    sim.client("gateway", async move {
+        let (gateway, mut outputs) = GatewayHandle::new(
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
+            NegativeControls::none(),
+        );
+        gateway.set_wire_version(WireVersion(1));
+        dial(&gateway).await;
+        hello(&mut outputs).await;
+        let mut blocked = page(1, "a");
+        blocked.query = PageQuery::RouterCall {
+            tool: RouterReadTool::Capabilities,
+            arguments: RouterCallArguments::new(b"{}".to_vec()).unwrap(),
+        };
+        gateway.send(GatewayCommand::RequestPage(blocked));
+        assert_eq!(
+            next(&mut outputs, Duration::from_secs(5), |o| match o {
+                GatewayOutput::PageEnded {
+                    request: RequestId(1),
+                    end,
+                } => Some(end.clone()),
+                _ => None,
+            })
+            .await,
+            Some(PageEnd::Refused {
+                reason: PageRefusalReason::BadRequest
+            })
+        );
+        assert!(router.lock().unwrap().reads.is_empty());
+        gateway.send(GatewayCommand::RequestPage(page(2, "a")));
+        assert!(
+            next(&mut outputs, Duration::from_secs(5), |o| match o {
+                GatewayOutput::PagePublished {
+                    request: RequestId(2),
+                    ..
+                } => Some(()),
+                _ => None,
+            })
+            .await
+            .is_some()
+        );
+        assert_eq!(router.lock().unwrap().reads.len(), 1);
         Ok(())
     });
     sim.run().unwrap();

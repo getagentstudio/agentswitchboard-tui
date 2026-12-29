@@ -31,10 +31,26 @@
           "SearchResponse",
           "WaitingApprovalsRequest",
           "WaitingApprovalsResponse",
-          "LoadResponse"
+          "LoadResponse",
+          "CommandRequest",
+          "CommandResponse",
+          "CapabilitiesRequest",
+          "SettingsChangeRequest",
+          "BeginStageRequest",
+          "StageResponse",
+          "FilesFindRequest"
         ],
         "rustReader": "Requires 1 to 4096 UTF-8 bytes and refuses NUL.",
         "schema": "String with 1 to 4096 characters, a pattern that excludes NUL, and x-maxUtf8Bytes set to 4096."
+      },
+      {
+        "additionalRefusals": [],
+        "name": "WorkspaceId",
+        "roots": [
+          "StartOptionsRequest"
+        ],
+        "rustReader": "Requires the same UUID representation.",
+        "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
       },
       {
         "additionalRefusals": [],
@@ -55,7 +71,14 @@
           "SearchResponse",
           "WaitingApprovalsRequest",
           "WaitingApprovalsResponse",
-          "LoadResponse"
+          "LoadResponse",
+          "CommandRequest",
+          "CommandResponse",
+          "CapabilitiesRequest",
+          "SettingsChangeRequest",
+          "BeginStageRequest",
+          "StageResponse",
+          "FilesFindRequest"
         ],
         "rustReader": "Requires the same UUID representation.",
         "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
@@ -90,7 +113,14 @@
           "SearchResponse",
           "WaitingApprovalsRequest",
           "WaitingApprovalsResponse",
-          "LoadResponse"
+          "LoadResponse",
+          "CommandRequest",
+          "CommandResponse",
+          "CapabilitiesRequest",
+          "SettingsChangeRequest",
+          "BeginStageRequest",
+          "StageResponse",
+          "FilesFindRequest"
         ],
         "rustReader": "Requires an integer token from 1 to 2^53-1.",
         "schema": "Integer from 1 to 9007199254740991."
@@ -111,7 +141,14 @@
           "SearchResponse",
           "WaitingApprovalsRequest",
           "WaitingApprovalsResponse",
-          "LoadResponse"
+          "LoadResponse",
+          "CommandRequest",
+          "CommandResponse",
+          "CapabilitiesRequest",
+          "SettingsChangeRequest",
+          "BeginStageRequest",
+          "StageResponse",
+          "FilesFindRequest"
         ],
         "rustReader": "Requires the named triple and applies the inherited readers; the two-part pair is refused.",
         "schema": "Closed object requiring machineId, sessionId and attachmentGeneration with their inherited schema rules."
@@ -139,7 +176,11 @@
           "FollowFrame",
           "FollowEnd",
           "SearchResponse",
-          "WaitingApprovalsResponse"
+          "WaitingApprovalsResponse",
+          "CommandRequest",
+          "CommandResponse",
+          "BeginStageRequest",
+          "StageResponse"
         ],
         "rustReader": "Requires the same UUID representation.",
         "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
@@ -209,7 +250,7 @@
       "rule": "empty-page-edges-exhausted"
     }
   ],
-  "revision": "session-read-contract-v1-r5",
+  "revision": "session-read-contract-v1-r11",
   "rootOwners": {
     "switchboard-session-calls": [
       "InspectRequest",
@@ -223,7 +264,19 @@
       "SearchResponse",
       "WaitingApprovalsRequest",
       "WaitingApprovalsResponse",
-      "LoadResponse"
+      "LoadResponse",
+      "CommandRequest",
+      "CommandResponse",
+      "CapabilitiesRequest",
+      "CapabilitiesResponse",
+      "StartOptionsRequest",
+      "StartOptionsResponse",
+      "SettingsChangeRequest",
+      "SettingsChangeResponse",
+      "BeginStageRequest",
+      "StageResponse",
+      "FilesFindRequest",
+      "FilesFindResponse"
     ],
     "switchboard-session-payloads": [
       "Item",
@@ -248,7 +301,19 @@
     "SearchResponse",
     "WaitingApprovalsRequest",
     "WaitingApprovalsResponse",
-    "LoadResponse"
+    "LoadResponse",
+    "CommandRequest",
+    "CommandResponse",
+    "CapabilitiesRequest",
+    "CapabilitiesResponse",
+    "StartOptionsRequest",
+    "StartOptionsResponse",
+    "SettingsChangeRequest",
+    "SettingsChangeResponse",
+    "BeginStageRequest",
+    "StageResponse",
+    "FilesFindRequest",
+    "FilesFindResponse"
   ],
   "version": 1
 }

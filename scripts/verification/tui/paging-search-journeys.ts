@@ -222,16 +222,16 @@ export const abandonedPage: Scenario = {
 };
 
 async function findHit(screen: NativeScreen, words: string, hit: number): Promise<void> {
-  screen.send("C-f");
+  screen.send("-l", "/search", "Enter");
   await screen.visible("search", search);
   // The page keeps its last words and results, so a repeat needs no typing.
   if (!screen.flat().includes(`> Message #${hit} `)) {
-    screen.send("Tab");
     screen.send("-l", words);
     await screen.visible("query", words, "Enter to search");
     screen.send("Enter");
   }
   await screen.visible("hit", search, `> Message #${hit} `);
+  await screen.gone("search-done", "Searching...");
 }
 
 async function openDeep(rig: JourneyRig, pageReadDelayMs?: number): Promise<NativeScreen> {
@@ -248,9 +248,8 @@ export const editedSearch: Scenario = {
   },
   async run(rig, cases) {
     const screen = await openDeep(rig);
-    screen.send("C-f");
+    screen.send("-l", "/search", "Enter");
     await screen.visible("search", search);
-    screen.send("Tab");
     screen.send("-l", "build");
     await screen.visible("query", "Enter to search");
     screen.send("Enter");
@@ -306,9 +305,9 @@ export const hitInContext: Scenario = {
       await rig.capture(screen, "hit-in-context");
     });
     await cases.check("V14.reload-tail", async () => {
-      screen.send("C-f");
+      screen.send("-l", "/search", "Enter");
       await screen.visible("search-again", search, trimLabel);
-      screen.send("C-l");
+      screen.tap("Reload live tail");
       await screen.gone("reloading", trimLabel);
       screen.send("Escape");
       await screen.visible("tail", "Message #620 ");
@@ -330,7 +329,7 @@ export const depthBound: Scenario = {
     const hit = numberAtDepth(600);
     await cases.check("V14.depth-600", async () => {
       await findHit(screen, depth600Needle, hit);
-      screen.send("C-o");
+      screen.tap("Open through latest");
       await screen.visible("opened", `carries ${depth600Needle}.`, trimLabel);
       assertAnchored(await screen.settle("opened-settled"), hit);
       await rig.capture(screen, "depth-600");
@@ -338,21 +337,22 @@ export const depthBound: Scenario = {
     await cases.check("V14.open-races-reload", async () => {
       await findHit(screen, depth600Needle, hit);
       const offset = rig.gatewayLog().length;
-      screen.send("C-o");
+      screen.tap("Open through latest");
       await rig.logged("deep open under way", offset, /selector=NewestThroughHit/);
+      await screen.gone("open-chosen", search);
       await rig.publish();
-      screen.send("C-f");
+      screen.send("-l", "/search", "Enter");
       await screen.visible("search-during-open", search);
-      screen.send("C-l");
+      screen.tap("Reload live tail");
       screen.send("Escape");
       await screen.gone("search-closed", search);
       await rig.countersWhen("reads done", ({ activeSlots }) => activeSlots === 0);
       const raw = await screen.settle("race-settled", 900);
       assertUnbroken(messageNumbers(raw), "after the race");
       if (raw.includes(trimLabel)) {
-        screen.send("C-f");
+        screen.send("-l", "/search", "Enter");
         await screen.visible("search-after-race", search);
-        screen.send("C-l");
+        screen.tap("Reload live tail");
         await screen.gone("race-reloading", trimLabel);
         screen.send("Escape");
       }
@@ -367,13 +367,13 @@ export const beyondBound: Scenario = {
   name: "depth-601",
   outcomes: {
     "V14.depth-601": "A hit 601 messages from the newest is not opened: the UI says it is too deep",
-    "V14.after-refusal": "After the refusal the transcript is still there, or Ctrl+L brings it back",
+    "V14.after-refusal": "After the refusal the transcript is still there, or Reload live tail brings it back",
   },
   async run(rig, cases) {
     const screen = await openDeep(rig);
     await findHit(screen, depth601Needle, numberAtDepth(601));
     await cases.check("V14.depth-601", async () => {
-      screen.send("C-o");
+      adopted(!screen.raw().includes("Open through latest"), "too-deep action is still offered");
       const raw = await screen.settle("depth-601", 1500);
       await rig.capture(screen, "depth-601");
       const reads = sourceReads(rig.gatewayLog()) - 1;
@@ -390,10 +390,10 @@ export const beyondBound: Scenario = {
         await screen.gone("refusal-closed", search);
       }
       if (messageNumbers(screen.raw()).at(-1) === 620) return;
-      screen.send("C-f");
+      screen.send("-l", "/search", "Enter");
       await screen.visible("search-again", search);
       const offset = rig.gatewayLog().length;
-      screen.send("C-l");
+      screen.tap("Reload live tail");
       const reread = /fixture-read-page id=\d+ selector=Newest /;
       const asked = await rig.logged("tail reload", offset, reread).then(
         () => true,
@@ -401,11 +401,11 @@ export const beyondBound: Scenario = {
       );
       screen.send("Escape");
       await screen.gone("search-closed", search);
-      const numbers = messageNumbers(await screen.settle("after-ctrl-l"));
+      const numbers = messageNumbers(await screen.settle("after-tail-reload"));
       const request = asked ? "read the newest page" : "asked the gateway for nothing";
       adopted(
         numbers.at(-1) === 620,
-        `Ctrl+L ${request}, and the screen shows ${numbers.length} messages`,
+        `Reload live tail ${request}, and the screen shows ${numbers.length} messages`,
       );
     });
     await screen.exitCleanly();

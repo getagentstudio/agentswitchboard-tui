@@ -4,8 +4,7 @@ use crate::{
     fixtures::{capabilities, create_args, decision, other, prompt, refusal, target},
 };
 use agentstudio_gateway_contract::{
-    session_commands_ext_wire::{SessionCapabilitiesReply, SessionCreateReply},
-    session_focus_wire::SessionFocusResult,
+    session_commands_ext_wire::SessionCreateReply, session_focus_wire::SessionFocusResult,
     session_list_wire::SessionListReply,
 };
 
@@ -84,6 +83,8 @@ fn newer_session_list_preserves_partial_and_filter_status() {
         });
     }
     let reply = Ok(SessionListReply {
+        machines: None,
+        workspaces: None,
         sessions: vec![],
         partial: true,
         workspace_filter_applied: Some(false),
@@ -134,16 +135,12 @@ fn capability_generations_never_cross_endpoints() {
     core.apply(Event::CapabilitiesAnswered {
         target: target(),
         generation: 2,
-        reply: SessionCapabilitiesReply::Ready {
-            capabilities: capabilities(),
-        },
+        reply: Ok(capabilities()),
     });
     core.apply(Event::CapabilitiesAnswered {
         target: target(),
         generation: 1,
-        reply: SessionCapabilitiesReply::Unavailable {
-            reason: "old".into(),
-        },
+        reply: Err("old".into()),
     });
     for session in [other(), target()] {
         core.apply(Event::CapabilitiesCallFailed {

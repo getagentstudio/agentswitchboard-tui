@@ -101,6 +101,12 @@ pub struct CommandCallMachine {
 }
 
 impl CommandCallMachine {
+    /// Reserve from the same sequence for a call without a lasting command receipt.
+    pub fn reserve_call_id(&mut self) -> RequestId {
+        let id = RequestId(self.next_call);
+        self.next_call += 1;
+        id
+    }
     /// A machine whose stages reserve at most `stage_budget_bytes` (A34).
     /// It starts with no connection.
     pub fn new(stage_budget_bytes: usize) -> Self {
@@ -367,8 +373,7 @@ impl CommandCallMachine {
             return None;
         }
         let queued = self.queue.pop_next()?;
-        let call = RequestId(self.next_call);
-        self.next_call += 1;
+        let call = self.reserve_call_id();
         let long_submit = queued.step == CallStep::Submit
             && self.commands.get(&queued.command_id).is_some_and(|record| {
                 matches!(

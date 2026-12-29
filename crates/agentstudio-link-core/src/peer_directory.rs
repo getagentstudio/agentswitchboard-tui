@@ -13,7 +13,8 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use uuid::{Uuid, Variant};
+use crate::request_ids::is_uuid_v7;
+use uuid::Uuid;
 use workspace_capability_ticket::{MachineId, OrganizationId};
 
 /// The raw length of an ML-DSA-65 public key (FIPS 204).
@@ -66,10 +67,6 @@ pub enum MalformedPeerIdentity {
     IdentityKeyId,
     #[error("the public key is {len} bytes, not an ML-DSA-65 key's 1,952")]
     PublicKeyLength { len: usize },
-}
-
-fn is_uuid_v7(id: &Uuid) -> bool {
-    id.get_version_num() == 7 && id.get_variant() == Variant::RFC4122
 }
 
 impl TryFrom<PeerIdentityRecord> for PeerIdentity {

@@ -22,6 +22,8 @@ pub enum SessionSourceError {
     Denied,
     #[error("Session source is unavailable")]
     Unavailable,
+    #[error("Router unreachable")]
+    RouterUnreachable,
 }
 
 /// How a page read or search ended without an answer. Only these reads can be cancelled by
@@ -138,6 +140,27 @@ impl DrivingCall {
 }
 
 pub trait SessionSource: Send + Sync {
+    /// Local link only. Never fall through to directory, workspace or Central calls.
+    fn local_activity(
+        &self,
+        _target: SessionRef,
+        _cancel: CancellationToken,
+    ) -> impl Future<Output = agentstudio_gateway_contract::session_activity::Activity> + Send {
+        async { agentstudio_gateway_contract::session_activity::Activity::Unknown }
+    }
+    fn reachable(&self, _endpoint: &EndpointRef) -> bool {
+        false
+    }
+    fn client_tools_available(&self) -> bool {
+        false
+    }
+    fn client_tool(
+        &self,
+        _tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
+        _cancel: CancellationToken,
+    ) -> impl Future<Output = Result<Value, SessionSourceError>> + Send {
+        async { Err(SessionSourceError::Unavailable) }
+    }
     fn inspect(
         &self,
         request: InspectArguments,
@@ -196,6 +219,29 @@ pub trait SessionSource: Send + Sync {
 }
 
 impl<S: SessionSource> SessionSource for std::sync::Arc<S> {
+    async fn local_activity(
+        &self,
+        target: SessionRef,
+        cancel: CancellationToken,
+    ) -> agentstudio_gateway_contract::session_activity::Activity {
+        self.as_ref().local_activity(target, cancel).await
+    }
+    fn reachable(
+        &self,
+        endpoint: &agentstudio_gateway_contract::session_contract::EndpointRef,
+    ) -> bool {
+        self.as_ref().reachable(endpoint)
+    }
+    fn client_tools_available(&self) -> bool {
+        self.as_ref().client_tools_available()
+    }
+    async fn client_tool(
+        &self,
+        tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
+        cancel: CancellationToken,
+    ) -> Result<serde_json::Value, SessionSourceError> {
+        self.as_ref().client_tool(tool, cancel).await
+    }
     async fn inspect(
         &self,
         request: InspectArguments,

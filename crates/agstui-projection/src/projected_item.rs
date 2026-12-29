@@ -41,6 +41,8 @@ pub enum MessageIdentity {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProjectedMessage {
     pub identity: MessageIdentity,
+    /// The reported turn, when the non-usage items agree.
+    pub turn_id: Option<String>,
     /// Stable display key formatted canonically from `identity` (e.g. `saved:<h>:item:<id>`
     /// or `saved:<h>:group:<id>`).
     pub stable_id: String,
@@ -232,7 +234,10 @@ pub enum ProjectedItem {
     },
     Usage {
         item_id: String,
-        reading: UsageReading,
+        turn_id: Option<String>,
+        /// One typed reading, or a provider context snapshot and its optional cost.
+        /// An unreadable snapshot keeps its wire identity without reporting zero.
+        readings: Vec<UsageReading>,
     },
     OversizedNotice {
         item_id: String,

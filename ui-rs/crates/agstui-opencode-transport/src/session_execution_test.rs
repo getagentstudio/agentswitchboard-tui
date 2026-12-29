@@ -224,7 +224,7 @@ async fn attaching_mid_turn_reports_working_and_a_missed_end_reports_how_it_ende
 }
 
 #[tokio::test]
-async fn a_lost_link_ends_only_a_running_turn() {
+async fn a_lost_link_does_not_decide_the_outcome_of_a_turn() {
     let (t, _, feed, mut events) = attached().await;
     feed.send(SessionObservation::Ended(EndReason::Lost))
         .unwrap();
@@ -236,13 +236,10 @@ async fn a_lost_link_ends_only_a_running_turn() {
     feed.send(SessionObservation::Ended(EndReason::Lost))
         .unwrap();
     let frames = execution_frames(&mut events);
-    assert_eq!(frames.len(), 2);
-    assert_eq!(frames[1].0, "session.execution.failed");
-    assert_eq!(
-        frames[1].1["data"]["error"]["message"],
-        "The live link to this session was lost"
-    );
-    assert_eq!(info(&t).await["outcome"], "failed");
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].0, "session.execution.started");
+    assert!(info(&t).await.get("outcome").is_none());
+    assert_eq!(get(&t, "session/active").await, json!({"data":{}}));
 }
 
 #[tokio::test]
@@ -288,4 +285,235 @@ async fn viewing_acknowledges_only_the_reported_result() {
     let next = info(&t).await;
     assert!(next["time"]["idle"].as_u64().unwrap() > idle);
     assert_eq!(next["time"]["viewed"], idle);
+}
+
+#[tokio::test]
+async fn a_turn_started_elsewhere_refreshes_the_composer_once() {
+    use std::sync::atomic::Ordering;
+    let (t, backend, feed, mut events) = attached().await;
+    let first = backend.catalog_reads.load(Ordering::SeqCst);
+    *backend.catalog_override.lock().unwrap()=Some(serde_json::from_value(json!({
+        "agentProgram":"claude","state":"loaded","workingDirectory":"/demo",
+        "current":{"mode":"plan","model":"sonnet","effort":"high"},
+        "models":[{"id":"sonnet","name":"Sonnet 4","efforts":["high"]}],
+        "modes":[{"id":"plan","name":"Plan"}],"skills":[],"commands":[],
+        "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
+        "can":{"changeSettings":{"yes":true},"attach":{"yes":true},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}
+    })).unwrap());
+    feed.send(live(1, started("remote"))).unwrap();
+    feed.send(live(2, TranscriptEvent::ReceiptStep)).unwrap();
+    let _ = ready_kinds(&mut events);
+    tokio::task::yield_now().await;
+    assert_eq!(backend.catalog_reads.load(Ordering::SeqCst), first + 1);
+    let frames = ready_kinds(&mut events);
+    assert!(!frames.iter().any(|(kind, _)| matches!(
+        kind.as_str(),
+        "session.agent.selected" | "session.model.selected"
+    )));
+    let updated = t.take_reported_info("ses_demo").unwrap();
+    assert_eq!(updated.agent.unwrap().as_str(), "Claude · Plan");
+    let current = info(&t).await;
+    assert_eq!(current["model"]["id"], "sonnet");
+    assert_eq!(current["model"]["variant"], "high");
+    assert!(backend.commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_an_observed_end_settles_a_turn_after_link_loss() {
+    for resumed in [true, false] {
+        let (t, backend, feed, mut events) = attached().await;
+        feed.send(live(1, started("watched"))).unwrap();
+        feed.send(SessionObservation::Ended(EndReason::Lost))
+            .unwrap();
+        assert_eq!(execution_frames(&mut events).len(), 1);
+        let resumed_feed = feed_into(&backend);
+        resumed_feed
+            .send(history(
+                1,
+                TranscriptEvent::TurnBaseline {
+                    open_turn_id: resumed.then(|| "watched".into()),
+                },
+            ))
+            .unwrap();
+        resumed_feed.send(snapshot_end(1)).unwrap();
+        let target = t.lock().focused.clone().unwrap();
+        assert!(t.retry_lost(&target));
+        let restored = execution_frames(&mut events);
+        assert_eq!(t.with_projection(|p| p.turn_unresolved()), Some(false));
+        assert_eq!(restored.len(), usize::from(resumed));
+        assert!(info(&t).await.get("outcome").is_none());
+        if !resumed {
+            assert_eq!(
+                t.with_projection(|p| p.running_turn_id().is_none()),
+                Some(true)
+            );
+            continue;
+        }
+        resumed_feed
+            .send(live(
+                2,
+                TranscriptEvent::TurnActivity {
+                    turn_id: "watched".into(),
+                    activity: TurnActivity::Ended,
+                },
+            ))
+            .unwrap();
+        assert_eq!(
+            execution_frames(&mut events)[0].0,
+            "session.execution.succeeded"
+        );
+        assert_eq!(t.with_projection(|p| p.turn_unresolved()), Some(false));
+    }
+}
+
+#[tokio::test]
+async fn a_replayed_end_after_the_idle_baseline_supplies_the_real_outcome() {
+    let (t, backend, feed, mut events) = attached().await;
+    feed.send(live(1, started("watched"))).unwrap();
+    feed.send(SessionObservation::Ended(EndReason::Lost))
+        .unwrap();
+    assert_eq!(execution_frames(&mut events).len(), 1);
+    let resumed = feed_into(&backend);
+    resumed
+        .send(history(
+            1,
+            TranscriptEvent::TurnBaseline { open_turn_id: None },
+        ))
+        .unwrap();
+    resumed
+        .send(history(2, ended("watched", stopped(StopReason::Cancelled))))
+        .unwrap();
+    resumed.send(snapshot_end(2)).unwrap();
+    let target = t.lock().focused.clone().unwrap();
+    assert!(t.retry_lost(&target));
+    assert_eq!(
+        execution_frames(&mut events)[0].0,
+        "session.execution.interrupted"
+    );
+    assert_eq!(info(&t).await["outcome"], "interrupted");
+}
+
+#[tokio::test]
+async fn empty_and_recovered_choices_do_not_announce_a_switch() {
+    let (t, _, _, mut events) = attached().await;
+    let target = t.lock().focused.clone().unwrap();
+    let full = crate::session_settings::tests::driver().catalog.unwrap();
+    let mut cold = full.clone();
+    cold.models.clear();
+    cold.modes.clear();
+    cold.current.model = Some("default".into());
+    cold.current.mode = Some("default".into());
+    let publish = |caps| {
+        t.install_choices(&mut t.lock(), &target, caps, false);
+    };
+    let mut empty = cold.clone();
+    empty.current.mode = Some("auto".into());
+    for value in [
+        full.clone(),
+        cold,
+        full.clone(),
+        empty,
+        full.clone(),
+        full.clone(),
+    ] {
+        publish(value);
+        let frames = ready_kinds(&mut events);
+        assert!(
+            !frames.iter().any(|(kind, _)| matches!(
+                kind.as_str(),
+                "session.agent.selected" | "session.model.selected"
+            )),
+            "{frames:?}"
+        );
+    }
+    let mut next = full;
+    next.current.mode = Some("plan".into());
+    let mut model = next.models[0].clone();
+    model.id = "b".into();
+    model.name = "Second".into();
+    next.models.push(model);
+    next.current.model = Some("b".into());
+    publish(next);
+    let frames = ready_kinds(&mut events);
+    for kind in ["session.agent.selected", "session.model.selected"] {
+        assert_eq!(
+            frames.iter().filter(|(name, _)| name == kind).count(),
+            1,
+            "{frames:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_second_turn_does_not_report_the_old_turn_outcome_as_its_own() {
+    let (t, _, feed, mut events) = attached().await;
+    feed.send(live(1, started("one"))).unwrap();
+    feed.send(live(2, ended("one", stopped(StopReason::Refusal))))
+        .unwrap();
+    assert_eq!(execution_frames(&mut events).len(), 2);
+    assert_eq!(info(&t).await["outcome"], "failed");
+    feed.send(live(3, started("two"))).unwrap();
+    assert_eq!(execution_frames(&mut events).len(), 1);
+    assert!(info(&t).await.get("outcome").is_none());
+}
+
+#[tokio::test]
+async fn an_empty_report_shows_the_last_known_mode_and_model_without_offering_stale_choices() {
+    let (t, _, _, mut events) = attached().await;
+    let target = t.lock().focused.clone().unwrap();
+    let full = crate::session_settings::tests::driver().catalog.unwrap();
+    let mut cold = full.clone();
+    cold.models.clear();
+    cold.modes.clear();
+    cold.current.mode = Some("default".into());
+    cold.current.model = Some("default".into());
+    t.install_choices(&mut t.lock(), &target, full.clone(), false);
+    t.install_choices(&mut t.lock(), &target, cold, false);
+    let notice = t.recovery_notice().unwrap_or_default();
+    assert!(
+        notice.contains("Last known") && notice.contains("Code") && notice.contains("A"),
+        "{notice}"
+    );
+    let models = get(&t, "model").await;
+    let agents = get(&t, "agent").await;
+    assert!(models.to_string().contains(&notice), "{models}");
+    assert!(!agents.to_string().contains("Current mode"), "{agents}");
+    assert!(
+        t.lock()
+            .selection
+            .current
+            .as_ref()
+            .unwrap()
+            .1
+            .modes
+            .is_empty()
+    );
+    t.install_choices(&mut t.lock(), &target, full, false);
+    assert!(
+        !t.recovery_notice()
+            .unwrap_or_default()
+            .contains("Last known")
+    );
+    assert!(execution_frames(&mut events).is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_turn_has_a_reason_in_place_of_ready() {
+    let (t, _, feed, mut events) = attached().await;
+    feed.send(live(1, started("turn"))).unwrap();
+    feed.send(live(
+        2,
+        ended(
+            "turn",
+            TurnOutcome::Lost {
+                reason: TurnLostReason::ProviderTurnFailed,
+            },
+        ),
+    ))
+    .unwrap();
+    assert_eq!(execution_frames(&mut events).len(), 2);
+    assert_eq!(
+        t.recovery_notice().as_deref(),
+        Some("The provider reported the turn failed")
+    );
 }

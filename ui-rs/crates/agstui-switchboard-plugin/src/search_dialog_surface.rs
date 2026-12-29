@@ -1,6 +1,6 @@
 use crate::{
     PluginAction, PluginHandle, SwitchboardPluginState,
-    dialog_layout::{Cursor, Grid, close, key_name, layer, register_dialog},
+    dialog_layout::{Cursor, Grid, close_on_input, key_name, layer, register_dialog},
     driving_status_surface::LATEST,
     plugin_state::SearchState,
 };
@@ -9,7 +9,7 @@ use agentstudio_gateway_contract::session_read_wire::{
     SearchScope, SearchWords,
 };
 use opencode_plugin_abi::{
-    Action, Click, Setup,
+    Setup,
     interact::{Event, Handled, LayerScope},
     v2::{Node, Place, Surface},
 };
@@ -31,6 +31,11 @@ fn too_deep(hit: &SearchHit) -> Option<String> {
 }
 
 fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -> Node {
+    let grid = Grid {
+        width: grid.width.saturating_sub(2),
+        rows: grid.rows.saturating_sub(2),
+        ..grid
+    };
     let latest = state.snapshot().active.is_some_and(|a| a.newer_trimmed);
     let ui = state.interaction();
     let mut rows = vec![
@@ -38,7 +43,7 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
         Node::input(&ui.query).with_id("query"),
     ];
     match &ui.search {
-        SearchState::Idle => rows.push(grid.row("idle", "Enter to search", false)),
+        SearchState::Idle => rows.push(grid.row("idle", "Type what you look for.", false)),
         SearchState::Loading { .. } => rows.push(grid.row("loading", "Searching...", false)),
         SearchState::Error(reason) => {
             rows.push(grid.row("error", &format!("Error: {reason}"), true))
@@ -55,7 +60,7 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
             let refusal = refusal.map_or_else(Vec::new, |reason| grid.wrap(&reason));
             let room = grid
                 .rows
-                .saturating_sub(rows.len() + 1 + usize::from(latest) + refusal.len());
+                .saturating_sub(rows.len() + 2 + usize::from(latest) + refusal.len());
             for index in cursor.window(room, hits.len()) {
                 if let Some(hit) = hits.get(index) {
                     let selected = cursor.position == index;
@@ -68,19 +73,34 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
                     ));
                 }
             }
+            if !hits.is_empty() && refusal.is_empty() {
+                rows.push(crate::dialog_layout::tappable(
+                    "through-hit",
+                    grid.row("through-label", "Open through latest", true),
+                ));
+            }
             for (index, line) in refusal.iter().enumerate() {
                 rows.push(grid.row(format!("too-deep-{index}"), line, true));
             }
         }
     }
     if latest {
-        rows.push(
-            grid.row("latest", "Reload live tail  Ctrl+L", true)
-                .on_click(Click::new(Action::command(LATEST))),
-        );
+        rows.push(crate::dialog_layout::tappable(
+            "reload-tail",
+            grid.row("latest", "Reload live tail", true),
+        ));
     }
-    rows.push(grid.row("keys", "Enter open · Esc close", false));
-    Node::column(rows).with_id(NAME)
+    let keys = if matches!(ui.search, SearchState::Idle) {
+        "Enter to search · Esc close"
+    } else {
+        "Enter open · Esc close"
+    };
+    rows.push(grid.row("keys", keys, false));
+    let mut body = Node::column(rows).with_id(NAME);
+    if let Node::Box { border, .. } = &mut body {
+        *border = Some(Box::new(opencode_plugin_abi::Border::new()));
+    }
+    body
 }
 
 fn submit(state: &SwitchboardPluginState, index: usize, through: bool) -> bool {
@@ -102,7 +122,7 @@ fn submit(state: &SwitchboardPluginState, index: usize, through: bool) -> bool {
         });
         return true;
     }
-    if matches!(ui.search, SearchState::Loading { .. }) {
+    if through || ui.query.trim().is_empty() || matches!(ui.search, SearchState::Loading { .. }) {
         return false;
     }
     let Some(active) = active else {
@@ -110,7 +130,7 @@ fn submit(state: &SwitchboardPluginState, index: usize, through: bool) -> bool {
         return false;
     };
     let Ok(words) = SearchWords::try_from(ui.query.clone()) else {
-        ui.search = SearchState::Error("Enter 1–4096 bytes".into());
+        ui.search = SearchState::Error("Try a shorter search.".into());
         return false;
     };
     let arguments = SearchArguments {
@@ -145,17 +165,43 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             )
         })
         .mounts()
-        .layers(vec![layer(
-            LayerScope::Surface,
-            &["up", "down", "enter", "ctrl+o", "ctrl+l", "tab"],
-        )])
+        .layers(vec![{
+            let mut keys = layer(LayerScope::Surface, &["up", "down", "enter", "tab"]);
+            keys.any = true;
+            keys.paste = true;
+            keys
+        }])
         .on(move |host, event| {
             let state = handle.state();
-            if let Event::Change { node, text, .. } | Event::Submit { node, text, .. } = event
-                && node == "query"
-            {
+            // A shortcut from the composer can move focus after Mount, cancelling
+            // the host's pending focus. Keep that first input in this surface.
+            let input = match event {
+                Event::Change { node, text, .. } | Event::Submit { node, text, .. }
+                    if node == "query" =>
+                {
+                    Some(text.clone())
+                }
+                Event::Key(k)
+                    if k.key == "backspace" && host.focused().node.as_deref() != Some("query") =>
+                {
+                    let mut query = state.interaction().query.clone();
+                    query.pop();
+                    host.focus("query");
+                    Some(query)
+                }
+                _ if host.focused().node.as_deref() != Some("query") => {
+                    crate::approval_visibility::printable(event).map(|text| {
+                        let mut query = state.interaction().query.clone();
+                        query.push_str(&text);
+                        host.focus("query");
+                        query
+                    })
+                }
+                _ => None,
+            };
+            if let Some(text) = input {
                 let mut ui = state.interaction();
-                let query = agstui_projection::SanitizedText::sanitize(text)
+                let query = agstui_projection::SanitizedText::sanitize(&text)
                     .as_str()
                     .replace(['\n', '\t'], " ");
                 if ui.query != query {
@@ -168,6 +214,19 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         state.send(PluginAction::CancelSearch);
                     }
                 }
+                if !matches!(event, Event::Submit { .. }) {
+                    return Handled::Consume;
+                }
+            }
+            if crate::dialog_layout::tapped(event) == Some("reload-tail") {
+                host.dispatch(LATEST, None);
+                return close_on_input(host, NAME, event);
+            }
+            if crate::dialog_layout::tapped(event) == Some("through-hit") {
+                if submit(state, cursor.borrow().position, true) {
+                    return close_on_input(host, NAME, event);
+                }
+                return Handled::Consume;
             }
             let key = match event {
                 Event::Closed { .. } => {
@@ -190,13 +249,13 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 },
             };
             match key {
-                "enter" | "ctrl+o" => {
-                    if submit(state, cursor.borrow().position, key == "ctrl+o") {
-                        close(host, NAME);
+                "enter" => {
+                    if submit(state, cursor.borrow().position, false) {
+                        return close_on_input(host, NAME, event);
                     }
                 }
-                "ctrl+l" => host.dispatch(LATEST, None),
                 "tab" => host.focus("query"),
+                "j" | "k" | "home" | "end" | "backspace" => return Handled::Pass,
                 _ if cursor.borrow_mut().navigate(key) => {}
                 _ => return Handled::Pass,
             }

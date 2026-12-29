@@ -49,7 +49,10 @@ pub(crate) const STAGE_BUDGET_BYTES: usize = 8 * MIB;
 /// The most request and body bytes held for commands not yet ended, staged bodies included.
 pub(crate) const HELD_COMMAND_BYTES: usize = 16 * MIB;
 
+mod direct_calls;
+pub(crate) use direct_calls::DirectCall;
 struct OwnerState {
+    pending: direct_calls::Pending,
     machine: CommandCallMachine,
     /// The connection admitting reads now, when the link is up.
     connection: Option<ConnectionNumber>,
@@ -86,6 +89,7 @@ impl LinkCommandOwner {
         }
         Self {
             state: Mutex::new(OwnerState {
+                pending: Default::default(),
                 machine,
                 connection,
                 lost: None,
@@ -146,7 +150,7 @@ impl LinkCommandOwner {
                     Ok(PromptDelivery::Inline) => None,
                     Ok(PromptDelivery::Staged) => Some((
                         stage_manifest(raw_request, prompt),
-                        Arc::<str>::from(prompt.staged_body.content()),
+                        Arc::<str>::from(prompt.text.as_deref().unwrap_or_default()),
                     )),
                 };
                 let prompt_text = prompt.text.as_deref().map(|text| match &staged {
@@ -309,6 +313,7 @@ impl LinkCommandOwner {
     pub(crate) fn on_output(&self, output: &GatewayOutput) {
         let mut state = self.lock();
         let now = self.clock.now();
+        direct_calls::deliver(&mut state, output);
         let answered = match output {
             GatewayOutput::ConnectionLost { connection } => {
                 if state.connection == Some(*connection) {
@@ -465,7 +470,7 @@ impl LinkCommandOwner {
             return effects;
         };
         loop {
-            let on_link = state.calls.len();
+            let on_link = state.calls.len() + state.pending.len();
             let urgent_next = state.machine.next_call_priority() == Some(CommandPriority::Urgent);
             if on_link >= UPWARD_STREAM_SLOTS
                 || (on_link + 1 == UPWARD_STREAM_SLOTS && !urgent_next)

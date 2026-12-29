@@ -7,9 +7,7 @@ use agentstudio_gateway_contract::{
     session_command_wire::{
         SessionBodyRangeArguments, SessionCommandArguments, SessionCommandStatusArguments,
     },
-    session_commands_ext_wire::{
-        SessionCapabilitiesArguments, SessionCreateArguments, SessionFsFindArguments,
-    },
+    session_commands_ext_wire::{ClientTool, SessionCapabilitiesArguments, SessionCreateArguments},
     session_contract::{InspectArguments, ObserveArguments},
     session_focus_wire::SessionFocusArguments,
     session_list_wire::SessionListArguments,
@@ -32,7 +30,7 @@ impl<S: SessionSource + 'static> GatewayService<S> {
     async fn typed(
         &self,
         id: RequestId,
-        tool: &'static str,
+        tool: &str,
         args: impl serde::Serialize,
         cancel: CancellationToken,
     ) -> GatewayCallOutcome {
@@ -82,7 +80,24 @@ impl<S: SessionSource + 'static> GatewayService<S> {
         "session_capabilities",
         SessionCapabilitiesArguments
     );
-    typed_call!(fs_find, "session_fs_find", SessionFsFindArguments);
+    pub async fn client_tool(
+        &self,
+        id: RequestId,
+        tool: ClientTool,
+        cancel: CancellationToken,
+    ) -> GatewayCallOutcome {
+        let Ok(value) = serde_json::to_value(tool) else {
+            return super::tool_json_encoding::refusal(EnvelopeCode::InvalidFrame);
+        };
+        let Some((name, args)) = value
+            .get("tool")
+            .and_then(serde_json::Value::as_str)
+            .zip(value.get("arguments"))
+        else {
+            return super::tool_json_encoding::refusal(EnvelopeCode::InvalidFrame);
+        };
+        self.typed(id, name, args, cancel).await
+    }
     typed_call!(stats, "gateway_stats", GatewayStatsArguments);
     pub async fn drive(
         &self,

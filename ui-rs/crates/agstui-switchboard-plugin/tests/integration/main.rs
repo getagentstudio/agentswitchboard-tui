@@ -63,6 +63,9 @@ mod native_controls {
     fn snapshot(transport: &SwitchboardTransport) -> ScreenSnapshot {
         let mut screen = transport.with_driving_core(ScreenSnapshot::from_core);
         transport.with_projection(|p| screen.apply_projection(p));
+        if let Some(active) = screen.active.as_mut() {
+            active.connection = transport.connection();
+        }
         screen
     }
 
@@ -83,7 +86,10 @@ mod native_controls {
                 let view = host.render(registry, APPROVALS, grid);
                 assert!(view_text(&view).contains("Allow once"));
                 assert!(!view_text(&view).contains("Allow always"));
-                assert_eq!(view_text(view.children().last().unwrap()), "Esc close");
+                assert_eq!(
+                    view_text(view.children().last().unwrap()),
+                    "← → choose · Esc close"
+                );
                 for row in view.children() {
                     if let Some(index) = row.id().unwrap().strip_prefix("line-")
                         && let Some(agent) = view_text(row).strip_prefix("│ ")
@@ -91,7 +97,7 @@ mod native_controls {
                         lines.insert(index.parse::<usize>().unwrap(), agent.to_owned());
                     }
                 }
-                host.key(registry, APPROVALS, "down");
+                host.key(registry, APPROVALS, "pagedown");
             }
             assert_eq!(
                 lines.into_values().collect::<String>(),
@@ -125,6 +131,58 @@ mod native_controls {
             .unwrap(),
         );
         (gateway, transport)
+    }
+
+    #[tokio::test]
+    async fn a_large_directory_fits_and_real_lag_keeps_the_live_question() {
+        for count in [72, 81, 83, 84] {
+            let (gateway, transport) = desktop_transport();
+            gateway.directory_rows.store(count, Ordering::SeqCst);
+            let mut events = request(&transport, "event", None).await;
+            event(&mut events).await;
+            assert!(transport.refresh_sessions().await);
+            assert!(transport.open_session("ses_demo").await);
+            assert_eq!(
+                request(&transport, "session/ses_demo/message", None)
+                    .await
+                    .status,
+                200
+            );
+            let update = event(&mut events).await;
+            assert_eq!(update.tag(), "switchboard.sessions.updated");
+            // One directory now fits. Stop consuming through more than 64
+            // separate updates to exercise a real lag independently of row count.
+            for _ in 0..65 {
+                assert!(transport.refresh_sessions().await);
+            }
+            let lag = event(&mut events).await;
+            assert_eq!(lag.tag(), "switchboard.events.lagged");
+            let handle = PluginHandle::new(SwitchboardPluginState::from_transport(
+                transport.clone(),
+                snapshot,
+                |_, _| {},
+            ));
+            let host = Desktop::default();
+            let mut registry = Registered::new(plugin().id, None);
+            with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
+            host.deliver(&registry, &lag);
+            assert!(!host.status(&registry, (120, 36)).contains("Reconnect"));
+            transport.refresh_approvals().await;
+            host.wake(&registry);
+            let labels = host.status(&registry, (120, 36));
+            assert!(
+                labels.contains("Review requests") && !labels.contains("Reconnect"),
+                "{count}: {labels}"
+            );
+            host.open(&registry, "requests", APPROVALS);
+            let question = view_text(&host.render(&registry, APPROVALS, (120, 36)));
+            assert!(
+                question.contains("What release label should I use?")
+                    && !question.contains("connection is lost"),
+                "{question}"
+            );
+            registry.dispose(Some(&host));
+        }
     }
 
     #[tokio::test]
@@ -192,7 +250,7 @@ mod native_controls {
 
         assert_eq!(response.status, 409);
         let refusal: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-        assert_eq!(refusal["error"], "RewindUnsupported");
+        assert_eq!(refusal["error"], "Undo isn't available for this agent yet.");
         assert_eq!(
             *gateway.submitted_actions.lock().unwrap(),
             [json!({"kind":"rewindSession"})]
@@ -206,11 +264,16 @@ mod native_controls {
         let (gateway, transport) = desktop_transport();
         let mut store = ProjectionStoreBridge::local(transport.clone()).unwrap();
         let (tx, rx) = mpsc::channel();
-        let handle = PluginHandle::new(SwitchboardPluginState::from_transport(
-            transport.clone(),
-            snapshot,
-            move |_, action| tx.send(action).unwrap(),
-        ));
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let tick = now.clone();
+        let handle = PluginHandle::new(
+            SwitchboardPluginState::from_transport(
+                transport.clone(),
+                snapshot,
+                move |_, action| tx.send(action).unwrap(),
+            )
+            .with_clock(move || tick.load(Ordering::SeqCst)),
+        );
         let host = Desktop::default();
         let mut registry = Registered::new(plugin().id, None);
         with_bound_state(handle.clone(), || {
@@ -224,7 +287,7 @@ mod native_controls {
             .session_list(&Default::default())
             .await
             .unwrap();
-        host.open(&registry, "f6", PICKER);
+        host.open(&registry, "sessions", PICKER);
         for grid in GRIDS {
             let picker = host.render(&registry, PICKER, grid);
             assert!(view_text(&picker).contains("Partial list — more sessions may exist"));
@@ -237,15 +300,59 @@ mod native_controls {
         assert_eq!(selected.session_id, "ses_demo");
         let session = SessionID::from(selected.session_id.as_str());
         store.open(session.clone()).await.unwrap();
+        gateway.empty_next_list.store(true, Ordering::SeqCst);
         assert_eq!(
             request(&transport, "permission/request", None).await.status,
             200
         );
-        host.open(&registry, "f7", APPROVALS);
+        host.open(&registry, "requests", APPROVALS);
+        let PluginAction::RefreshApprovals(target, generation) = rx.try_recv().unwrap() else {
+            panic!("did not request the latest list")
+        };
+        assert_eq!(target.session_id, "ses_demo");
+        assert!(
+            view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Loading approvals")
+        );
+        transport
+            .refresh_visible_approvals(&target, generation)
+            .await;
+        handle.state().finish_approval_check(&target);
+        assert!(view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Allow once"));
+        host.key(&registry, APPROVALS, "escape");
+        host.open(&registry, "requests", APPROVALS);
+        assert!(
+            rx.try_recv().is_err(),
+            "known list must not ask Central again"
+        );
+        assert!(view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Allow once"));
+        host.opened.take();
+        host.command(&registry, APPROVALS);
+        assert_eq!(host.opened.borrow().as_deref(), Some(APPROVALS));
+        assert!(
+            rx.try_recv().is_err(),
+            "palette must reuse the same ready list"
+        );
         check_scroll(&host, &registry);
-        host.key(&registry, APPROVALS, "w");
+        now.store(700, Ordering::SeqCst);
+        let approvals = registry
+            .surfaces()
+            .iter()
+            .find(|surface| surface.name == APPROVALS)
+            .unwrap();
+        assert!(approvals.layers.iter().any(|layer| layer.any));
+        assert!(
+            approvals
+                .layers
+                .iter()
+                .all(|layer| layer.keys.iter().all(|binding| binding.key != "w"))
+        );
+        approvals.handler.as_ref().unwrap()(
+            &host,
+            &serde_json::from_value(serde_json::json!({"type":"key","key":"w"})).unwrap(),
+        );
         assert!(rx.try_recv().is_err());
-        host.key(&registry, APPROVALS, "a");
+        host.key(&registry, APPROVALS, "down");
+        host.key(&registry, APPROVALS, "enter");
         let PluginAction::Decide { key, answer } = rx.try_recv().unwrap() else {
             panic!("missing decision")
         };
@@ -257,7 +364,8 @@ mod native_controls {
             Some(ApprovalDecideReply::SavedDecision {})
         );
         assert!(view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Retry decision"));
-        host.key(&registry, APPROVALS, "r");
+        host.key(&registry, APPROVALS, "down");
+        host.key(&registry, APPROVALS, "enter");
         let PluginAction::RetryPendingDecision(pending) = rx.try_recv().unwrap() else {
             panic!("missing retry")
         };
@@ -280,10 +388,11 @@ mod native_controls {
             assert_eq!(decisions[1].operation_id, pending.operation_id);
             assert_eq!(decisions[1].answer, answer);
         }
+        host.wake(&registry);
         assert!(
-            view_text(&host.render(&registry, APPROVALS, (32, 24))).contains("No waiting requests")
+            host.opened.borrow().is_none(),
+            "a saved final decision closes the box"
         );
-        host.key(&registry, APPROVALS, "escape");
 
         let draft = "  original\nprompt  ";
         assert_eq!(
@@ -320,7 +429,10 @@ mod native_controls {
         assert_eq!(event(&mut events).await.tag(), "server.connected");
         let turn = event(&mut events).await;
         assert_eq!(turn.tag(), "switchboard.turn.changed");
+        assert!(!host.command_enabled("switchboard.interrupt"));
+        assert!(host.status(&registry, (32, 24)).contains("Interrupt turn"));
         host.deliver(&registry, &turn);
+        assert!(host.command_enabled("switchboard.interrupt"));
         // The running turn also reaches OpenCode's own status, which drives OSC 7501.
         assert_eq!(event(&mut events).await.tag(), "session.execution.started");
         assert!(host.status(&registry, (32, 24)).contains("Interrupt turn"));
@@ -344,8 +456,26 @@ mod native_controls {
         transport.interrupt_turn(&target, &turn_id).await;
         assert_eq!(gateway.turn.lock().unwrap().as_ref(), Some(&turn_id));
         handle.state().finish_interrupt(&target, &turn_id);
+        gateway.finish_follow.notify_one();
         let ended = event(&mut events).await;
         assert_eq!(ended.tag(), "switchboard.observation.ended");
+        let before_wake = host.status(&registry, (48, 12));
+        assert!(before_wake.contains("Connection lost"));
+        assert!(before_wake.contains("Refresh · Reconnect"), "{before_wake}");
+        assert!(!host.command_enabled("switchboard.reconnect"));
+        assert_eq!(
+            host.command(&registry, "switchboard.reconnect.tap"),
+            Handled::Consume
+        );
+        assert!(matches!(rx.try_recv(),Ok(PluginAction::Reconnect(t)) if t==target));
+        let (_, palette) = registry
+            .layers()
+            .iter()
+            .find(|(layer, _)| layer.keys.iter().any(|b| b.key == "ctrl+p"))
+            .unwrap();
+        let key = serde_json::from_value(serde_json::json!({"type":"key","key":"ctrl+p"})).unwrap();
+        assert_eq!(palette(&host, &key), Handled::Pass);
+        assert!(host.command_enabled("switchboard.reconnect"));
         host.deliver(&registry, &ended);
         assert!(host.status(&registry, (48, 12)).contains("Reconnect"));
         host.command(&registry, "switchboard.reconnect");
@@ -354,10 +484,15 @@ mod native_controls {
         store.data().message_invalidate(&session);
         store.data().message_sync(&session).await.unwrap();
         assert_eq!(gateway.pages.load(Ordering::SeqCst), before + 1);
-        handle.state().finish_reconnect(&target);
-        assert!(!host.status(&registry, (48, 12)).contains("Reconnect"));
+        assert!(
+            host.status(&registry, (48, 12)).contains("Reconnect"),
+            "a page alone must not restore the follow"
+        );
 
-        host.open(&registry, "ctrl+f", SEARCH);
+        assert!(transport.retry_lost(&target));
+        while event(&mut events).await.tag() != "switchboard.observation.restored" {}
+        assert!(!host.status(&registry, (48, 12)).contains("Reconnect"));
+        host.open(&registry, "search", SEARCH);
         host.input(&registry, SEARCH, "needle");
         let PluginAction::Search {
             generation,
@@ -382,7 +517,7 @@ mod native_controls {
             store.data().state().messages(&session)[0].id(),
             "saved:book:item:m1"
         );
-        host.open(&registry, "/", SEARCH);
+        host.open(&registry, "find", SEARCH);
         for grid in GRIDS {
             assert!(host.status(&registry, grid).contains("Reload live tail"));
             assert!(view_text(&host.render(&registry, SEARCH, grid)).contains("Reload live tail"));

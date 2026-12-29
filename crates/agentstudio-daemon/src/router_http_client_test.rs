@@ -251,3 +251,76 @@ async fn closing_a_reader_deletes_only_that_session_with_its_ticket() {
     );
     assert!(request.body.is_null());
 }
+
+#[tokio::test]
+async fn router_replacement_changes_version_without_replaying_any_call() {
+    use serde_json::json;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = RouterHttpClient::new(listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let requests = std::sync::Mutex::new(Vec::new());
+        for reply in [
+            json!({"result":{"tools":[]}}),
+            json!({"result":{"structuredContent":{"kind":"ok"}}}),
+            json!({"error":{"code":-32602,"message":"tool not found"}}),
+            json!({"result":{"tools":[{"name":"session_capabilities"}]}}),
+            json!({"result":{"structuredContent":{"kind":"ok"}}}),
+        ] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let service = service_fn(|request: Request<Incoming>| {
+                let bytes = Bytes::from(reply.to_string());
+                let requests = &requests;
+                async move {
+                    let body = request.into_body().collect().await.unwrap().to_bytes();
+                    requests
+                        .lock()
+                        .unwrap()
+                        .push(serde_json::from_slice::<serde_json::Value>(&body).unwrap());
+                    Ok::<_, Infallible>(Response::new(Full::new(bytes)))
+                }
+            });
+            http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(socket), service)
+                .await
+                .unwrap();
+        }
+        requests.into_inner().unwrap()
+    });
+    let args = json!({"readVersion":2});
+    let call = |tool| {
+        let client = client.clone();
+        let args = args.clone();
+        async move {
+            client
+                .call(tool, &args, &credential(), &reader())
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        call(RouterReadTool::Capabilities).await.as_str(),
+        r#"{"kind":"olderRouter"}"#
+    );
+    assert_eq!(
+        call(RouterReadTool::Inspect).await.as_str(),
+        r#"{"kind":"ok"}"#
+    );
+    assert_eq!(
+        call(RouterReadTool::Inspect).await.as_str(),
+        r#"{"kind":"olderRouter"}"#
+    );
+    assert_eq!(
+        call(RouterReadTool::Inspect).await.as_str(),
+        r#"{"kind":"ok"}"#
+    );
+    let calls = server.await.unwrap();
+    assert_eq!(calls[0]["method"], "tools/list");
+    assert_eq!(calls[1]["params"]["arguments"]["readVersion"], 1);
+    assert_eq!(calls[2]["params"]["arguments"]["readVersion"], 1);
+    assert_eq!(calls[3]["method"], "tools/list");
+    assert_eq!(calls[4]["params"]["arguments"]["readVersion"], 2);
+}
+
+#[path = "router_admission_test.rs"]
+mod admission;

@@ -91,3 +91,12 @@ fn only_canonical_session_versions() {
     assert!(!canonical_uuid(valid.get(1..).unwrap()));
     assert!(!canonical_uuid(&format!("{valid}0")));
 }
+
+#[test]
+fn editor_preferences_cross_the_same_allowlist_as_terminal_settings() {
+    let names = super::child_exec::FORWARDED_ENV
+        .split_ascii_whitespace()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(names.contains("VISUAL") && names.contains("EDITOR"));
+    assert!(!names.contains("PATH") && !names.contains("DYLD_INSERT_LIBRARIES"));
+}

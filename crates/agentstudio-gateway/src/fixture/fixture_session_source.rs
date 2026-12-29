@@ -44,12 +44,15 @@ const RECORDED_TURNS_JSON: &str = include_str!(
 );
 
 pub struct FixtureSessionSource {
+    pub(super) client_scenario: super::fixture_script::ClientScenario,
     /// The fixture endpoint's session this source holds: `ses_fixture`, or a fork's child.
     session_id: String,
     state: Mutex<FixtureState>,
     live: broadcast::Sender<FixtureUpdate>,
+    router_offline: std::sync::atomic::AtomicBool,
     next_subscription: AtomicU64,
     holds: Option<ReadHolds>,
+    scripted_approvals: crate::approvals::fixture_approval_source::FixtureApprovalSource,
     live_script: Mutex<VecDeque<Vec<Box<RawValue>>>>,
     reads_started: AtomicU64,
     reads_cancelled: Arc<AtomicU64>,
@@ -78,6 +81,7 @@ enum FixtureUpdate {
         record: OrderedRecord,
     },
     EpochReset,
+    LinkLost,
 }
 
 impl Default for FixtureSessionSource {
@@ -104,6 +108,14 @@ impl Default for FixtureSessionSource {
 }
 
 impl FixtureSessionSource {
+    pub fn listed_target(&self) -> SessionRef {
+        let mut target = fixture_target();
+        if self.client_scenario == super::fixture_script::ClientScenario::CodexNoLog {
+            target.endpoint.endpoint_id = "codex-local".into();
+        }
+        target
+    }
+
     pub fn recorded_turns() -> Result<Self, SessionSourceError> {
         Ok(Self::parse_fixture_file(RECORDED_TURNS_JSON)?.0)
     }
@@ -131,6 +143,7 @@ impl FixtureSessionSource {
             })
             .collect();
         let mut source = Self::from_records(1, retained);
+        source.client_scenario = parsed.client_scenario;
         source.live_script = Mutex::new(parsed.live_script.into());
         Ok((source, parsed.timing))
     }
@@ -155,6 +168,7 @@ impl FixtureSessionSource {
     pub fn from_records(epoch: u64, retained: Vec<OrderedRecord>) -> Self {
         let last_sequence = retained.last().map_or(0, |record| record.sequence);
         Self {
+            client_scenario: Default::default(),
             session_id: FIXTURE_SESSION_ID.into(),
             state: Mutex::new(FixtureState {
                 cursor: Cursor {
@@ -164,8 +178,13 @@ impl FixtureSessionSource {
                 retained,
             }),
             live: broadcast::channel(256).0,
+            router_offline: Default::default(),
             next_subscription: AtomicU64::new(1),
             holds: None,
+            scripted_approvals:
+                crate::approvals::fixture_approval_source::FixtureApprovalSource::empty(
+                    fixture_target(),
+                ),
             live_script: Mutex::new(VecDeque::new()),
             reads_started: AtomicU64::new(0),
             reads_cancelled: Arc::new(AtomicU64::new(0)),
@@ -207,31 +226,6 @@ impl FixtureSessionSource {
     pub fn append_notice(&self, text: String) -> Result<(), SessionSourceError> {
         self.append_message(TranscriptItemKind::Notice, &text)
             .map(|_| ())
-    }
-
-    /// Publish the next scripted live batch. Returns `false` when the script is spent.
-    pub fn publish_next_scripted_batch(&self) -> Result<bool, SessionSourceError> {
-        #[cfg(any(test, feature = "fixture-gateway"))]
-        if self.release_side_chat() {
-            return Ok(true);
-        }
-        if self.publish_daily_transition()? {
-            return Ok(true);
-        }
-        let batch = self
-            .live_script
-            .lock()
-            .map_err(|_| SessionSourceError::Unavailable)?
-            .pop_front();
-        let Some(batch) = batch else {
-            return Ok(false);
-        };
-        let count = batch.len();
-        for item in batch {
-            self.append_session_item(1, item)?;
-        }
-        eprintln!("fixture-live-batch items={count}");
-        Ok(true)
     }
 
     pub fn reset_epoch(&self) -> Result<(), SessionSourceError> {
@@ -319,6 +313,13 @@ impl Drop for HeldRead {
 }
 
 impl SessionSource for FixtureSessionSource {
+    async fn local_activity(
+        &self,
+        target: SessionRef,
+        _: CancellationToken,
+    ) -> agentstudio_gateway_contract::session_activity::Activity {
+        self.fixture_activity(&target).await
+    }
     async fn inspect(
         &self,
         request: InspectArguments,
@@ -343,6 +344,16 @@ impl SessionSource for FixtureSessionSource {
         cancellation: CancellationToken,
     ) -> Result<ObservationStream, SessionSourceError> {
         let this = self.session_named(&request.target)?;
+        #[cfg(any(test, feature = "fixture-gateway"))]
+        if this.closed() {
+            return Err(SessionSourceError::Unavailable);
+        }
+        if this
+            .router_offline
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(SessionSourceError::RouterUnreachable);
+        }
         let clock = this
             .holds
             .as_ref()
@@ -360,13 +371,7 @@ impl SessionSource for FixtureSessionSource {
                 .state
                 .lock()
                 .map_err(|_| SessionSourceError::Unavailable)?;
-            let after = request.after_sequence;
-            let newest_first = state.retained.iter().rev();
-            let history: Vec<_> = newest_first
-                .filter(|record| after.is_none_or(|cut| record.sequence > cut))
-                .take(OBSERVE_HISTORY_LIMIT)
-                .cloned()
-                .collect();
+            let history = state.observation_cut(&request)?;
             (state.cursor, history, this.live.subscribe())
         };
         let id = this.next_subscription.fetch_add(1, Ordering::Relaxed);
@@ -380,38 +385,19 @@ impl SessionSource for FixtureSessionSource {
             deadline,
         };
         let stream = stream::unfold(
-            (
-                Some(subscription),
-                receiver,
-                retained.into_iter().rev(),
-                false,
-                cursor,
-            ),
-            move |(subscription, mut receiver, mut retained, marker_sent, mut cursor)| async move {
+            (Some(subscription), receiver, retained.into_iter(), cursor),
+            move |(subscription, mut receiver, mut retained, mut cursor)| async move {
                 let mut subscription = subscription?;
                 if subscription.cancellation.is_cancelled() {
                     return Some((
                         SessionObservation::Ended(EndReason::Cancelled),
-                        (None, receiver, retained, marker_sent, cursor),
+                        (None, receiver, retained, cursor),
                     ));
                 }
-                if let Some(record) = retained.next() {
-                    let position = Cursor {
-                        sequence: record.sequence,
-                        ..cursor
-                    };
+                if let Some((position, observation)) = retained.next() {
                     return Some((
-                        SessionObservation::History {
-                            cursor: position,
-                            record,
-                        },
-                        (Some(subscription), receiver, retained, false, cursor),
-                    ));
-                }
-                if !marker_sent {
-                    return Some((
-                        SessionObservation::SnapshotEnd(cursor),
-                        (Some(subscription), receiver, retained, true, cursor),
+                        observation,
+                        (Some(subscription), receiver, retained, position),
                     ));
                 }
                 let update = tokio::select! {
@@ -419,7 +405,12 @@ impl SessionSource for FixtureSessionSource {
                     () = &mut subscription.deadline => SessionObservation::Result { epoch: cursor.epoch, reason: ResultReason::DeadlineReached, records: Vec::new() },
                     received = receiver.recv() => match received {
                         Ok(FixtureUpdate::Item { cursor: next, mut record }) => {
-                            cursor = next;
+                            // The cut and optional current queue take their own observation
+                            // positions. Keep saved event numbers for converting legacy items.
+                            let Some(sequence)=cursor.sequence.checked_add(1) else {
+                                return Some((SessionObservation::Ended(EndReason::StartAgain),(None,receiver,retained,cursor)));
+                            };
+                            cursor=Cursor{epoch:next.epoch,sequence};
                             // A fixture prompt starts as a legacy record. Live readers consume
                             // the same Router item (including its stable ID and order) as paging.
                             if matches!(&record.event, TranscriptEvent::ItemStarted { item } if item.kind == TranscriptItemKind::UserMessage || item.kind == TranscriptItemKind::Notice)
@@ -427,8 +418,10 @@ impl SessionSource for FixtureSessionSource {
                             {
                                 record.event = TranscriptEvent::SessionItem { item: saved.item };
                             }
-                            SessionObservation::Live { cursor: next, record }
+                            record.sequence=sequence;
+                            SessionObservation::Live { cursor, record }
                         }
+                        Ok(FixtureUpdate::LinkLost) => SessionObservation::Ended(EndReason::Lost),
                         Ok(FixtureUpdate::EpochReset) => SessionObservation::Gap { cursor, reason: GapReason::Epoch },
                         Err(broadcast::error::RecvError::Lagged(_)) => SessionObservation::Gap { cursor, reason: GapReason::Lag },
                         Err(broadcast::error::RecvError::Closed) => SessionObservation::Ended(EndReason::Closed),
@@ -436,7 +429,7 @@ impl SessionSource for FixtureSessionSource {
                 };
                 let remaining =
                     matches!(update, SessionObservation::Live { .. }).then_some(subscription);
-                Some((update, (remaining, receiver, retained, true, cursor)))
+                Some((update, (remaining, receiver, retained, cursor)))
             },
         );
         Ok(Box::pin(stream))
@@ -448,6 +441,12 @@ impl SessionSource for FixtureSessionSource {
         cancellation: CancellationToken,
     ) -> Result<SourcePageOutcome, SourceReadError> {
         let this = self.session_named(&request.target)?;
+        if this
+            .router_offline
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(SessionSourceError::RouterUnreachable.into());
+        }
         let held = this
             .hold("page", ReadTiming::page_delay, &cancellation)
             .await?;
@@ -593,3 +592,9 @@ mod fixture_driving;
 #[cfg(test)]
 #[path = "fixture_session_source_test.rs"]
 mod tests;
+
+#[path = "scripted_events.rs"]
+mod scripted_events;
+
+#[path = "observation_cut.rs"]
+mod observation_cut;

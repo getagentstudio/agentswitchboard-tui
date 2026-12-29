@@ -22,7 +22,8 @@ fn private_socket() -> (tempfile::TempDir, PathBuf) {
     // The process's own temporary directory (`TMPDIR`), as the driving route tests use.
     let directory = tempfile::tempdir().unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = directory.path().join("gateway.sock");
+    // Leave room for the per-session temporary directory under macOS SUN_LEN.
+    let socket = directory.path().join("gw");
     (directory, socket)
 }
 
@@ -181,5 +182,61 @@ async fn a_target_outside_the_gateway_is_refused() {
     // Assert
     assert_eq!(status, "HTTP/1.1 403 Forbidden");
     assert_eq!(refused["envelopeError"]["code"], "scopeDenied");
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn dismiss_question_reaches_the_fixture_as_declined() {
+    use crate::approvals::session_approval_source::{ApprovalDecision, SessionApprovalSource};
+    use agentstudio_gateway_contract::local_approval_wire::{
+        ApprovalDecideReply, GatewayApprovalAnswer, GatewayQuestionAnswer, GatewayWaitingApproval,
+    };
+
+    let source = FixtureApprovalSource::seeded(fixture_target()).unwrap();
+    let (_directory, socket, stop) = serve(Some(source.clone())).await;
+    let request_id = source
+        .list_waiting_approvals(&fixture_target())
+        .await
+        .unwrap()
+        .into_iter()
+        .find_map(|item| match item {
+            GatewayWaitingApproval::ProviderQuestion { request_id, .. } => Some(request_id),
+            _ => None,
+        })
+        .unwrap();
+    let arguments = json!({
+        "target":target(),"requestId":request_id,"operationId":OPERATION_TUI,
+        "answer":{"kind":"question","answer":{"kind":"declined"}}
+    });
+
+    let (_, response) = call(&socket, "approval_decide", &arguments).await;
+    assert!(
+        source
+            .list_waiting_approvals(&fixture_target())
+            .await
+            .unwrap()
+            .iter()
+            .all(|item| item.request_id() != request_id)
+    );
+    // Replaying at the source conflicts if the gateway saved a different answer.
+    let replay = source
+        .decide_approval(
+            &fixture_target(),
+            ApprovalDecision {
+                request_id,
+                operation_id: OPERATION_TUI.into(),
+                answer: GatewayApprovalAnswer::Question {
+                    answer: GatewayQuestionAnswer::Declined {},
+                },
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        response["result"]["structuredContent"]["kind"],
+        "savedDecision"
+    );
+    assert_eq!(replay, ApprovalDecideReply::SavedDecision {});
     stop.cancel();
 }

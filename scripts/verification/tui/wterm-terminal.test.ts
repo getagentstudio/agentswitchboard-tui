@@ -3,8 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TerminalHarness, until } from "./fixture-terminal.ts";
+import { NativeScreen } from "./native-journey-rig.ts";
 import { encodeBracketedPaste, encodeTerminalKeys } from "./wterm-key-encoder.ts";
 import { renderOriginal, resolveOriginalInitialDimensions } from "./wterm-original-capture.ts";
+import { ManagedPty } from "./wterm-pty-session.ts";
 import {
   ADOPTED_TUI_GRIDS,
   createTerminalCore,
@@ -184,6 +186,76 @@ test("direct launches keep the default viewport and pass fixture and relay argum
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("ManagedPty delivers SIGWINCH and the new size to the running child", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "pty-resize-"));
+  const script = `
+    function report(event) {
+      const result = Bun.spawnSync(["stty", "size"], { stdin: "inherit" });
+      if (result.exitCode !== 0) process.exit(1);
+      console.log(event + " " + result.stdout.toString().trim());
+    }
+    process.on("SIGWINCH", () => {
+      report("SIGWINCH");
+      process.exit(0);
+    });
+    process.stdin.resume();
+    report("READY");
+  `;
+  const pty = new ManagedPty({
+    argv: [process.execPath, "-e", script],
+    env: { PATH: "/usr/bin:/bin" },
+    initial: parseGridDimensions("120x36"),
+    exitFile: join(directory, "child.exit"),
+  });
+  const output = (): string => Buffer.from(pty.rawBytes()).toString();
+  try {
+    await pty.corePromise;
+    await until("child ready at 120x36", () => output().includes("READY 36 120") ? true : undefined);
+    pty.resize(parseGridDimensions("76x30"));
+    await until("child SIGWINCH after resize", () => output().includes("SIGWINCH ") ? true : undefined);
+    expect(await pty.exitReceipt).toBe(0);
+    expect(output()).toContain("SIGWINCH 30 76");
+  } finally {
+    pty.stop();
+    await pty.exitReceipt;
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 15000);
+
+for (const restore of [true, false]) {
+  test(`a late screen observer ${restore ? "accepts restored" : "rejects unrestored"} terminal flags`, async () => {
+    const directory = mkdtempSync(join(tmpdir(), "pty-flags-"));
+    const script = [
+      "set -e",
+      "saved=$(stty -g)",
+      // Treat Ctrl+C as a line ending. Switching back from raw mode can
+      // itself leave the kernel's PENDIN flag set on macOS.
+      "stty -echo -isig -opost eol ^C",
+      "printf READY",
+      "dd bs=1 count=1 >/dev/null 2>&1",
+      restore ? 'stty "$saved"' : "exit 0",
+    ].join("\n");
+    const pty = new ManagedPty({
+      argv: ["/bin/sh", "-c", script],
+      env: { PATH: "/usr/bin:/bin" },
+      initial: { columns: 48, rows: 24 },
+      exitFile: join(directory, "relay.exit"),
+    });
+    try {
+      await pty.corePromise;
+      // Make the child win the race before constructing any screen observer.
+      await until("child changed flags", () => Buffer.from(pty.rawBytes()).includes("READY") ? true : undefined);
+      const screen = new NativeScreen(pty, directory, () => {});
+      if (restore) await screen.exitCleanly();
+      else await expect(screen.exitCleanly()).rejects.toThrow("terminal flags changed");
+    } finally {
+      pty.stop();
+      await pty.exitReceipt;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
 
 test("real PTY forwards negotiated replies, literal keys, F6, paste, Ctrl-C and kernel resizes", async () => {
   const directory = mkdtempSync(join(tmpdir(), "pty-"));

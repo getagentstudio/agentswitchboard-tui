@@ -3,6 +3,7 @@ use crate::clock_tracker::TrackedClock;
 use crate::session::session_source::{
     SessionSource, SourcePageOutcome, SourcePageRequest, SourcePageSelector,
 };
+use agentstudio_gateway_contract::session_commands_ext_wire::SessionCreateAccess;
 use agentstudio_gateway_contract::session_contract::InspectArguments;
 
 fn create_args() -> SessionCreateArguments {
@@ -86,45 +87,188 @@ async fn picker_sessions_have_distinct_create_targets_and_file_search_is_bounded
             session_id: row.session_id,
             ..fixture_target()
         };
-        let reply = ext
-            .capabilities(
-                SessionCapabilitiesArguments {
-                    target: target.clone(),
-                },
-                CancellationToken::new(),
-            )
-            .await;
-        let SessionCapabilitiesReply::Ready { capabilities } = reply else {
-            panic!("missing fixture catalog")
-        };
-        let create = capabilities.create_target.unwrap();
-        assert_eq!(create.default_access, SessionCreateAccess::WriteRestricted);
-        assert_eq!(create.workspace_id, row.workspace_id);
-        assert_eq!(capabilities.remote_working_directory, "/workspace/demo");
+        let capabilities = ext.catalog(&target).unwrap();
         assert_eq!(
-            capabilities.size_bounds.unwrap().max_attachment_bytes,
-            3_000_000
+            capabilities.working_directory.as_deref(),
+            Some("/workspace/demo")
         );
+        assert_eq!(capabilities.current.effort.as_deref(), Some("default"));
+        assert!(!capabilities.models.is_empty());
+        for model in &capabilities.models {
+            assert_eq!(
+                model.efforts,
+                ["default", "low", "medium", "high", "xhigh", "max"]
+            );
+        }
+        assert_eq!(capabilities.attachments.max_bytes, 10 * 1024 * 1024);
+        assert!(
+            !capabilities
+                .attachments
+                .media_types
+                .iter()
+                .any(|m| m == "application/pdf")
+        );
+        let options = ext
+            .answer_client(ClientTool::SessionStartOptions {
+                workspace_id: row.workspace_id.unwrap(),
+                endpoint: target.endpoint.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            options["agents"][0]["endpoint"],
+            serde_json::json!(target.endpoint)
+        );
+        assert_eq!(options["folders"][0], ROOT);
         let files = ext
-            .fs_find(
-                SessionFsFindArguments {
-                    target,
-                    query: "src/".into(),
-                    limit: 1,
-                    entry_type: Some(SessionFsEntryType::File),
-                },
-                CancellationToken::new(),
-            )
-            .await;
+            .answer_client(ClientTool::SessionFilesFind {
+                target,
+                query: "src/".into(),
+                kind: client::FileFilter::File,
+                limit: 1,
+            })
+            .unwrap();
         assert_eq!(
             files,
-            SessionFsFindReply::Ready {
-                entries: vec![SessionFsEntry {
-                    path: "src/main.rs".into(),
-                    entry_type: SessionFsEntryType::File
-                }],
-                truncated: true
-            }
+            serde_json::json!({"entries":[{"path":"src/main.rs","kind":"file"}],"truncated":true})
         );
     }
+}
+
+#[test]
+fn auto_is_a_valid_change_even_when_the_catalog_only_names_explicit_modes() {
+    let ext = FixtureWorkspaceExt::new(
+        Arc::new(FixtureSessionSource::default()),
+        Arc::new(TrackedClock::default()),
+    )
+    .unwrap();
+    let reply = ext
+        .answer_client(ClientTool::SessionSettingsChange {
+            target: fixture_target(),
+            model: None,
+            effort: None,
+            mode: Some("auto".into()),
+        })
+        .unwrap();
+    assert_eq!(reply["current"]["mode"], "auto");
+    assert_eq!(reply["applied"]["mode"], "auto");
+}
+
+#[test]
+fn file_completion_at_the_root_lists_only_immediate_files_and_folders() {
+    let ext = FixtureWorkspaceExt::new(
+        Arc::new(FixtureSessionSource::default()),
+        Arc::new(TrackedClock::default()),
+    )
+    .unwrap();
+    let find = |kind, query: &str| {
+        ext.answer_client(ClientTool::SessionFilesFind {
+            target: fixture_target(),
+            query: query.into(),
+            kind,
+            limit: 20,
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        find(client::FileFilter::Any, "")["entries"],
+        serde_json::json!([
+           {"path":"src","kind":"directory"},{"path":"docs","kind":"directory"},{"path":"README.md","kind":"file"}
+        ])
+    );
+    assert_eq!(
+        find(client::FileFilter::Directory, "src")["entries"],
+        serde_json::json!([{"path":"src","kind":"directory"}])
+    );
+    assert_eq!(
+        find(client::FileFilter::Any, "nothing-matches")["entries"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn fixture_advertises_codex_disconnection_and_antigravity_pdf() {
+    for scenario in [ClientScenario::Codex, ClientScenario::Antigravity] {
+        let mut source = FixtureSessionSource::default();
+        source.client_scenario = scenario;
+        let ext =
+            FixtureWorkspaceExt::new(Arc::new(source), Arc::new(TrackedClock::default())).unwrap();
+        let caps = ext
+            .answer_client(ClientTool::SessionCapabilities {
+                target: fixture_target(),
+            })
+            .unwrap();
+        assert_eq!(caps["attachments"]["maxBytes"], 10 * 1024 * 1024);
+        if scenario == ClientScenario::Codex {
+            assert_eq!(caps["agentProgram"], "codex");
+            assert_eq!(caps["state"], "notLoaded");
+            for key in ["changeSettings", "attach", "findFiles", "compact", "fork"] {
+                assert_eq!(caps["can"][key]["no"], "routerNotConnected");
+            }
+        } else {
+            assert_eq!(caps["agentProgram"], "antigravity");
+            assert!(
+                caps["attachments"]["mediaTypes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m == "application/pdf")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn listed_codex_without_a_log_refuses_reads_search_and_commands() {
+    use crate::session::session_source::DrivingCall;
+    let source = Arc::new(
+        FixtureSessionSource::from_recorded_turns_json(
+            r#"{"clientScenario":"codexNoLog","turns":[]}"#,
+            Arc::new(TrackedClock::default()),
+        )
+        .unwrap(),
+    );
+    let ext = FixtureWorkspaceExt::new(source.clone(), Arc::new(TrackedClock::default())).unwrap();
+    let target = source.listed_target();
+    let listing = ext.list_sessions(None);
+    assert_eq!(target.endpoint.endpoint_id, "codex-local");
+    assert_eq!(
+        listing.sessions[0].endpoint.as_ref(),
+        Some(&target.endpoint)
+    );
+    assert!(listing.machines.unwrap()[0].reachable);
+    for tool in [
+        ClientTool::SessionCapabilities {
+            target: target.clone(),
+        },
+        ClientTool::SessionFilesFind {
+            target: target.clone(),
+            query: "src".into(),
+            kind: client::FileFilter::Any,
+            limit: 10,
+        },
+    ] {
+        assert_eq!(
+            ext.answer_client(tool).unwrap(),
+            serde_json::json!({"kind":"refused"})
+        );
+    }
+    assert!(
+        source
+            .read_page(
+                SourcePageRequest {
+                    target: target.clone(),
+                    selector: SourcePageSelector::Newest,
+                    item_limit: 20,
+                    max_bytes: 65536
+                },
+                CancellationToken::new()
+            )
+            .await
+            .is_err()
+    );
+    let request=serde_json::from_value(serde_json::json!({"requestId":"01938a3e-7c2d-7a11-8b22-334455667742","action":{"kind":"compactSession"}})).unwrap();
+    assert!(matches!(
+        source.drive(DrivingCall::Submit { target, request }).await,
+        Err(SessionSourceError::Denied)
+    ));
 }

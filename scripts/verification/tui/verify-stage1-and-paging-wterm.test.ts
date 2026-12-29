@@ -22,6 +22,9 @@ import {
   verdictOf,
   type ScenarioResult,
 } from "./journey-case-recorder.ts";
+import { checkRefusedNewest, newestTooLarge, checkLostFrame, linkBanner, verifyReconnectedHistory } from "./stage1-journeys.ts";
+import { openHomeWithoutNotice } from "./client-journeys.ts";
+import { claudeResultVisible, checkClaudeFrame, checkClaudeResult, showsClaudePreview, showsClaudeReady } from "./live-claude-journeys.ts";
 import { selectScenarios } from "./verify-stage1-and-paging-wterm.ts";
 
 const scenario = (...cases: ScenarioResult["cases"]): ScenarioResult => ({
@@ -170,4 +173,130 @@ test("every case has one owner, and --only selects or refuses", (): void => {
   expect(selectScenarios(["depth-601"]).map(({ name }) => name)).toEqual(["depth-601"]);
   expect(selectScenarios(["paging", "depth-601"])).toHaveLength(selectScenarios(["paging"]).length);
   expect(() => selectScenarios(["nothing"])).toThrow("unknown --only");
+});
+
+test("each client journey has all three required widths and distinct capture names", (): void => {
+  const selected = selectScenarios(["client"]);
+  const names = new Set(selected.map((scenario) => scenario.name));
+  for (const name of ["file-home","file-home-large","file-home-refused","file-png","file-pdf","file-pdf-refused","file-pair","file-large","file-type","file-older","file-clipboard","file-load","file-refused","file-cut","file-escape","file-ctrl-c","file-retry","file-return","file-expiry","mention-file", "mention-folder", "mention-missing", "mention-older", "empty-machine", "choose-on-enter", "start-first", "start-refused", "start-retry", "one-workspace", "many-workspaces", "attached-agents", "attached-models", "attached-effort", "home-agents", "home-models", "home-effort", "agent-skill", "agent-command", "older-router", "setting-refused", "codex-catalog"]) {
+    for (const grid of ["48x24", "80x30", "120x36"]) expect(names.has(`${name}-${grid}`)).toBe(true);
+  }
+  expect(names.has("codex-catalog-80x24")).toBe(true);
+  expect(names.size).toBe(selected.length);
+});
+
+test("reconnect checks the settled transcript and still rejects every stale result", async () => {
+  const replacement = "Fixture history from replacement snapshot";
+  const partial = [replacement, "Message #53", "Reconnect      esc", linkBanner].join("\n");
+  const check = (settled: string) => verifyReconnectedHistory({
+    async visible(_label, text) {
+      expect(text).toBe(replacement);
+      return partial;
+    },
+    async settle() { return settled; },
+  });
+  await check(replacement);
+  await expect(check(replacement + "\nMessage #53")).rejects.toThrow("old rows or banner remain");
+  await expect(check(replacement + "\n" + linkBanner)).rejects.toThrow("old rows or banner remain");
+  await expect(check(replacement + "\nConnection lost at 14:32.")).rejects.toThrow("old rows or banner remain");
+  await expect(check("")).rejects.toThrow("replacement history disappeared");
+});
+
+test("/new catches even a transient notice and restores the output listener", async () => {
+  const prior = () => {};
+  const pty: { onOutput?: (at: number) => void } = { onOutput: prior };
+  let frame = "";
+  const check = (during: string) => openHomeWithoutNotice({
+    pty,
+    raw: () => frame,
+    async type(text) { expect(text).toBe("/new"); },
+    send(...keys) {
+      expect(keys).toEqual(["Enter"]);
+      frame = during;
+      pty.onOutput?.(1);
+      frame = "New session";
+      pty.onOutput?.(2);
+    },
+    async gone() { return frame; },
+    async visible() { return "on another Mac · Claude · Code"; },
+    async settle() { return frame; },
+  });
+  await check("New session");
+  await expect(check("┃  Agent not found: Claude · Code  x  ┃")).rejects.toThrow("notice");
+  expect(pty.onOutput).toBe(prior);
+});
+
+test("daily includes whole tool requests and the existing queue and approval scenarios", () => {
+  const names = selectScenarios(["daily"]).map((scenario) => scenario.name);
+  for (const grid of ["48x24", "80x30", "120x36"]) expect(names).toContain("whole-request-" + grid);
+  expect(names).toContain("approval-spoof-48x24");
+  expect(names).toContain("queued-prompts");
+  expect(new Set(names).size).toBe(names.length);
+});
+
+test("live-claude covers each grid and catches false positives in commands and output", () => {
+  expect(selectScenarios(["live-claude"]).map(({ name }) => name)).toEqual([
+    "live-claude-120x36", "live-claude-80x30", "live-claude-48x24",
+  ]);
+  for (const raw of ["• tool", "┆ ⠋ tool ┆", "Unsupported item (usage)", "Claude · model not known", "Claude ·  · 7.0s"]) {
+    expect(() => checkClaudeFrame(raw)).toThrow();
+  }
+  const command = "$ sh -c echo STEP7-ALLOW-OK";
+  expect(() => checkClaudeResult(command, "echo", false)).toThrow();
+  const output = "STEP7_LINE_01_VERIFICATION_PADDING_TEXT\nSTEP7-ALLOW-OK";
+  checkClaudeResult(command + "\n" + output, "echo", false);
+  expect(() => checkClaudeResult(command + "\n```console\n" + output + "\n```", "echo", false)).toThrow();
+  expect(() => checkClaudeResult(command + "\nSTEP7_LINE_01_VERIFICATION_PADDING_TEXT", "echo", false)).toThrow();
+  expect(() => checkClaudeResult("$ sh -c sleep 15\n```\nUser refused permission to run tool\n```", "sleep 15", true)).toThrow();
+  expect(() => checkClaudeResult("$ sh -c sleep 15\nFailed", "sleep 15", true)).toThrow();
+  checkClaudeResult("$ sh -c sleep 15\nUser refused permission to run tool", "sleep 15", true);
+});
+
+test("live-claude distinguishes the approval preview, shell result and final idle state", () => {
+  expect(showsClaudePreview("⠋ sh -c sleep 15 …", "sleep 15")).toBe(true);
+  expect(showsClaudePreview("$ sh -c sleep 15 …", "sleep 15")).toBe(false);
+  expect(showsClaudePreview("sleep 15\n…", "sleep 15")).toBe(false);
+  expect(showsClaudeReady("Ready")).toBe(true);
+  expect(showsClaudeReady("Running\nReady")).toBe(false);
+  expect(showsClaudeReady("Running")).toBe(false);
+  for (const raw of ['◈ [{"id":"mode"}]', '"currentValue":"plan"']) {
+    expect(() => checkClaudeFrame(raw)).toThrow("raw settings");
+  }
+});
+
+test("the signed watched-turn set covers each transition on all three grids", () => {
+  const names = selectScenarios(["watched-turn"]).map(({ name }) => name);
+  expect(names).toHaveLength(20);
+  expect(names).toContain("returning-approval");
+  expect(names).toContain("background-tabs");
+  for (const scenario of ["approval-while-watching", "approval-after-new", "turn-from-outside", "router-restart", "reconnect-during-turn", "compact-after-end"]) {
+    for (const grid of ["120x36", "80x30", "48x24"]) expect(names).toContain(scenario + "-" + grid);
+  }
+});
+
+test("a lost link has a timestamp and reconnect action without a turn result", () => {
+  const line = "Connection lost at 00:08.\nWhat you see is from then. Trying again …\n" + linkBanner;
+  checkLostFrame(line);
+  for (const stale of ["Ready","Running","Session failed","The live link to this session was lost"]) {
+    expect(() => checkLostFrame(line + "\n" + stale)).toThrow("invented an outcome");
+  }
+});
+
+test("a page refusal must survive a settled, still-open observation", () => {
+  const log = "fixture-read-page id=1 ended=ItemTooLarge\nfixture-observe-open id=1\n";
+  const frame = newestTooLarge + "\nReady\nRefresh";
+  expect(() => checkRefusedNewest(log, frame)).toThrow();
+  const followed = log + "gateway-dispatch tool=session_approvals_list";
+  checkRefusedNewest(followed, frame);
+  for (const bad of ["fixture-observe-close", "gateway-observation-close", "fixture-read-page id=2"]) {
+    expect(() => checkRefusedNewest(followed + "\n" + bad, frame)).toThrow();
+  }
+  expect(() => checkRefusedNewest(followed, frame + "\nConnection lost")).toThrow();
+});
+
+test("call 2 waits for its own refusal even when another one is still visible", () => {
+  const denied = "User refused permission to run tool";
+  const pending = "$ sh -c earlier\n" + denied + "\n$ sh -c sleep 15";
+  expect(claudeResultVisible(pending, "sleep 15", true)).toBe(false);
+  expect(claudeResultVisible(pending + "\nUser refused permission\n to run tool", "sleep 15", true)).toBe(true);
 });

@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use agentstudio_link_quiche::daemon_source::WorkspaceBinding;
 use agentstudio_link_quiche::{
     CommandAnswer, CommandKey, DaemonCommand, DaemonHandle, FollowKey, LinkSerial, ReadKey,
     ScriptedSource, SourceEvent, SourcePage,
@@ -28,7 +29,7 @@ use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
 use workspace_capability_ticket::WorkspaceId;
 
-use crate::router_call_shapes::{http_tool, link_answer, router_request};
+use crate::router_call_shapes::{http_tool, link_answer, router_request_for};
 use crate::router_follow_frames::{
     KnownPlace, SortedFrame, follow_request, follow_start, pre_target_end, sort_frame,
 };
@@ -74,6 +75,10 @@ pub struct RouterReadBridge {
     daemon: DaemonSlot,
     reads: HashMap<ReadKey, AbortHandle>,
     follows: HashMap<FollowKey, tokio::task::JoinHandle<FollowEnd>>,
+    legacy_links: std::collections::HashSet<LinkSerial>,
+    activity: router_activity::ActivityCache,
+    replay_slots: Arc<tokio::sync::Semaphore>,
+    clock: Arc<dyn agentstudio_link_core::LinkClock>,
     places: Places,
     pin_readers: RouterPinReaders,
     pub(crate) commands: CommandCalls,
@@ -87,7 +92,9 @@ impl RouterReadBridge {
         machine_id: String,
         directory: Arc<dyn SessionWorkspaceDirectory>,
         daemon: DaemonSlot,
+        clock: Arc<dyn agentstudio_link_core::LinkClock>,
     ) -> Self {
+        client.bind_clock(clock.clone());
         Self {
             runtime,
             client,
@@ -97,6 +104,10 @@ impl RouterReadBridge {
             daemon,
             reads: HashMap::new(),
             follows: HashMap::new(),
+            legacy_links: Default::default(),
+            activity: HashMap::new(),
+            replay_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            clock,
             places: Arc::default(),
             pin_readers: RouterPinReaders::default(),
             counters: Arc::default(),
@@ -135,9 +146,28 @@ impl RouterReadBridge {
         let PageQuery::RouterCall { tool, arguments } = &request.query else {
             return refused(PageRefusalReason::BadRequest);
         };
-        let Ok(body) = router_request(*tool, arguments, &self.machine_id, &request.session) else {
+        if *tool == RouterReadTool::StartOptions {
+            return refused(PageRefusalReason::BadRequest);
+        }
+        if *tool == RouterReadTool::WaitingApprovals
+            && arguments.as_bytes() == br#"{"activity":true}"#
+        {
+            return self.start_activity(read, request.session.clone(), ticket);
+        }
+        self.start_router_read(read, *tool, arguments, Some(&request.session), ticket)
+    }
+    fn start_router_read(
+        &mut self,
+        read: ReadKey,
+        tool: RouterReadTool,
+        arguments: &agentstudio_link_wire::RouterCallArguments,
+        session: Option<&SessionRef>,
+        ticket: Option<&WorkspaceTicketBytes>,
+    ) -> SourcePage {
+        let Ok(mut body) = router_request_for(tool, arguments, &self.machine_id, session) else {
             return refused(PageRefusalReason::BadRequest);
         };
+        self.apply_version(read.link, &mut body);
         let (Some(credential), Some(reader)) = (
             ticket.and_then(|ticket| RouterCredential::from_ticket_bytes(ticket.as_bytes())),
             Self::reader(read.link),
@@ -154,9 +184,9 @@ impl RouterReadBridge {
         // Only a newest page is a new baseline whose history a follow starts
         // after; an older or around page read while following keeps the
         // follow's own place.
-        let baseline = *tool == RouterReadTool::Page && asks_newest(arguments.as_bytes());
+        let baseline = tool == RouterReadTool::Page && asks_newest(arguments.as_bytes());
         let mut pending = None;
-        let reader = if *tool == RouterReadTool::Page {
+        let reader = if tool == RouterReadTool::Page {
             match body
                 .pointer("/selector/kind")
                 .and_then(serde_json::Value::as_str)
@@ -175,25 +205,41 @@ impl RouterReadBridge {
                 Some("olderThan") => body
                     .pointer("/selector/pinId")
                     .and_then(serde_json::Value::as_str)
-                    .and_then(|pin| self.pin_readers.lookup(read.link, &request.session, pin))
+                    .and_then(|pin| self.pin_readers.lookup(read.link, session?, pin))
                     .unwrap_or(reader),
                 _ => reader,
             }
         } else {
             reader
         };
-        let tool = *tool;
-        let session = request.session.clone();
+        let session = session.cloned();
         let task = self.runtime.spawn(async move {
             let answered = client
                 .call(http_tool(tool), &body, &credential, &reader)
                 .await;
             let page = match answered {
                 Ok(reply) => {
-                    if baseline {
-                        remember_page_history(&places, read.link, &session, reply.as_str());
+                    if baseline && let Some(session) = &session {
+                        remember_page_history(&places, read.link, session, reply.as_str());
                     }
-                    link_answer(reply.as_str())
+                    if matches!(
+                        tool,
+                        RouterReadTool::Capabilities
+                            | RouterReadTool::StartOptions
+                            | RouterReadTool::FilesFind
+                    ) {
+                        match agentstudio_link_wire::RouterReply::new(
+                            reply.as_str().as_bytes().to_vec(),
+                        ) {
+                            Some(reply) => SourcePage::ending(PageEnd::Answered {
+                                item_count: 0,
+                                reply: Box::new(reply),
+                            }),
+                            None => failed(PageFailureReason::BadFrame),
+                        }
+                    } else {
+                        link_answer(reply.as_str())
+                    }
                 }
                 Err(RouterCallError::Unreachable(_) | RouterCallError::HttpStatus(_)) => {
                     failed(PageFailureReason::RouterUnreachable)
@@ -202,7 +248,9 @@ impl RouterReadBridge {
                     failed(PageFailureReason::BadFrame)
                 }
             };
-            if let (Some(pin), PageEnd::Answered { reply, .. }) = (pending, &page.end) {
+            if let (Some(pin), Some(session), PageEnd::Answered { reply, .. }) =
+                (pending, session, &page.end)
+            {
                 pin.register(session, reply.as_bytes());
             }
             Self::send(&daemon, DaemonCommand::AnswerPage { read, page });
@@ -240,26 +288,42 @@ impl RouterReadBridge {
         };
         self.forget_finished();
         self.counters.follows_started.fetch_add(1, Ordering::SeqCst);
-        let body = follow_request(&self.machine_id, &follow.session, start);
+        let mut body = follow_request(&self.machine_id, &follow.session, start);
+        self.apply_version(follow.link, &mut body);
         let client = self.client.clone();
         let daemon = self.daemon.clone();
         let places = self.places.clone();
         let key = follow.clone();
         let directory = self.directory.clone();
         let updates = directory.subscribe_changes();
+        // Only clearing the table advances the epoch. Watch may coalesce a
+        // disconnect and the entire next snapshot before this task runs.
+        let epoch = updates.as_ref().map(|rx| *rx.borrow());
         let task = self.runtime.spawn(async move {
             let revoked = async {
                 let Some(mut updates) = updates else {
-                    return std::future::pending::<()>().await;
+                    return std::future::pending::<FollowEnd>().await;
                 };
-                while admitted.is_some() && directory.workspace_of(&key.session) == admitted {
-                    if updates.changed().await.is_err() {
-                        break;
+                loop {
+                    let replaced = Some(*updates.borrow_and_update()) != epoch;
+                    match directory.follow_binding(&key.session) {
+                        WorkspaceBinding::Unavailable => return FollowEnd::Stop,
+                        WorkspaceBinding::Ready(current) if admitted.is_none() || current != admitted => return FollowEnd::NotAdmitted,
+                        WorkspaceBinding::Ready(_) => {}
+                    }
+                    if replaced || updates.changed().await.is_err() {
+                        return FollowEnd::Stop;
                     }
                 }
             };
             let end = tokio::select! {biased;
-                ()=revoked=>FollowEnd::NotAdmitted,
+                end=revoked=>{
+                    if end == FollowEnd::NotAdmitted {
+                        Self::send(&daemon, DaemonCommand::BindingRevokedOn { follow: key.clone() });
+                        return end;
+                    }
+                    end
+                },
                 end=relay_follow(&client,&body,&credential,&reader,&key,&daemon,&places)=>end
             };
             Self::send(&daemon, DaemonCommand::EndFollowOn { follow: key, end });
@@ -371,7 +435,29 @@ fn failed(reason: PageFailureReason) -> SourcePage {
     SourcePage::ending(PageEnd::Failed { reason })
 }
 
+impl RouterReadBridge {
+    fn apply_version(&self, link: LinkSerial, body: &mut serde_json::Value) {
+        if self.legacy_links.contains(&link)
+            && let Some(version) = body.get_mut("readVersion")
+        {
+            *version = 1.into();
+        }
+    }
+}
 impl ScriptedSource for RouterReadBridge {
+    fn start_options_on(
+        &mut self,
+        read: ReadKey,
+        arguments: &agentstudio_link_wire::RouterCallArguments,
+        ticket: Option<&WorkspaceTicketBytes>,
+    ) -> SourcePage {
+        self.start_router_read(read, RouterReadTool::StartOptions, arguments, None, ticket)
+    }
+    fn link_version(&mut self, link: LinkSerial, version: agentstudio_link_wire::WireVersion) {
+        if version.0 == 1 {
+            self.legacy_links.insert(link);
+        }
+    }
     fn read_page(&mut self, _request: &PageRequest) -> SourcePage {
         // Only admitted router calls are read; see `read_page_on`.
         refused(PageRefusalReason::BadRequest)
@@ -381,6 +467,10 @@ impl ScriptedSource for RouterReadBridge {
 
     fn follow_from(&mut self, _session: &SessionRef, _after: EventNumber) -> Vec<SourceEvent> {
         Vec::new()
+    }
+
+    fn follow_binding(&self, session: &SessionRef) -> WorkspaceBinding {
+        self.directory.follow_binding(session)
     }
 
     fn session_workspace(&self, session: &SessionRef) -> Option<WorkspaceId> {
@@ -449,6 +539,13 @@ impl ScriptedSource for RouterReadBridge {
     /// command calls still in flight are aborted, never resent, and its
     /// stages' cursors go.
     fn connection_closed_on(&mut self, link: LinkSerial) {
+        self.activity.retain(|(owner, _), _| *owner != link);
+        for (key, task) in &self.reads {
+            if key.link == link {
+                task.abort();
+            }
+        }
+        self.legacy_links.remove(&link);
         lock(&self.places).retain(|(place_link, _), _| *place_link != link);
         self.pin_readers.close_link(link);
         self.close_commands_on(link);
@@ -473,6 +570,9 @@ impl ScriptedSource for RouterReadBridge {
         self.start_piece(command, piece, ticket)
     }
 }
+
+#[path = "router_activity.rs"]
+mod router_activity;
 
 #[path = "router_pin_readers.rs"]
 mod router_pin_readers;

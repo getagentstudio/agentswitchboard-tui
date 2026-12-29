@@ -32,7 +32,7 @@ impl SwitchboardTransport {
             return;
         };
         let replayed = &mut attachment.replayed_end;
-        let record = state.executions.entry(session.to_owned()).or_default();
+        let record = state.chats.entry(attachment.target.clone()).or_default();
         let ended = match signal {
             ExecutionSignal::Unchanged => return,
             ExecutionSignal::Replayed(outcome) => {
@@ -41,28 +41,35 @@ impl SwitchboardTransport {
             }
             ExecutionSignal::Started => None,
             ExecutionSignal::Ended(outcome) => Some(ExecutionOutcome::of_turn(outcome.as_ref())),
-            ExecutionSignal::LinkLost => Some(ExecutionOutcome::Failed {
-                message: "The live link to this session was lost",
-            }),
+            ExecutionSignal::LinkLost => {
+                *replayed = None;
+                record.lose_link();
+                return;
+            }
             ExecutionSignal::SnapshotSettled { running } => {
                 let replayed = replayed.take();
                 if running {
                     None
-                } else if record.running() {
-                    // The turn ended while unobserved. Only a replayed end says how.
-                    Some(
-                        replayed.map_or(ExecutionOutcome::Interrupted, |ReplayedEnd(end)| {
-                            ExecutionOutcome::of_turn(end.as_ref())
-                        }),
-                    )
+                } else if let Some(ReplayedEnd(end)) = replayed {
+                    Some(ExecutionOutcome::of_turn(end.as_ref()))
                 } else {
+                    // A cut with no open turn cannot tell us how it ended.
+                    record.lose_link();
+                    record.idle();
                     return;
                 }
             }
         };
         match ended {
             None => {
-                if record.start() {
+                let Some(turn) = attachment.projection.running_turn_id() else {
+                    return;
+                };
+                state
+                    .selection
+                    .stopped_request
+                    .take_if(|target| *target == attachment.target);
+                if record.start(turn) {
                     let data = SessionArchivedData {
                         session_id: session.into(),
                     };
@@ -107,14 +114,33 @@ impl SwitchboardTransport {
         }
     }
 
+    /// Stop OpenCode's activity indicator without publishing an execution outcome.
+    pub fn clear_lost_activity(&self, data: &opencode_store::Data) {
+        let lost = {
+            let state = self.lock();
+            state
+                .attachment
+                .as_ref()
+                .filter(|a| {
+                    !state.connection.live()
+                        || (a.projection.snapshot_received()
+                            && a.projection.running_turn_id().is_none())
+                })
+                .map(|a| a.target.session_id.clone())
+        };
+        if let Some(id) = lost {
+            data.set_status(&id.into(), opencode_store::SessionStatus::Idle);
+        }
+    }
+
     /// `GET /api/session/active`: the sessions this terminal last saw running.
     pub(crate) fn active_sessions(&self) -> Reply {
         let state = self.lock();
         let active: serde_json::Map<String, Value> = state
-            .executions
+            .chats
             .iter()
             .filter(|(_, execution)| execution.running())
-            .map(|(id, _)| (id.clone(), json!({"type":"busy"})))
+            .map(|(target, _)| (target.session_id.clone(), json!({"type":"busy"})))
             .collect();
         Ok(json_response(200, json!({"data":active})))
     }
@@ -126,11 +152,13 @@ impl SwitchboardTransport {
         if !idle.is_finite() || idle < 0.0 {
             return Err(refusal(400, "invalid view"));
         }
-        let acknowledged = self
-            .lock()
-            .executions
-            .get_mut(id)
-            .and_then(|record| record.acknowledge(idle));
+        let acknowledged = {
+            let mut state = self.lock();
+            let target = state.focused.clone().filter(|t| t.session_id == id);
+            target
+                .and_then(|target| state.chats.get_mut(&target))
+                .and_then(|record| record.acknowledge(idle))
+        };
         if let Some(idle) = acknowledged {
             let data = SessionViewedData {
                 session_id: id.into(),
@@ -145,3 +173,43 @@ impl SwitchboardTransport {
 #[cfg(test)]
 #[path = "session_execution_test.rs"]
 mod tests;
+
+impl SwitchboardTransport {
+    pub fn restore_store(&self, data: &opencode_store::Data, id: &str, running: bool) {
+        use opencode_store::SessionStatus;
+        let session = id.into();
+        // The public sync methods join completed reads until invalidated.
+        // Only invalidate the local store. The transport keeps following.
+        data.set_online(false);
+        data.set_online(true);
+        data.set_status(
+            &session,
+            if running {
+                SessionStatus::Running
+            } else {
+                SessionStatus::Idle
+            },
+        );
+        let location = data.read(|state| state.default_location().clone());
+        drop(data.pending_sync(&session));
+        drop(data.form_sync(&location));
+    }
+}
+
+pub(crate) fn describe(chat: &agstui_projection::ChatState, info: &mut Value) {
+    if let agstui_projection::ChatTurn::Ended {
+        outcome,
+        idle_at_ms,
+    } = chat.turn()
+    {
+        info["outcome"] = json!(outcome.wire_name());
+        if let Some(time) = info.get_mut("time").and_then(Value::as_object_mut) {
+            time.insert("idle".into(), json!(idle_at_ms));
+        }
+    }
+    if let Some(viewed) = chat.viewed()
+        && let Some(time) = info.get_mut("time").and_then(Value::as_object_mut)
+    {
+        time.insert("viewed".into(), json!(viewed));
+    }
+}

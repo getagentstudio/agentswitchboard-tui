@@ -130,10 +130,13 @@ pub enum StreamEndAction {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ObservationDelta {
+    ApprovalsChanged,
     TitleChanged,
     QueueChanged,
     /// Saved item inserted or updated in-place in the retained window.
     ItemApplied {
+        /// A usage report changes metadata only, even during a streaming answer.
+        usage_only: bool,
         message_stable_id: String,
         evicted_oldest_count: usize,
         retained: Option<RetainedWindowSummary>,

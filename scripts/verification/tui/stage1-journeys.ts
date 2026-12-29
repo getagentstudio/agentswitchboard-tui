@@ -1,3 +1,4 @@
+import { commands } from "./command-titles.ts";
 // Stage 1 on the signed native UI: recorded turns (V1, V3), whole items and refusals (V4),
 // live text racing pages (V10, V12), and what a person sees when history or the gateway goes
 // away (V10, V11). Outcomes are the design rows' own, narrowed by Lead rulings L4 and L5.
@@ -26,6 +27,13 @@ export const secondTitle = "Second daily session";
 /** The endpoint scope lets the UI reach both sessions. The daily fixture supplies the list. */
 export const twoSessions = ["--endpoint-scope", "--daily-use-fixture"] as const;
 export const linkBanner = "Refresh · Reconnect";
+
+export function checkLostFrame(raw: string): void {
+  const text = flatten(raw);
+  adopted(/Connection lost at \d{2}:\d{2}\. What you see is from then\. Trying again …/.test(text), "missing connection notice");
+  adopted(text.includes(linkBanner), "missing reconnect action");
+  adopted(!/Session failed|The live link to this session was lost|Interrupt turn|\bReady\b|\bRunning\b/.test(text), "connection loss invented an outcome");
+}
 const secondReply = "Daily fixture assistant reply";
 const replacement = "Fixture history from replacement snapshot";
 
@@ -179,6 +187,17 @@ export const wholeItem: Scenario = {
   },
 };
 
+export const newestTooLarge = "The newest message is too large to show here.";
+
+export function checkRefusedNewest(log: string, raw: string): void {
+  adopted(/fixture-observe-open[\s\S]*gateway-dispatch tool=session_approvals_list/.test(log), "no post-snapshot approval read");
+  adopted(!/fixture-observe-close|gateway-observation-close/.test(log), "oversize closed the follow");
+  adopted((log.match(/fixture-read-page /g) ?? []).length === 1, "oversize retried a page without a change");
+  adopted(!/Connection lost|Trying again/.test(raw), "oversize triggered a reconnect");
+  adopted(raw.includes(newestTooLarge) && raw.includes("Ready") && raw.includes("Refresh"), "missing persistent refusal or controls");
+  adopted(!/x{20}/.test(raw), "part of the refused item is on screen");
+}
+
 export const refusedItem: Scenario = {
   name: "item-over-limit",
   outcomes: {
@@ -190,9 +209,15 @@ export const refusedItem: Scenario = {
     await screen.pickSession(primaryTitle);
     await cases.check("V4.item-over-limit", async () => {
       await rig.logged("source refusal", 0, /fixture-read-page .*ended=ItemTooLarge/);
-      await screen.visible("refusal", linkBanner);
+      await screen.observe("refusal", (flat) => flat.includes("too large to show here."));
+      // A list read follows snapshotEnd. The previous client instead closed the stream.
+      await rig.logged("observation settled", 0, /fixture-observe-open[\s\S]*?(?:gateway-dispatch tool=session_approvals_list|fixture-observe-close|gateway-observation-close)/);
+      adopted(!/fixture-observe-close|gateway-observation-close/.test(rig.gatewayLog()), "oversize closed the follow");
+      await screen.visible("refusal-ready", newestTooLarge, "Ready", "Refresh");
+      const settled = await screen.settle("refusal-settled");
+      checkRefusedNewest(rig.gatewayLog(), settled);
       await rig.capture(screen, "item-over-limit");
-      adopted(!/x{20}/.test(screen.raw()), "part of the refused item is on screen");
+      checkRefusedNewest(rig.gatewayLog(), screen.raw());
       const { copyBytesCurrent } = await rig.counters();
       adopted(copyBytesCurrent === 0, `the copy holds ${copyBytesCurrent} bytes`);
     });
@@ -219,6 +244,20 @@ export const closedMidRead: Scenario = {
   },
 };
 
+// A PTY chunk may end after drawing the first replacement row, before
+// clearing the palette and the old rows below it. Check the completed redraw.
+export async function verifyReconnectedHistory(
+  screen: Pick<NativeScreen, "visible" | "settle">,
+): Promise<void> {
+  await screen.visible("reconnected", replacement);
+  const raw = await screen.settle("reconnected-settled");
+  adopted(raw.includes(replacement), "replacement history disappeared");
+  adopted(
+    !raw.includes("Message #") && !raw.includes(linkBanner) && !raw.includes("Connection lost at "),
+    "old rows or banner remain",
+  );
+}
+
 export const resetHistory: Scenario = {
   name: "history-reset",
   outcomes: {
@@ -233,9 +272,8 @@ export const resetHistory: Scenario = {
       await screen.visible("reset-banner", linkBanner, "Message #60 ");
     });
     await cases.check("V10.reconnect", async () => {
-      await screen.command("Reconnect");
-      const raw = await screen.visible("reconnected", replacement);
-      adopted(!raw.includes("Message #") && !raw.includes(linkBanner), "old rows or banner remain");
+      await screen.command(commands.reconnect);
+      await verifyReconnectedHistory(screen);
     });
     await screen.exitCleanly();
   },
@@ -277,7 +315,9 @@ export const lostGateway: Scenario = {
     const before = messageNumbers(screen.raw());
     await cases.check("V11.lost-gateway", async () => {
       await rig.loseGateway();
-      const raw = await screen.visible("lost", linkBanner);
+      await screen.visible("lost", linkBanner,"Connection lost at","Trying again …");
+      const raw = await screen.settle("lost-settled");
+      checkLostFrame(raw);
       const after = messageNumbers(raw);
       assertUnbroken(after, "after the loss");
       adopted(after.at(-1) === before.at(-1), `rows changed to ${after.join(", ")}`);
@@ -292,7 +332,7 @@ export const refusedActions: Scenario = {
   outcomes: {
     "V11.fork-refused": "/fork is refused as unsupported and says so (L5)",
     "V11.rewind-refused": "/rewind is refused as unsupported and says so (L5)",
-    "V11.archived-read-only": "/btw in an archived session is refused as read-only, keeping the question (L5)",
+    "V11.archived-read-only": "An archived session opens to be read; a prompt in it is refused, keeping the text (L5)",
     "V11.search-page": "The search command in the palette opens the search page",
   },
   async run(rig, cases) {
@@ -302,15 +342,25 @@ export const refusedActions: Scenario = {
       const offset = rig.gatewayLog().length;
       await ask();
       await rig.logged(action, offset, new RegExp(`fixture-refused reason=${action}Unsupported`));
-      await screen.visible(action, `Refused: ${action}Unsupported`, "Message #20 ");
+      await screen.visible(action, "This agent can't copy a session.", "Message #20 ");
     };
     await cases.check("V11.fork-refused", () =>
-      refused("fork", () => screen.command("Fork Switchboard session")),
+      refused("fork", async () => {
+        await screen.command(commands.fork);
+        await screen.visible("fork-dialog", commands.fork, "Full session");
+        screen.send("Enter");
+      }).then(() => rig.capture(screen, "fork-refused")),
     );
-    await cases.check("V11.rewind-refused", () => refused("rewind", () => screen.send("C-x", "u")));
+    await cases.check("V11.rewind-refused", async () => {
+      const offset = rig.gatewayLog().length;
+      screen.send("C-x", "u");
+      await screen.visible("rewind", "Rewind is unavailable. Your files and history are unchanged.", "Message #20 ");
+      await screen.settle("rewind-settled");
+      adopted(!/tool=session_command/.test(rig.gatewayLog().slice(offset)), "an unserved undo was sent");
+    });
     await rig.capture(screen, "refused-actions");
     await cases.check("V11.search-page", async () => {
-      await screen.command("Search sessions");
+      await screen.command(commands.search);
       await screen.visible("search-page", "Enter to search");
       screen.send("Escape");
       await screen.gone("search-closed", "Enter to search");
@@ -320,24 +370,28 @@ export const refusedActions: Scenario = {
       await screen.visible("archive-command", "/archive");
       const offset = rig.gatewayLog().length;
       screen.send("Enter");
-      await screen.visible("archive-dialog", "Archive this session permanently?");
-      screen.send("Down", "Enter");
-      await rig.logged("archived", offset, /action=archiveSession/);
-      await screen.visible("archived", "Session archived");
-      await screen.type("/btw");
-      await screen.visible("btw-command", "/btw");
+      await screen.visible("archive-dialog", "Archive this chat?", "It can't go on after that.");
       screen.send("Enter");
-      await screen.visible("side-chat", "Ask about this session without interrupting its turn.");
+      await rig.logged("archived", offset, /action=archiveSession/);
+      await screen.visible("archived", "Archived.");
+      screen.send("-l", "/sessions", "Enter");
+      await screen.visible("row-hidden", "Show archived");
+      screen.tap("Show archived");
+      screen.send("Home");
+      await screen.visible("show-archived", primaryTitle, "· ended");
+      screen.send("Enter");
+      await screen.gone("read-archived", "Hide archived");
+      await screen.visible("archived-history", "Message #20 ");
       const question = "Is this archived?";
       await screen.type(question);
       const asked = rig.gatewayLog().length;
       screen.send("Enter");
-      await screen.visible("read-only", "Error: Archived session is read-only", question);
+      await screen.visible("read-only", "This session is archived.", question);
+      await screen.settle("archived-draft-settled");
+      adopted(screen.flat().includes(question), "archive refusal lost the draft");
       const sent = rig.gatewayLog().slice(asked);
       adopted(!/tool=session_command|action=sideChat/.test(sent), "the question was sent");
       await rig.capture(screen, "archived-read-only");
-      screen.send("Escape");
-      await screen.gone("side-chat-closed", "Archived session is read-only");
     });
     await screen.exitCleanly();
   },

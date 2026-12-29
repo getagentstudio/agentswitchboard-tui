@@ -41,6 +41,7 @@ mod gateway_socket_client;
 #[cfg(feature = "staged-authority")]
 mod launcher_chain;
 mod live_link_scene;
+mod older_router;
 mod paired_link_timing;
 mod row_oracles;
 #[cfg(target_os = "macos")]
@@ -48,6 +49,7 @@ mod sealed_info_plist;
 mod signed_process;
 #[cfg(feature = "staged-authority")]
 mod two_mac_far_runner;
+mod upload_resume;
 mod v2_addendum_cases;
 mod v2_idle_link;
 mod v2_live_link;

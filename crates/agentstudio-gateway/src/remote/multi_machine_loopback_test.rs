@@ -287,3 +287,6 @@ async fn a_replaced_pool_never_takes_away_its_successors_links() {
     })
     .await;
 }
+
+#[path = "ticket_retry_test.rs"]
+mod ticket_retry;

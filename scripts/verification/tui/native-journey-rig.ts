@@ -7,15 +7,17 @@ import { join } from "node:path";
 import { startProcess, until, verifySocket } from "./fixture-terminal.ts";
 import { gatewayCounters, type GatewayCounters } from "./gateway-tool-client.ts";
 import { ManagedProcessGroup, type SignedArtifact } from "./native-tui-harness.ts";
+import { noticeText } from "./interface-words.ts";
 import { flatten } from "./slice3-command-driver.ts";
 import { encodeBracketedPaste, encodeTerminalKeys } from "./wterm-key-encoder.ts";
+import { terminalTap } from "./terminal-tap.ts";
 import { renderOriginal } from "./wterm-original-capture.ts";
 import { ManagedPty } from "./wterm-pty-session.ts";
 import {
   gridText,
   parseGridDimensions,
   snapshotGrid,
-  type JourneyGrid,
+  type AdoptedTuiGrid,
   type TerminalGrid,
 } from "./wterm-terminal-core.ts";
 
@@ -23,7 +25,7 @@ import {
 const denyPasteboard =
   '(version 1)(allow default)(deny mach-lookup (global-name "com.apple.pasteboard.1"))';
 
-export const pickerTitle = "Sessions  F6";
+export const pickerTitle = "Sessions";
 
 export interface RigArtifacts {
   readonly ui: SignedArtifact;
@@ -45,8 +47,8 @@ export interface PendingCapture {
 }
 
 /** Keeps the bytes and cells now, so Chrome can render them after the last action. */
-export async function takeCapture(screen: NativeScreen, checkpoint: string): Promise<PendingCapture> {
-  await screen.settle(checkpoint);
+export async function takeCapture(screen: NativeScreen, checkpoint: string, live = false): Promise<PendingCapture> {
+  if (!live) await screen.settle(checkpoint);
   const { core } = screen.pty;
   assert(core, "no terminal core");
   return { checkpoint, bytes: screen.pty.rawBytes(), grid: snapshotGrid(core) };
@@ -79,7 +81,6 @@ export async function renderPending(
 /** One relay and its UI child on one PTY. */
 export class NativeScreen {
   uiPid = 0;
-  private readonly flags: readonly number[];
   private readonly group: ManagedProcessGroup;
   private frames = 0;
 
@@ -91,12 +92,15 @@ export class NativeScreen {
     // The gateway owns the socket. This group only ends the relay and its UI.
     this.group = new ManagedProcessGroup(join(evidence, "no-socket"));
     this.group.track(pty.proc);
-    this.flags = terminalFlags(pty.pty);
   }
 
   async started(): Promise<void> {
     this.uiPid = await until("native UI process", () => this.group.trackUi(this.pty.proc));
     await this.pty.corePromise;
+  }
+
+  tap(label: string): void {
+    this.send("-l", terminalTap(this.raw(), label));
   }
 
   send(...keys: string[]): void {
@@ -151,11 +155,17 @@ export class NativeScreen {
   }
 
   visible(label: string, ...texts: string[]): Promise<string> {
-    return this.observe(label, (flat) => texts.every((text) => flat.includes(text)));
+    return this.observe(label, (flat, raw) => {
+      const notices = noticeText(raw.split("\n"));
+      return texts.every((text) => flat.includes(text) || notices.some((notice) => notice.includes(text)));
+    });
   }
 
   gone(label: string, ...texts: string[]): Promise<string> {
-    return this.observe(label, (flat) => texts.every((text) => !flat.includes(text)));
+    return this.observe(label, (flat, raw) => {
+      const notices = noticeText(raw.split("\n"));
+      return texts.every((text) => !flat.includes(text) && notices.every((notice) => !notice.includes(text)));
+    });
   }
 
   /** The frame once no output has arrived for `quietMs`. */
@@ -178,8 +188,10 @@ export class NativeScreen {
   }
 
   async pickSession(title: string): Promise<void> {
+    // Two chats open the picker at startup. Typing before it is painted would filter it instead.
+    if (!this.frames) await this.observe("startup-picker", (_flat, raw) => raw.includes(pickerTitle));
     if (!this.raw().includes(pickerTitle)) {
-      this.send("F6");
+      this.send("-l", "/sessions", "Enter");
       await this.observe("picker", (_flat, raw) => raw.includes(pickerTitle));
     }
     const row = (): string => /> (.*)/.exec(this.raw())?.[1] ?? "";
@@ -193,7 +205,7 @@ export class NativeScreen {
     await this.observe("picked", (_flat, raw) => !raw.includes(pickerTitle));
   }
 
-  async command(title: string): Promise<void> {
+  async command(title: import("./command-titles.ts").CommandTitle): Promise<void> {
     this.send("C-p");
     await this.type(title);
     // Once as the typed words and once as the command they found.
@@ -206,7 +218,7 @@ export class NativeScreen {
     this.send("C-c");
     const start = performance.now();
     let repeated = false;
-    const { proc, pty } = this.pty;
+    const { proc } = this.pty;
     await until("Ctrl+C exit", (): true | undefined => {
       if (proc.exitCode !== null || proc.signalCode !== null) return true;
       if (!repeated && performance.now() - start > 500) {
@@ -217,7 +229,7 @@ export class NativeScreen {
     });
     assert.equal(await this.pty.exitReceipt, 0, "native UI exit");
     assert.equal(this.pty.core?.usingAltScreen(), false, "alternate screen not restored");
-    assert.deepEqual(terminalFlags(pty), this.flags, "terminal flags changed");
+    assert.deepEqual(this.pty.terminalFlags(), this.pty.initialFlags, "terminal flags changed");
   }
 
   survivors(): readonly number[] {
@@ -237,7 +249,7 @@ export interface ScreenLaunch {
   readonly artifacts: Pick<RigArtifacts, "ui" | "relay">;
   readonly socket: string;
   readonly evidence: string;
-  readonly grid: JourneyGrid;
+  readonly grid: AdoptedTuiGrid;
   /** Throws when the gateway behind the screen is gone. */
   readonly alive: () => void;
   /** The relay writes its FD 3 timing log here. The path must be unused. */
@@ -266,10 +278,6 @@ export async function launchNativeScreen(launch: ScreenLaunch): Promise<NativeSc
     throw error;
   }
   return screen;
-}
-
-function terminalFlags(terminal: Bun.Terminal): readonly number[] {
-  return [terminal.inputFlags, terminal.outputFlags, terminal.localFlags, terminal.controlFlags];
 }
 
 export class JourneyRig {
@@ -315,7 +323,7 @@ export class JourneyRig {
     verifySocket(this.socket);
   }
 
-  async openScreen(name: string = "ui", grid: JourneyGrid = "120x36"): Promise<NativeScreen> {
+  async openScreen(name: string = "ui", grid: AdoptedTuiGrid = "120x36"): Promise<NativeScreen> {
     const screen = await launchNativeScreen({
       artifacts: this.context.artifacts,
       socket: this.socket,
@@ -375,8 +383,8 @@ export class JourneyRig {
     await this.gateway?.exited;
   }
 
-  async capture(screen: NativeScreen, checkpoint: string): Promise<void> {
-    this.pending.push(await takeCapture(screen, checkpoint));
+  async capture(screen: NativeScreen, checkpoint: string, live = false): Promise<void> {
+    this.pending.push(await takeCapture(screen, checkpoint, live));
   }
 
   async renderCaptures(): Promise<readonly string[]> {

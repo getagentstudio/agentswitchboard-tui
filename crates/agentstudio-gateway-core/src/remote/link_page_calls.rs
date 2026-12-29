@@ -83,12 +83,18 @@ fn router_selector(selector: &SourcePageSelector) -> Result<router::PageSelector
 
 /// The gateway's outcome for a page the link handed on whole.
 pub fn page_outcome(page: CheckedPage) -> Result<SourcePageOutcome, SourceReadError> {
-    page_with_queue(page, &mut Vec::new())
+    page_with_queue(page, &mut QueueCut::default())
 }
 
+#[derive(Default)]
+pub(super) struct QueueCut {
+    pub open_turn_id: Option<String>,
+    pub entries: Vec<router::WaitingPromptSummary>,
+    pub unreadable: Option<std::num::NonZeroU32>,
+}
 pub(super) fn page_with_queue(
     page: CheckedPage,
-    queue: &mut Vec<router::WaitingPromptSummary>,
+    queue: &mut QueueCut,
 ) -> Result<SourcePageOutcome, SourceReadError> {
     let CheckedPage { items, end } = page;
     match end {
@@ -108,6 +114,9 @@ pub(super) fn page_with_queue(
 /// hold are both denied.
 pub fn page_ending(end: PageEnd) -> SourceReadError {
     match end {
+        PageEnd::Failed {
+            reason: agentstudio_link_wire::PageFailureReason::RouterUnreachable,
+        } => SessionSourceError::RouterUnreachable.into(),
         PageEnd::Cancelled => SourceReadError::Cancelled,
         PageEnd::Refused {
             reason: PageRefusalReason::NotAdmitted | PageRefusalReason::UnknownSession,
@@ -134,7 +143,7 @@ fn unavailable() -> SourceReadError {
 fn answered_page(
     items: &[RouterFrame],
     reply: &[u8],
-    queue: &mut Vec<router::WaitingPromptSummary>,
+    queue: &mut QueueCut,
 ) -> Result<SourcePageOutcome, SourceReadError> {
     let raw_items = items
         .iter()
@@ -151,9 +160,14 @@ fn answered_page(
         router::SessionCallResponse::Ok {
             body,
             waiting_prompts,
+            unreadable_waiting,
             ..
         } => {
-            *queue = waiting_prompts;
+            *queue = QueueCut {
+                open_turn_id: body.open_turn_id.map(Into::into),
+                entries: waiting_prompts,
+                unreadable: unreadable_waiting,
+            };
             Ok(SourcePageOutcome::Page(SourcePage {
                 pin_id: body.pin_id.to_string(),
                 // A page is always read in a saved history: the Router names it.

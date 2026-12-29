@@ -67,7 +67,10 @@ impl GatewayLink {
     }
 
     pub(super) fn control_frame(&mut self, number: ConnectionNumber, frame: LinkFrame) {
-        if frame.connection != number {
+        if frame.connection != number
+            || (frame.version != self.version
+                && !matches!(frame.message, LinkMessage::ControlRefused(_)))
+        {
             self.stats.stale_frames_dropped += 1;
             return;
         }

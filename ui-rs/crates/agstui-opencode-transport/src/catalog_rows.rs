@@ -1,0 +1,207 @@
+//! Build the OpenCode rows for session and Home catalogs.
+use crate::{
+    client_selection::{agent_label, program},
+    opencode_route_table::json_response,
+};
+use adapter_api::transport::Response;
+use agentstudio_gateway_contract::session_commands_ext_wire::client::{
+    AgentMode, AgentModel, AgentProgram, SessionChoices,
+};
+use serde_json::{Value, json};
+
+const NEW_CHAT_START_MODE: &str = "auto";
+
+impl crate::SwitchboardTransport {
+    // Resolve against Home's answer, even if the host still shows the old chat's list.
+    pub fn home_start_agent(&self, provider: &str) -> Option<String> {
+        let state = self.lock();
+        let options = state.selection.home.as_ref()?.result.get()?.as_ref().ok()?;
+        let available = options
+            .agents
+            .iter()
+            .filter(|a| a.agent_program != AgentProgram::Codex);
+        let agent = available.min_by_key(|a| program(a.agent_program).0 != provider)?;
+        Some(agent_label(
+            agent.agent_program,
+            &agent.modes,
+            NEW_CHAT_START_MODE,
+        ))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Lists {
+    models: Vec<Value>,
+    history: Vec<Value>,
+    pub(super) providers: Vec<Value>,
+    pub(super) agents: Vec<Value>,
+    pub(super) skills: Vec<Value>,
+    pub(super) commands: Vec<Value>,
+}
+impl Lists {
+    // These labels describe the last report. No old mode or model IDs
+    // are reintroduced as settings the Router would accept now.
+    pub(super) fn last_report(&mut self, agent: AgentProgram, label: &str) {
+        self.add(agent, &[], &[], &SessionChoices::default());
+        if let Some(name) = self.models.first_mut().and_then(|row| row.get_mut("name")) {
+            *name = label.into();
+        }
+        if let Some(row) = self.agents.first_mut().and_then(Value::as_object_mut) {
+            let name = program(agent).1;
+            row.insert("id".into(), name.into());
+            row.insert("name".into(), name.into());
+        }
+    }
+    pub(super) fn add_home(
+        &mut self,
+        agent: AgentProgram,
+        modes: &[AgentMode],
+        models: &[AgentModel],
+    ) {
+        // Without an explicit model the agent chooses. Offer only efforts
+        // shared by every listed model for this unbound choice.
+        let efforts = models
+            .first()
+            .map(|first| {
+                first
+                    .efforts
+                    .iter()
+                    .filter(|e| models.iter().all(|model| model.efforts.contains(e)))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let own = AgentModel {
+            id: "default".into(),
+            name: "The agent's own choice".into(),
+            efforts,
+        };
+        let choices = std::iter::once(own)
+            .chain(models.iter().filter(|m| m.id != "default").cloned())
+            .collect::<Vec<_>>();
+        let mut home_modes = modes.to_vec();
+        // add() supplies a leading Auto when the Router omitted it.
+        home_modes.sort_by_key(|mode| mode.id != NEW_CHAT_START_MODE);
+        self.add(agent, &home_modes, &choices, &SessionChoices::default());
+    }
+
+    pub(super) fn add(
+        &mut self,
+        agent: AgentProgram,
+        modes: &[AgentMode],
+        models: &[AgentModel],
+        current: &SessionChoices,
+    ) {
+        let (id, name) = program(agent);
+        self.providers.push(
+            json!({"id":id,"name":name,"activation":"auto","package":"agstui-opencode-transport"}),
+        );
+        let default = AgentModel {
+            id: "default".into(),
+            name: "The agent's own choice".into(),
+            efforts: vec![],
+        };
+        let models = if models.is_empty() {
+            std::slice::from_ref(&default)
+        } else {
+            models
+        };
+        for model in models {
+            let variants = models_variant(&model.efforts);
+            self.models.push(json!({"id":model.id,"modelID":model.id,"providerID":id,"name":model.name,"status":"active","enabled":true,"capabilities":{"tools":false,"input":["text"],"output":["text"]},"limit":{"context":0,"output":0},"variants":variants,"time":{"released":0},"cost":[]}));
+        }
+        let auto = AgentMode {
+            id: "auto".into(),
+            name: "Auto".into(),
+        };
+        let missing_auto = (!modes.iter().any(|m| m.id == "auto")).then_some(&auto);
+        let present = current
+            .mode
+            .as_ref()
+            .filter(|id| *id != "auto" && !modes.iter().any(|m| m.id == **id))
+            .map(|id| AgentMode {
+                id: id.clone(),
+                name: "Current mode".into(),
+            });
+        for mode in missing_auto
+            .into_iter()
+            .chain(modes)
+            .chain(present.as_ref())
+        {
+            let model = current
+                .model
+                .as_ref()
+                .filter(|m| models.iter().any(|offered| offered.id == **m))
+                .or_else(|| models.first().map(|m| &m.id));
+            let label = agent_label(agent, modes, &mode.id);
+            self.agents.push(json!({
+                "id":label,"name":label,"mode":"primary","hidden":false,
+                "model":{"providerID":id,"id":model},
+                "request":{"settings":{},"headers":{},"body":{}},"permissions":[]
+            }));
+        }
+    }
+    // OpenCode resolves footer references in the model catalogue. Only the
+    // attached session needs these names. Neither Home nor model/default sees them.
+    pub(super) fn add_history(
+        &mut self,
+        agent: AgentProgram,
+        labels: Option<&crate::answer_labels::AnswerLabels>,
+    ) {
+        let name = if agent == AgentProgram::Claude {
+            "Claude Code"
+        } else {
+            program(agent).1
+        };
+        self.history_model("switchboard", "unreported", name);
+        if let Some(labels) = labels {
+            for model in labels.models() {
+                self.history_model(model.provider, &model.id, &model.name);
+            }
+        }
+    }
+
+    fn history_model(&mut self, provider: &str, id: &str, name: &str) {
+        if self
+            .models
+            .iter()
+            .chain(&self.history)
+            .any(|m| m["providerID"] == provider && m["id"] == id)
+        {
+            return;
+        }
+        let mut model = crate::opencode_route_table::gateway_model();
+        if let Some(fields) = model.as_object_mut() {
+            fields.insert("id".into(), id.into());
+            fields.insert("modelID".into(), id.into());
+            fields.insert("providerID".into(), provider.into());
+            fields.insert("name".into(), name.into());
+            fields.insert("status".into(), "deprecated".into());
+            fields.insert("enabled".into(), false.into());
+            self.history.push(model);
+        }
+    }
+
+    pub(super) fn response(self, path: &str, directory: &str) -> Option<Response> {
+        let data = match path {
+            "agent" => json!(self.agents),
+            "provider" => json!(self.providers),
+            "model" => {
+                let mut models = self.models;
+                models.extend(self.history);
+                json!(models)
+            }
+            "model/default" => self.models.first().cloned().unwrap_or(Value::Null),
+            "skill" => json!(self.skills),
+            "command" => json!(self.commands),
+            _ => return None,
+        };
+        Some(json_response(
+            200,
+            json!({"location":{"directory":directory},"data":data}),
+        ))
+    }
+}
+fn models_variant(efforts: &[String]) -> Vec<Value> {
+    efforts.iter().map(|id| json!({"id":id})).collect()
+}

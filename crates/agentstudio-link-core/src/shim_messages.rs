@@ -15,6 +15,10 @@ use crate::handshake_proof::{HandshakeProof, PresentationRefusal};
 /// What the shim (or a test harness standing in for it) asks of the link.
 #[derive(Clone, Debug)]
 pub enum GatewayCommand {
+    RequestStartOptions {
+        request_id: RequestId,
+        arguments: agentstudio_link_wire::RouterCallArguments,
+    },
     RequestPage(PageRequest),
     CancelPage(RequestId),
     /// Open the live follow for a session after a witnessed baseline.

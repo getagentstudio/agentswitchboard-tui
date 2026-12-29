@@ -49,6 +49,8 @@ unreachable = "deny"
 unwrap_used = "deny"
 
 [workspace.dependencies]
+state-machine-core = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "a57f84a1a786bb4d6435e0c47300886de7616b3d" }
+base64 = "0.23"
 # Cargo 1.98 caches the enclosing root when resolving path dependencies.
 # Sort the vendored API before agentstudio-* so cli-rs inherits its own workspace.
 adapter-api = { package = "opencode-api", path = "../vendors/opencode/packages/cli-rs/crates/api", default-features = false }
@@ -56,7 +58,9 @@ opencode-local = { path = "../vendors/opencode/packages/cli-rs/crates/local", de
 opencode-plugin = { path = "../vendors/opencode/packages/cli-rs/crates/plugin", default-features = false }
 opencode-plugin-abi = { path = "../vendors/opencode/packages/cli-rs/crates/plugin-abi", default-features = false }
 opencode-store = { path = "../vendors/opencode/packages/cli-rs/crates/store", default-features = false }
+opencode-util = { path = "../vendors/opencode/packages/cli-rs/crates/util", default-features = false }
 opencode-tui = { path = "../vendors/opencode/packages/cli-rs/crates/tui", default-features = false }
+opencode-tui-ui = { path = "../vendors/opencode/packages/cli-rs/crates/ui", default-features = false }
 opentui = "=0.9.18"
 futures-timer = "3"
 local-peer-auth = { path = "../crates/local-peer-auth" }
