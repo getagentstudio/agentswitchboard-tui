@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { TemporaryGitRepository } from "../../review/src/test-support/temporary-git-repository.ts";
 
 type Fields = Record<string, unknown>;
 
@@ -19,9 +21,10 @@ function steps(job: Fields): Fields[] {
   return job.steps.map(fields);
 }
 
-function runScript(step: Fields, env: Record<string, string>): number {
+function runScript(step: Fields, env: Record<string, string>, cwd?: string): number {
   if (typeof step.run !== "string") throw new Error("Expected shell step");
   const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", step.run], {
+    cwd,
     env: { PATH: process.env.PATH, ...env },
   });
   return result.exitCode;
@@ -35,9 +38,14 @@ const checks = ["rust-checks", "rust-tests", "typescript", "rust-ui"];
 
 test("the planner feeds each job and the always-running gate", () => {
   const plan = fields(jobs.plan);
-  expect(steps(plan)).toContainEqual(
-    expect.objectContaining({ id: "select", run: "bun run scripts/tooling/select-ci-plan.ts" }),
-  );
+  expect(steps(plan).find((step) => step.id === "select")).toMatchObject({
+    run: "bun run scripts/tooling/select-ci-plan.ts",
+    env: {
+      CI_EVENT_NAME: "${{ github.event_name }}",
+      CI_DIFF_BASE: "${{ github.event.pull_request.base.sha }}",
+      CI_DIFF_HEAD: "${{ github.event.pull_request.head.sha }}",
+    },
+  });
   const gate = fields(jobs["ci-gate"]);
   expect(gate.name).toBe("CI Gate");
   expect(gate.if).toBe("always()");
@@ -122,6 +130,19 @@ test("Rust jobs isolate their pinned caches and only tests use the shared runner
   }
 });
 
+test("the plugin builds independently of the host features enabled by the UI workspace", () => {
+  const ui = steps(fields(jobs["rust-ui"]));
+  const format = ui.findIndex(
+    (step) => step.run === "cargo fmt --manifest-path ui-rs/Cargo.toml --all -- --check",
+  );
+  expect(format).toBeGreaterThanOrEqual(0);
+  expect(ui[format + 1]).toMatchObject({
+    run: "mbx check -p agstui-switchboard-plugin --locked",
+    "working-directory": "ui-rs",
+  });
+  expect(ui[format + 1]).not.toHaveProperty("if");
+});
+
 test("UI-only runs retain the root architecture and ignored cycle checks", () => {
   const ui = steps(fields(jobs["rust-ui"]));
   const policy = ui.find((step) => step.if === "needs.plan.outputs.mode == 'ui_only'");
@@ -181,6 +202,105 @@ test("release accepts only direct version tags or explicit versions from main", 
     "fetch-depth": 0,
     "persist-credentials": false,
   });
-  expect(verify.run).toContain("git merge-base --is-ancestor HEAD origin/main");
-  expect(verify.run).toContain("refs/tags/");
+  expect(guard.id).toBe("version");
+  expect(verify.env).toMatchObject({
+    RELEASE_TAG: "${{ steps.version.outputs.tag }}",
+    HAS_CERTIFICATE: "${{ secrets.APPLE_CERTIFICATE_BASE64 != '' }}",
+  });
+});
+
+interface ReleaseDispatch {
+  readonly tag: string;
+  readonly ref: "main" | "tag";
+  readonly sha: string;
+  readonly hasCertificate?: boolean;
+}
+
+function verifyRelease(repo: TemporaryGitRepository, dispatch: ReleaseDispatch): number {
+  const [validate, , verify] = steps(signing);
+  if (!validate || typeof verify?.run !== "string") throw new Error("Missing release guards");
+  const output = join(repo.root, ".git", "dispatch-output");
+  repo.write(".git/dispatch-output", "");
+  const fromMain = dispatch.ref === "main";
+  const env = {
+    INPUT_TAG: fromMain ? dispatch.tag : "",
+    GITHUB_REF: fromMain ? "refs/heads/main" : `refs/tags/${dispatch.tag}`,
+    GITHUB_REF_TYPE: fromMain ? "branch" : "tag",
+    GITHUB_REF_NAME: fromMain ? "main" : dispatch.tag,
+    GITHUB_SHA: dispatch.sha,
+    GITHUB_OUTPUT: output,
+  };
+  expect(runScript(validate, env, repo.root)).toBe(0);
+  const selected = readFileSync(output, "utf8");
+  expect(selected).toBe(`tag=${dispatch.tag}\n`);
+  // The Bun job also runs on Linux. Model the release runner's CPU, keeping Git real.
+  const armRunner = 'uname() { test "$1" = -m && echo arm64; }';
+  return runScript(
+    { run: `${armRunner}\n${verify.run}` },
+    {
+      ...env,
+      RELEASE_TAG: selected.slice("tag=".length).trimEnd(),
+      HAS_CERTIFICATE: String(dispatch.hasCertificate ?? true),
+    },
+    repo.root,
+  );
+}
+
+test("main accepts either tag type only at the tagged commit in its history", () => {
+  const repo = new TemporaryGitRepository();
+  try {
+    repo.write("version", "1");
+    const tagged = repo.commitAll("release");
+    repo.git("tag", "--no-sign", "v1.0.0");
+    repo.git("tag", "--no-sign", "-a", "v1.0.1", "-m", "annotated release");
+    repo.write("version", "2");
+    const main = repo.commitAll("advance main");
+    repo.git("update-ref", "refs/remotes/origin/main", main);
+    const dispatch = { ref: "main", tag: "v1.0.0", sha: main } as const;
+    // HEAD is on main but does not match the selected tag.
+    expect(verifyRelease(repo, dispatch)).toBe(1);
+    repo.git("switch", "--quiet", "--detach", tagged);
+    expect(verifyRelease(repo, dispatch)).toBe(0);
+    expect(verifyRelease(repo, { ...dispatch, tag: "v1.0.1" })).toBe(0);
+    expect(verifyRelease(repo, { ...dispatch, hasCertificate: false })).toBe(1);
+    repo.write("version", "alternate");
+    repo.commitAll("release outside main");
+    repo.git("tag", "--no-sign", "v2.0.0");
+    expect(verifyRelease(repo, { ...dispatch, tag: "v2.0.0" })).toBe(1);
+  } finally {
+    repo.remove();
+  }
+});
+
+test("direct dispatch rejects a moved tag even when the checkout matches its new target", () => {
+  const repo = new TemporaryGitRepository();
+  try {
+    repo.write("version", "1");
+    const original = repo.commitAll("original release");
+    repo.git("tag", "--no-sign", "v1.0.0");
+    const dispatch = { ref: "tag", tag: "v1.0.0", sha: original } as const;
+    expect(verifyRelease(repo, dispatch)).toBe(0);
+    repo.write("version", "2");
+    const moved = repo.commitAll("different source");
+    repo.git("update-ref", "refs/tags/v1.0.0", moved, original);
+    expect(verifyRelease(repo, dispatch)).toBe(1);
+  } finally {
+    repo.remove();
+  }
+});
+
+test("direct annotated dispatch accepts the commit SHA and the tag object SHA", () => {
+  const repo = new TemporaryGitRepository();
+  try {
+    repo.write("version", "1");
+    const commit = repo.commitAll("release");
+    repo.git("tag", "--no-sign", "-a", "v1.0.0", "-m", "annotated release");
+    const tagObject = repo.git("rev-parse", "refs/tags/v1.0.0^{tag}");
+    expect(tagObject).not.toBe(commit);
+    const dispatch = { ref: "tag", tag: "v1.0.0" } as const;
+    expect(verifyRelease(repo, { ...dispatch, sha: commit })).toBe(0);
+    expect(verifyRelease(repo, { ...dispatch, sha: tagObject })).toBe(0);
+  } finally {
+    repo.remove();
+  }
 });

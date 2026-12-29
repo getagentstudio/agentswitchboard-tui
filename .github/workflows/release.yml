@@ -49,7 +49,8 @@ jobs:
           if [[ "$GITHUB_REF" == refs/heads/main ]]; then
             git merge-base --is-ancestor HEAD origin/main
           else
-            test "$source_commit" = "$GITHUB_SHA"
+            github_commit="$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
+            test "$source_commit" = "$github_commit"
           fi
           test "$HAS_CERTIFICATE" = true || { echo "Developer ID certificate required" >&2; exit 1; }
           test "$(uname -m)" = arm64

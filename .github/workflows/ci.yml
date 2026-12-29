@@ -218,6 +218,8 @@ jobs:
           bun run vendors/opencode/packages/cli-rs/script/opentui-native.ts --dest "$RUNNER_TEMP/opentui"
           echo "OPENTUI_LIB_DIR=$RUNNER_TEMP/opentui" >> "$GITHUB_ENV"
       - run: cargo fmt --manifest-path ui-rs/Cargo.toml --all -- --check
+      - run: mbx check -p agstui-switchboard-plugin --locked
+        working-directory: ui-rs
       - run: bun run scripts/tooling/verify-release-licenses.ts --mode ci
       - name: UI-only architecture policies and module cycles
         if: needs.plan.outputs.mode == 'ui_only'
