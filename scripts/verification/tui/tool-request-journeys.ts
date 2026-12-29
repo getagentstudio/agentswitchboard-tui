@@ -1,9 +1,10 @@
-import { dialogRows } from "./approval-dialog-rows.ts";
+import { driverNow } from "./driver-clock.ts";
+import { shownForDecision, dialogRows } from "./approval-dialog-rows.ts";
 import { primarySession } from "./gateway-tool-client.ts";
 import { adopted, type Scenario } from "./journey-case-recorder.ts";
 import { decidedWith } from "./received-option.ts";
 import { primaryTitle, twoSessions } from "./stage1-journeys.ts";
-import type { JourneyGrid } from "./wterm-terminal-core.ts";
+import type { AdoptedTuiGrid } from "./wterm-terminal-core.ts";
 
 const expectedStart = [
   "The agent asks:",
@@ -23,7 +24,7 @@ export function showsToolFields(raw: string, heading: string): boolean {
   return rows !== undefined && expectedStart.every((line, index) => rows[index] === line);
 }
 
-function toolRequestJourney(grid: JourneyGrid): Scenario {
+function toolRequestJourney(grid: AdoptedTuiGrid): Scenario {
   const check = `whole-request-${grid}`;
   return {
     name: check,
@@ -34,16 +35,18 @@ function toolRequestJourney(grid: JourneyGrid): Scenario {
       await rig.startGateway([...twoSessions, "--tool-requests-fixture"]);
       const screen = await rig.openScreen("ui", grid);
       await screen.pickSession(primaryTitle);
-      await screen.visible("waiting", "F7 Review requests");
-      screen.send("F7");
+      await screen.visible("waiting", "Review requests");
+      screen.tap("Review requests");
       await cases.check(check, async () => {
         const decision = { target: primarySession, offered: [255, 17] };
         await screen.observe("first", (flat, raw) =>
-          flat.includes("[d] Decline") && flat.includes("more below") &&
+          flat.includes("Decline") && flat.includes("more below") &&
           showsToolFields(raw, "Approval 1/3"));
         await rig.capture(screen, "start");
         let offset = rig.gatewayLog().length;
-        screen.send("-l", "d");
+        await screen.observe("read-first", shownForDecision("Approval 1/3", driverNow));
+        screen.tap("Decline");
+        screen.send("Enter");
         await decidedWith(rig, offset, {
           ...decision, requestId: "01938a3e-7c2d-7a11-8b22-3344556678d1", optionId: 17,
         });
@@ -56,8 +59,9 @@ function toolRequestJourney(grid: JourneyGrid): Scenario {
           const shown = dialogRows(screen.raw(), heading);
           adopted(shown !== undefined, "missing request divider");
           if (!shown.below) break;
-          adopted(screen.flat().includes("[a] Allow once ·"), "early Allow");
-          screen.send("-l", "a");
+          adopted(screen.flat().includes("Allow once ·"), "early Allow");
+          screen.tap("Allow once");
+          screen.send("Enter");
           screen.send("PageDown");
           await screen.observe(`read-${page}`, (_flat, raw) =>
             (dialogRows(raw, heading)?.below ?? shown.below) < shown.below);
@@ -71,7 +75,9 @@ function toolRequestJourney(grid: JourneyGrid): Scenario {
           raw.includes("Line 42 · │ sample.txt") && raw.includes("image · 1.5 MB · │ shot.png"));
         await rig.capture(screen, "end");
         adopted(!rig.gatewayLog().slice(offset).includes("approval_decide"), "premature decision");
-        screen.send("-l", "a");
+        await screen.observe("read-second", shownForDecision(heading, driverNow));
+        screen.tap("Allow once");
+        screen.send("Enter");
         await decidedWith(rig, offset, {
           ...decision, requestId: "01938a3e-7c2d-7a11-8b22-3344556678d2", optionId: 255,
         });
@@ -84,6 +90,11 @@ function toolRequestJourney(grid: JourneyGrid): Scenario {
         screen.send("Escape");
         await screen.gone("closed", "too old");
         adopted(!rig.gatewayLog().slice(offset).includes("approval_decide"), "unknown request decided");
+        await screen.visible("letters-stay-text", "awdr");
+        // A terminal reads Escape and Ctrl+C in one burst as a single key.
+        await screen.settle("window-settled");
+        screen.send("C-c");
+        await screen.gone("text-cleared", "awdr");
       });
       await screen.exitCleanly();
     },

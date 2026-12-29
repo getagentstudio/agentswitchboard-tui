@@ -123,3 +123,87 @@ async fn a_side_chat_keeps_its_live_call_and_returns_the_answer_after_twenty_fiv
     assert_eq!(result.router_reply, Some(reply));
     assert!(commands.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn attachment_append_waits_for_each_ack() {
+    use crate::session::session_source::SessionSource;
+    use agentstudio_gateway_contract::session_commands_ext_wire::ClientTool;
+    let (source, _, mut commands) = connected_source();
+    let call = ClientTool::SessionAttachmentAppend {
+        target: target(),
+        stage_id: REQUEST_ID.into(),
+        offset: 0,
+        piece: "YQAB".repeat(65536),
+    };
+    let mut upload =
+        std::pin::pin!(source.client_tool(call, tokio_util::sync::CancellationToken::new()));
+    let mut last = json!(null);
+    for seq in 0..16 {
+        assert!(futures_util::poll!(&mut upload).is_pending());
+        let GatewayCommand::SendCommandPiece { connection, piece } = commands.try_recv().unwrap()
+        else {
+            panic!("expected one piece")
+        };
+        assert_eq!(piece.payload.as_bytes(), "YQAB".repeat(4096).as_bytes());
+        assert_eq!(piece.stage_seq, seq);
+        assert_eq!(piece.stage_id, REQUEST_ID);
+        assert!(commands.try_recv().is_err());
+        last = json!({"kind":"staging","stageId":REQUEST_ID,"expiresAtMs":1_800_000_060_000_u64,"receivedBytes":(seq+1)*16384,"address":{"machineId":REQUEST_ID,"sessionId":"native/thread","attachmentGeneration":2}});
+        source
+            .driving
+            .get()
+            .unwrap()
+            .on_output(&GatewayOutput::CommandReply {
+                connection,
+                reply: CommandReply {
+                    request_id: piece.request_id,
+                    outcome: CommandWireOutcome::Answered(
+                        RouterReply::new(last.to_string().into_bytes()).unwrap(),
+                    ),
+                },
+            });
+    }
+    assert_eq!(upload.await.unwrap(), last);
+    assert!(commands.try_recv().is_err());
+}
+#[tokio::test]
+async fn legacy_link_never_queues_a_client_tool() {
+    use crate::session::session_source::SessionSource;
+    use agentstudio_gateway_contract::session_commands_ext_wire::ClientTool;
+    let (source, _, mut commands) = connected_source();
+    let source = source.with_wire_version(agentstudio_link_wire::WireVersion(1));
+    for action in [
+        json!({"kind":"compactSession"}),
+        json!({"kind":"autoPrompt","parts":[{"kind":"attachment","attachmentId":REQUEST_ID}]}),
+    ] {
+        assert_eq!(
+            source.drive_on_link(submit(action)).await.unwrap().outcome,
+            SessionCommandOutcome::NotTaken {
+                reason: CommandNotTakenReason::OlderRouter
+            }
+        );
+        assert!(commands.try_recv().is_err());
+    }
+    for tool in [
+        ClientTool::SessionCapabilities { target: target() },
+        ClientTool::SessionSettingsChange {
+            target: target(),
+            model: Some("next".into()),
+            effort: None,
+            mode: None,
+        },
+        ClientTool::SessionAttachmentCancel {
+            target: target(),
+            stage_id: REQUEST_ID.into(),
+        },
+    ] {
+        assert_eq!(
+            source
+                .client_tool(tool, tokio_util::sync::CancellationToken::new())
+                .await
+                .unwrap(),
+            json!({"kind":"olderRouter"})
+        );
+        assert!(commands.try_recv().is_err());
+    }
+}

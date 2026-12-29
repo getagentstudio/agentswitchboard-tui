@@ -1,0 +1,72 @@
+[
+  {
+    "id": "usage-160",
+    "turn": "first",
+    "order": "84",
+    "firstSeenAtMs": 1798423891914,
+    "body": {
+      "kind": "session",
+      "body": {
+        "kind": "other",
+        "sourceKind": "usage",
+        "text": "{\"used\":26218,\"size\":1000000}"
+      }
+    }
+  },
+  {
+    "id": "usage-164",
+    "turn": "first",
+    "order": "88",
+    "firstSeenAtMs": 1798423892211,
+    "body": {
+      "kind": "session",
+      "body": {
+        "kind": "other",
+        "sourceKind": "usage",
+        "text": "{\"used\":26293,\"size\":1000000,\"cost\":{\"amount\":0.006611239999999999,\"currency\":\"USD\"},\"_meta\":{\"_claude/origin\":{\"kind\":\"human\"}}}"
+      }
+    }
+  },
+  {
+    "id": "usage-165",
+    "turn": "first",
+    "order": "89",
+    "firstSeenAtMs": 1798423892702,
+    "body": {
+      "kind": "session",
+      "body": {
+        "kind": "other",
+        "sourceKind": "usage",
+        "text": "{\"used\":26345,\"size\":1000000}"
+      }
+    }
+  },
+  {
+    "id": "usage-168",
+    "turn": "first",
+    "order": "92",
+    "firstSeenAtMs": 1798423895369,
+    "body": {
+      "kind": "session",
+      "body": {
+        "kind": "other",
+        "sourceKind": "usage",
+        "text": "{\"used\":27286,\"size\":1000000,\"cost\":{\"amount\":0.007370179999999999,\"currency\":\"USD\"},\"_meta\":{\"_claude/origin\":{\"kind\":\"human\"}}}"
+      }
+    }
+  },
+  {
+    "id": "usage-181",
+    "turn": "second",
+    "order": "95",
+    "firstSeenAtMs": 1798423915121,
+    "body": {
+      "kind": "session",
+      "body": {
+        "kind": "other",
+        "sourceKind": "usage",
+        "text": "{\"used\":6116,\"size\":1000000}"
+      }
+    }
+  }
+]

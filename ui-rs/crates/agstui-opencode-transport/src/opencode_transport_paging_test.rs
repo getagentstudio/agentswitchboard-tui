@@ -23,6 +23,22 @@ mod live_transcript;
 
 const PAGE: &str = "session/ses_demo/message";
 
+#[tokio::test]
+async fn archived_chat_keeps_older_pages_without_starting_a_watch() {
+    let (t, backend) = setup();
+    backend.newest_order.store(10, Ordering::SeqCst);
+    get(&t, "session").await;
+    let target = t.listed("ses_demo").unwrap().0;
+    t.lock()
+        .change_availability(&target, agstui_projection::AvailabilityEvent::Archived);
+    assert!(t.open_session("ses_demo").await);
+    let head = get(&t, PAGE).await;
+    let next = head["cursor"]["next"].as_str().unwrap();
+    let older = get(&t, &format!("{PAGE}?cursor={next}")).await;
+    assert_eq!(older["data"][1]["id"], "saved:h:item:m7");
+    assert!(t.attached.borrow().is_none());
+}
+
 async fn first_older_page() -> (SwitchboardTransport, Arc<Backend>, String, String) {
     let (t, backend) = setup();
     backend.newest_order.store(10, Ordering::SeqCst);

@@ -214,6 +214,21 @@ impl DaemonLink {
         source: &mut dyn ScriptedSource,
     ) {
         let hello_done = self.connection.is_some() && !self.version_refused;
+        if hello_done
+            && (frame.version != self.served_version
+                || matches!(&frame.message, LinkMessage::Hello)
+                || (self.served_version.0 == 1
+                    && match &frame.message {
+                        LinkMessage::PageRequest(request) => request.query.requires_v2(),
+                        LinkMessage::CommandCall(call) => {
+                            call.kind == agentstudio_link_wire::CommandCallKind::SettingsChange
+                        }
+                        _ => false,
+                    }))
+        {
+            self.refuse_stream(stream_id, StreamRefusal::UnknownApplication, transport);
+            return;
+        }
         if let Some(connection) = self.connection
             && frame.connection != connection
         {
@@ -232,6 +247,9 @@ impl DaemonLink {
                 self.streams
                     .insert(stream_id, DaemonStream::Control(decoder));
                 self.hello(stream_id, frame.version, frame.connection, transport);
+                if !self.version_refused {
+                    source.link_version(self.serial, self.served_version);
+                }
             }
             (DaemonStream::Control(decoder), LinkMessage::Switch(focus)) => {
                 self.streams
@@ -243,6 +261,35 @@ impl DaemonLink {
                     .insert(stream_id, DaemonStream::Control(decoder));
                 if hello_done {
                     self.present_ticket(stream_id, &ticket);
+                }
+            }
+            (
+                DaemonStream::AwaitingPageRequest(_),
+                LinkMessage::StartOptions {
+                    request_id,
+                    arguments,
+                },
+            ) if hello_done && self.served_version.0 == 2 => {
+                let read = ReadKey {
+                    link: self.serial,
+                    request: request_id,
+                };
+                let answer = match self.admit_search(stream_id) {
+                    Ok(()) => source.start_options_on(read, &arguments, self.admitting_ticket()),
+                    Err(end) => SourcePage::ending(end),
+                };
+                self.streams
+                    .insert(stream_id, DaemonStream::ServingPage(request_id));
+                if self
+                    .offers
+                    .open_lane(stream_id, StreamKind::Page, None)
+                    .is_ok()
+                {
+                    if answer.raw_bytes_follow {
+                        self.awaiting_answer.insert(stream_id);
+                    } else {
+                        self.write_page_answer(stream_id, answer);
+                    }
                 }
             }
             (DaemonStream::AwaitingPageRequest(_), LinkMessage::PageRequest(request)) => {
@@ -311,7 +358,8 @@ impl DaemonLink {
         transport: &mut dyn LinkTransport,
     ) {
         self.connection = Some(connection);
-        let reply = if version == self.served_version {
+        let reply = if matches!(version.0, 1 | 2) && !self.version_refused {
+            self.served_version = version;
             LinkMessage::HelloAccepted
         } else {
             // Refused on the control stream before any request is taken.
@@ -357,14 +405,15 @@ impl DaemonLink {
         let searching = matches!(
             request.query,
             agentstudio_link_wire::PageQuery::RouterCall {
-                tool: agentstudio_link_wire::RouterReadTool::Search,
+                tool: agentstudio_link_wire::RouterReadTool::Search
+                    | agentstudio_link_wire::RouterReadTool::StartOptions,
                 ..
             }
         );
         let admitted = if searching {
             self.admit_search(stream_id)
         } else {
-            self.admit_read(stream_id, &request.session, source)
+            self.admit_read(stream_id, source.session_workspace(&request.session))
         };
         let answer = match admitted {
             Ok(()) => source.read_page_on(read, &request, self.admitting_ticket()),
@@ -437,7 +486,13 @@ impl DaemonLink {
         {
             return;
         }
-        if let Err(refusal) = self.admit_read(stream_id, &request.session, source) {
+        let crate::daemon_source::WorkspaceBinding::Ready(workspace) =
+            source.follow_binding(&request.session)
+        else {
+            self.end_refused_follow(stream_id, &agentstudio_link_wire::PageEnd::Cancelled);
+            return;
+        };
+        if let Err(refusal) = self.admit_read(stream_id, workspace) {
             // A follow refused at admission ends at once.
             self.end_refused_follow(stream_id, &refusal);
             return;

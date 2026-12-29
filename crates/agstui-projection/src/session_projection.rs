@@ -36,11 +36,15 @@ pub struct SessionProjection {
     parts: LiveParts,
     cursor: Option<Cursor>,
     title: Option<String>,
+    pub unreadable_waiting: Option<std::num::NonZeroU32>,
     waiting_prompts: Vec<WaitingPromptSummary>,
     queue_paused: Option<QueuePauseReason>,
     running_turn_id: Option<String>,
+    unobserved_turn: Option<String>,
     needs_fresh_cut: bool,
     observation_lost: bool,
+    newest_too_large: bool,
+    snapshot_received: bool,
     revoked: bool,
 }
 
@@ -67,11 +71,15 @@ impl SessionProjection {
             parts: LiveParts::default(),
             cursor: None,
             title: None,
+            unreadable_waiting: None,
             waiting_prompts: Vec::new(),
             queue_paused: None,
             running_turn_id: None,
+            unobserved_turn: None,
             needs_fresh_cut: false,
             observation_lost: false,
+            newest_too_large: false,
+            snapshot_received: false,
             revoked: false,
         };
         let (ticket, args) = projection.refresh_newest();
@@ -83,11 +91,80 @@ impl SessionProjection {
     pub fn messages(&self) -> &[ProjectedMessage] {
         &self.window.messages
     }
+    /// Last readable context snapshot in this turn, including only its own cost.
+    /// Earlier records stay indexed for paging and replacement by item ID.
+    pub fn context_usage(
+        &self,
+        turn: &str,
+    ) -> Option<&[switchboard_session_payloads::UsageReading]> {
+        use switchboard_session_payloads::UsageMetric;
+        self.messages()
+            .iter()
+            .rev()
+            .flat_map(|message| message.items.iter().rev())
+            .find_map(|item| {
+                let crate::ProjectedItem::Usage {
+                    turn_id: Some(id),
+                    readings,
+                    ..
+                } = item
+                else {
+                    return None;
+                };
+                (id == turn
+                    && readings
+                        .iter()
+                        .any(|reading| reading.metric == UsageMetric::ContextUsed))
+                .then_some(readings.as_slice())
+            })
+    }
+
     pub fn retained_bytes(&self) -> usize {
         self.window.bytes
     }
     pub fn retained(&self) -> Option<RetainedWindowSummary> {
         self.window.summary()
+    }
+    /// Preserve a bounded page for edits while the live tail moves on. The
+    /// reader owns no follow, in-flight read, or continuation of the live pin.
+    pub fn reading_window(&self, open_id: u64) -> Option<Self> {
+        if self.revoked || self.needs_fresh_cut || self.newest_too_large {
+            return None;
+        }
+        let first = self.messages().first()?;
+        let (mut reader, ticket, _) = Self::open(self.target.clone(), open_id, self.limits).ok()?;
+        reader.cancel_in_flight(ticket);
+        reader.as_of = Some(self.as_of.clone()?);
+        reader.window = self.window.clone();
+        if !matches!(self.older, OlderEdge::Exhausted) {
+            reader.older = OlderEdge::UnpinnedAround {
+                from: first.position,
+            };
+        }
+        Some(reader)
+    }
+    /// A fresh observation owns turn and request state. A reader away from the
+    /// tail keeps the old rows and their matching page boundary together.
+    pub fn retain_reading_window(&mut self, previous: &mut Self) -> bool {
+        if self.target != previous.target
+            || self.open_id != previous.open_id
+            || previous.revoked
+            || previous.needs_fresh_cut
+            || !previous.newer_trimmed()
+            || !matches!((previous.as_of(),self.as_of()),
+            (Some(SessionPosition::SavedHistory{history_id:a,..}),Some(SessionPosition::SavedHistory{history_id:b,..})) if a==b)
+                && !matches!((previous.as_of(),self.as_of()),
+            (Some(SessionPosition::InMemoryRun{router_run_id:a,..}),Some(SessionPosition::InMemoryRun{router_run_id:b,..})) if a==b)
+        {
+            return false;
+        }
+        std::mem::swap(&mut self.window, &mut previous.window);
+        std::mem::swap(&mut self.older, &mut previous.older);
+        self.as_of = previous.as_of.take();
+        self.pin_epoch = previous.pin_epoch;
+        self.epoch = self.epoch.max(previous.epoch);
+        self.sequence = self.sequence.max(previous.sequence);
+        true
     }
     pub fn newer_trimmed(&self) -> bool {
         self.window.newer_trimmed
@@ -110,6 +187,9 @@ impl SessionProjection {
     pub fn running_turn_id(&self) -> Option<&str> {
         self.running_turn_id.as_deref()
     }
+    pub fn turn_unresolved(&self) -> bool {
+        self.unobserved_turn.is_some()
+    }
     pub fn cursor(&self) -> Option<Cursor> {
         self.cursor
     }
@@ -122,8 +202,19 @@ impl SessionProjection {
     pub fn observation_lost(&self) -> bool {
         self.observation_lost
     }
+    pub fn snapshot_received(&self) -> bool {
+        self.snapshot_received
+    }
+    pub fn newest_too_large(&self) -> bool {
+        self.newest_too_large
+    }
     pub fn approvals_fenced(&self) -> bool {
-        self.revoked || self.needs_fresh_cut || self.as_of.is_none() || self.observation_lost
+        let context = if self.newest_too_large {
+            self.snapshot_received
+        } else {
+            self.as_of.is_some()
+        };
+        self.revoked || self.needs_fresh_cut || !context || self.observation_lost
     }
     pub fn revoked(&self) -> bool {
         self.revoked
@@ -267,6 +358,15 @@ impl SessionProjection {
                 limit_bytes,
                 ..
             } => {
+                if ticket.selector_kind == PageSelectorKind::Newest {
+                    // Refusal never repairs a gap in an older transcript.
+                    self.newest_too_large = true;
+                    self.older = OlderEdge::Exhausted;
+                    return Ok(WindowDelta::Notice(ProjectionNotice::MessageTooLarge {
+                        needed_bytes,
+                        limit_bytes,
+                    }));
+                }
                 if matches!(pending.read, PendingRead::Older { .. }) {
                     self.older = OlderEdge::BlockedTooLarge {
                         needed_bytes,
@@ -386,6 +486,7 @@ impl SessionProjection {
         self.pin_epoch = self.epoch;
         self.older = older;
         self.as_of = Some(page.as_of.clone());
+        self.newest_too_large = false;
         if let Some(reason) = resync {
             self.resync(reason);
         } else {
@@ -402,8 +503,10 @@ impl SessionProjection {
     }
 
     fn invalidate(&mut self) {
+        self.snapshot_received = false;
         self.running_turn_id = None;
         self.waiting_prompts.clear();
+        self.unreadable_waiting = None;
         self.queue_paused = None;
         self.older = OlderEdge::Exhausted;
         self.parts = LiveParts::default();
@@ -437,6 +540,8 @@ impl SessionProjection {
                 delta
             }
             SessionObservation::SnapshotEnd(cursor) => {
+                self.observation_lost = false;
+                self.snapshot_received = true;
                 self.cursor = Some(cursor);
                 ObservationDelta::SnapshotEnded { cursor }
             }
@@ -459,127 +564,6 @@ impl SessionProjection {
         };
         Ok(delta)
     }
-
-    fn apply_event(&mut self, event: TranscriptEvent) -> Result<ObservationDelta, PublishError> {
-        let mut ended_outcome = None;
-        match event {
-            TranscriptEvent::TitleChanged { title } => {
-                self.title = Some(title);
-                return Ok(ObservationDelta::TitleChanged);
-            }
-            TranscriptEvent::QueueSnapshot {
-                mut entries,
-                paused,
-            } => {
-                entries.sort_by_key(|entry| entry.order);
-                self.waiting_prompts = entries;
-                self.queue_paused = paused;
-                return Ok(ObservationDelta::QueueChanged);
-            }
-            TranscriptEvent::TurnActivity {
-                turn_id,
-                activity: TurnActivity::Running,
-            } => self.running_turn_id = Some(turn_id),
-            TranscriptEvent::TurnActivity {
-                turn_id,
-                activity: TurnActivity::Ended,
-            } => {
-                if self.running_turn_id.as_ref() != Some(&turn_id) {
-                    return Ok(ObservationDelta::Ignored);
-                }
-                self.running_turn_id = None;
-            }
-            TranscriptEvent::TurnStarted { turn_id, .. } => self.running_turn_id = Some(turn_id),
-            TranscriptEvent::TurnEnded { outcome, .. } => {
-                self.running_turn_id = None;
-                ended_outcome = Some(outcome);
-            }
-            TranscriptEvent::ResyncRequired { .. } => return Ok(self.resync("resync required")),
-            TranscriptEvent::ReceiptStep
-            | TranscriptEvent::ItemStarted { .. }
-            | TranscriptEvent::ItemCompleted { .. }
-            | TranscriptEvent::ItemUpdated { .. } => return Ok(ObservationDelta::Ignored),
-            TranscriptEvent::SessionItem { item } => {
-                if let Some(live) = self.pending.as_mut().and_then(PendingPage::fresh_live) {
-                    live.push(DecodedItem::decode(&item)?, self.limits);
-                    return Ok(ObservationDelta::Ignored);
-                }
-                let Some(as_of) = &self.as_of else {
-                    return Ok(self.resync("live item before initial cut"));
-                };
-                if self.needs_fresh_cut {
-                    return Ok(ObservationDelta::Ignored);
-                }
-                let decoded = DecodedItem::decode(&item)?;
-                let id = decoded.item.item_id().to_owned();
-                let change = self.window.apply(decoded, as_of.into(), self.limits)?;
-                self.parts.remove(&id);
-                return Ok(match change {
-                    LiveChange::OutsideOlder => ObservationDelta::Ignored,
-                    LiveChange::OutsideNewer => ObservationDelta::UnseenNewerActivity,
-                    LiveChange::Missing => self.resync("in-range live item absent from window"),
-                    LiveChange::TooLarge => self.resync("live message exceeds retained bytes"),
-                    LiveChange::Applied { stable_id, evicted } => {
-                        if evicted > 0
-                            && let Some(first) = self.messages().first()
-                        {
-                            self.older = OlderEdge::LiveEvicted {
-                                oldest_retained: first.position,
-                            };
-                            self.pending
-                                .take_if(|p| p.ticket.selector_kind == PageSelectorKind::OlderThan);
-                        }
-                        ObservationDelta::ItemApplied {
-                            message_stable_id: stable_id,
-                            evicted_oldest_count: evicted,
-                            retained: self.retained(),
-                        }
-                    }
-                });
-            }
-        }
-        Ok(ObservationDelta::RunningTurnChanged {
-            running_turn_id: self.running_turn_id.clone(),
-            ended_outcome,
-        })
-    }
-
-    fn end_stream(&mut self, reason: EndReason) -> ObservationDelta {
-        self.parts = LiveParts::default();
-        if reason != EndReason::Continue {
-            self.running_turn_id = None;
-        }
-        let action = match reason {
-            EndReason::Continue => StreamEndAction::ReconnectFromCursor,
-            EndReason::StartAgain => {
-                self.invalidate();
-                self.cursor = None;
-                StreamEndAction::ReloadNewest
-            }
-            EndReason::NotAdmitted => {
-                self.title = None;
-                self.waiting_prompts.clear();
-                self.queue_paused = None;
-                self.revoked = true;
-                self.pending = None;
-                self.older = OlderEdge::Exhausted;
-                self.cursor = None;
-                self.as_of = None;
-                self.window = RetainedWindow::default();
-                StreamEndAction::RevokedCleared
-            }
-            EndReason::Lost => {
-                self.observation_lost = true;
-                StreamEndAction::LinkLost
-            }
-            EndReason::Completed => StreamEndAction::Stopped,
-            EndReason::Cancelled | EndReason::Closed | EndReason::Stop => {
-                self.observation_lost = true;
-                StreamEndAction::Stopped
-            }
-        };
-        ObservationDelta::StreamEnded { reason, action }
-    }
 }
 
 #[cfg(test)]
@@ -593,3 +577,7 @@ mod live_tests;
 #[cfg(test)]
 #[path = "session_notices_test.rs"]
 mod notice_tests;
+
+mod stream_endings;
+
+mod transcript_events;

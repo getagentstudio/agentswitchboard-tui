@@ -26,7 +26,7 @@ export function checkCanonicalApacheLicense(root: string) {
 
 export const reviewedCollaborationRepoPrefix =
   "git+https://github.com/agentswitchboard/agent-collaboration";
-export const reviewedCollaborationRevision = "f59a02fa5031b4be0bef975d0bd3228349b31886";
+export const reviewedCollaborationRevision = "a57f84a1a786bb4d6435e0c47300886de7616b3d";
 export const reviewedCollaborationLicense = "MIT OR Apache-2.0";
 
 export interface ResolvedCollaborationPackage {
@@ -78,7 +78,9 @@ export const reviewedCollaborationLicenses: Readonly<Record<string, string>> = {
   "workspace-model": reviewedCollaborationLicense,
 };
 const rootResolved = Object.keys(reviewedCollaborationLicenses);
+const uiDirect = ["state-machine-core"];
 const uiResolved = [
+  ...uiDirect,
   "switchboard-session-calls",
   "switchboard-session-payloads",
   "workspace-capability-ticket",
@@ -243,7 +245,7 @@ export function checkAgentCollaborationGitDeps(root: string): void {
       dependencies: collaborationDependencies(readFileSync(join(cwd, file), "utf8")),
     }));
     const names = manifests.flatMap(({ dependencies }) => dependencies.map(({ name }) => name));
-    checkCrateSet(`${workspace} direct`, names, manifest === "Cargo.toml" ? rootDirect : []);
+    checkCrateSet(`${workspace} direct`, names, manifest === "Cargo.toml" ? rootDirect : uiDirect);
     for (const { scope, dependencies } of manifests) checkManifestCollaborationPins(scope, dependencies);
 
     const packages = resolvedCollaborationPackages(readFileSync(join(cwd, "Cargo.lock"), "utf8"));

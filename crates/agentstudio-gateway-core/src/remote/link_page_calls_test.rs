@@ -302,8 +302,14 @@ fn a_page_without_the_routers_answer_says_only_what_the_link_knows() {
         reason: PageRefusalReason::TicketRequired
     }));
     assert!(unavailable(PageEnd::Failed {
-        reason: PageFailureReason::RouterUnreachable
+        reason: PageFailureReason::NoProgress
     }));
+    assert!(matches!(
+        page_ending(PageEnd::Failed {
+            reason: PageFailureReason::RouterUnreachable
+        }),
+        SourceReadError::Source(SessionSourceError::RouterUnreachable)
+    ));
     assert!(matches!(
         page_ending(PageEnd::Cancelled),
         SourceReadError::Cancelled

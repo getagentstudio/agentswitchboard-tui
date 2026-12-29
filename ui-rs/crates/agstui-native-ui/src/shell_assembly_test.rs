@@ -24,6 +24,9 @@ use std::{
 };
 use url::Url;
 
+#[path = "shell_bindings_test.rs"]
+mod shell_bindings;
+
 const WATCHDOG: Duration = Duration::from_secs(5);
 
 #[test]
@@ -88,13 +91,9 @@ fn pty_routes() -> Memory {
 fn observe_mounted_shell(exercise: impl FnOnce(&App, &Tui) -> String) -> String {
     // App::run tears down an app-owned runtime before the listener can join.
     // Let the shell borrow the test's runtime through the final accept check.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let _entered = runtime.enter();
-    let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::one_worker!();
+    let runtime = tokio::runtime::Handle::current();
+    let app = crate::shell_schedule::default_app();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let transport = Arc::new(LoopbackTransport {
@@ -209,12 +208,49 @@ fn mounted_terminal_refuses_without_dialing() {
 const FIRST: &str = "ses_one";
 const SECOND: &str = "ses_two";
 
+#[path = "archived_chat_test.rs"]
+mod archived_chat;
+#[path = "home_lists_test.rs"]
+mod home_lists;
+
 #[path = "side_chat_shell_test.rs"]
 mod side_chat_shell;
 
+type ReplyGate = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 #[derive(Default, Debug)]
 struct TabCalls {
+    renewal: renewal_shell::Script,
+    archived_first: bool,
+    refuse_archived_pages: bool,
+    central_down: bool,
+    fork_history: Option<tab_relay::ForkAnswer>,
+    outage: Option<central_outage::Peer>,
+    oversized_newest: bool,
+    question_reads: Option<usize>,
+    question_fields: Option<serde_json::Value>,
+    answers: Vec<serde_json::Value>,
+    activity: Option<background_tabs::ActivityScript>,
+    fork_unknown: bool,
+    child_hidden: bool,
+    home: Option<home_lists::StartPeer>,
+    hold_create: Option<ReplyGate>,
+    hold_fork: Option<ReplyGate>,
+    action_targets: Vec<String>,
+    hold_options: Option<ReplyGate>,
+    hold_focus: Option<ReplyGate>,
+    hold_reopen_page: Option<ReplyGate>,
     no_approvals: bool,
+    refuse_reopen: bool,
+    closed: bool,
+    external_close: bool,
+    answer_due: bool,
+    reopened: bool,
+    lost_question: Option<String>,
+    status_asked: usize,
     actions: Vec<serde_json::Value>,
     focus: Vec<String>,
     observations: Vec<String>,
@@ -225,23 +261,98 @@ struct TabCalls {
 fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
     let args = &rpc["params"]["arguments"];
     let session = || args["target"]["sessionId"].as_str().unwrap();
-    let result = match rpc["params"]["name"].as_str().unwrap() {
-        "session_list" => {
-            let sessions = [FIRST,SECOND].map(|id|json!({
-                "sessionId": id,"machineId":"desktop","title":id,
-                "endpoint":{"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"}
-            }));
-            json!({"partial":false,"sessions":sessions})
+    let name = rpc["params"]["name"].as_str().unwrap();
+    if let Some(reply) = calls.outage.as_mut().and_then(|peer| peer.reply(name, rpc)) {
+        if name == "events_observe" {
+            calls.observations.push(session().into());
+        }
+        return reply;
+    }
+    if let Some(reply) = home_lists::handover::reply(calls, name, args) {
+        return tab_json(rpc, reply);
+    }
+    if let Some(reply) = calls.home.as_mut().and_then(|peer| peer.reply(name, args)) {
+        return tab_json(rpc, reply);
+    }
+    let result = match name {
+        "session_capabilities" => json!({
+            "agentProgram":"codex", "state":"loaded","current":{},
+            "models":[], "modes":[], "skills":[{"name":"echo-tag","description":"Repeat a tag"},{"name":"compact","description":"Compact"}],
+            "commands":[{"name":"diff","description":"Compare drafts"},{"name":"auto-mode-setup","description":"Use echo"},{"name":"compact","description":"Compact"}],
+            "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
+            "can":{"changeSettings":{"no":"noCatalogue"},"attach":{"no":"agentCannot"},
+                   "findFiles":{"no":"agentCannot"},"fork":{"yes":true},"compact":{"yes":true}}
+        }),
+        "session_activity" => {
+            if args["targets"][0]["sessionId"] == SECOND {
+                return tab_json(
+                    rpc,
+                    json!({"rows":[{"target":args["targets"][0],"activity":{"state":"idle"}}]}),
+                );
+            }
+            let state = calls.activity.as_mut().unwrap().sample();
+            assert_eq!(args["targets"][0]["sessionId"], FIRST);
+            json!({"rows":[{"target":args["targets"][0],"activity":state}]})
+        }
+        "session_list" if calls.renewal.removed => json!({"partial":false,"sessions":[]}),
+        "session_list" => archived_chat::session_list(calls),
+        "session_command_status" if calls.lost_question.is_some() => {
+            assert_eq!(session(), SECOND);
+            assert_eq!(args["commandId"], calls.lost_question.as_deref().unwrap());
+            calls.status_asked += 1;
+            json!({"commandId":args["commandId"],"outcome":{"kind":"notAdmitted"}})
         }
         "session_command_submit" if calls.no_approvals => {
             let request = &args["request"];
             let action = &request["action"];
+            calls.action_targets.push(session().into());
             calls.actions.push(action.clone());
+            if calls.outage.is_some() && action["kind"] == "autoPrompt" {
+                calls.answer_due = true;
+            }
+            if calls.fork_unknown && action["kind"] == "forkSession" {
+                return tab_json(
+                    rpc,
+                    json!({"commandId":request["requestId"],"outcome":{"kind":"unknownCommand"}}),
+                );
+            }
+            if action["kind"] == "autoPrompt" && calls.lost_question.is_some() {
+                calls.lost_question = Some(request["requestId"].as_str().unwrap().to_owned());
+                return tab_json(
+                    rpc,
+                    json!({"commandId":request["requestId"],"outcome":{"kind":"cannotTellYet"}}),
+                );
+            }
             let ending = match action["kind"].as_str().unwrap() {
-                "sideChat" => {
-                    json!({"kind":"sideChatAnswered","sideChatId":"thread","answerMarkdown":"**First response**"})
+                "archiveSession" => {
+                    calls.archived_first |= session() == FIRST;
+                    json!({"kind":"archived","eventNumber":4})
                 }
-                "closeSideChat" => json!({"kind":"sideChatClosed"}),
+                "closeSession" => {
+                    calls.closed = true;
+                    json!({"kind":"closed","eventNumber":1})
+                }
+                "autoPrompt" if calls.external_close || calls.closed => {
+                    calls.external_close = false;
+                    calls.closed = true;
+                    json!({"kind":"refused","reason":"sessionClosed"})
+                }
+                "autoPrompt" if calls.reopened => {
+                    calls.answer_due = true;
+                    json!({"kind":"received"})
+                }
+                "reopenSession" if calls.refuse_reopen => {
+                    json!({"kind":"refused","reason":"turnEnded"})
+                }
+                "reopenSession" => {
+                    assert!(calls.closed);
+                    calls.closed = false;
+                    calls.reopened = true;
+                    json!({"kind":"reopened","eventNumber":2})
+                }
+                "forkSession" => json!({"kind":"forked","child":{"sessionId":SECOND}}),
+                "renameSession" => json!({"kind":"renamed","title":action["title"]}),
+                "autoPrompt" => json!({"kind":"received"}),
                 other => panic!("unexpected command {other}"),
             };
             json!({"commandId":request["requestId"],"outcome":{"kind":"onRecord","receipt":2},
@@ -253,6 +364,12 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
         }
         "session_read_page" => {
             calls.pages.push(session().into());
+            if calls.oversized_newest {
+                return tab_json(
+                    rpc,
+                    json!({"kind":"messageTooLarge","target":args["target"],"neededBytes":550000,"limitBytes":409600}),
+                );
+            }
             let text = format!("Transcript {}", session());
             let item = json!({"id":"m1","order":"1","firstSeenAtMs":10,
                 "body":{"kind":"user","body":{"kind":"message","sender":"reader","text":{"text":text,"cut":false}}}});
@@ -260,16 +377,25 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
                 "asOf":{"kind":"savedHistory","historyId":"book","event":"1"},"pinId":"pin",
                 "messages":[{"items":[item]}],"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}}})
         }
+        "session_approvals_list" if calls.question_reads.is_some() => {
+            *calls.question_reads.as_mut().unwrap() += 1;
+            json!({"status":"ready","items":[{"kind":"providerQuestion","requestId":"question","prompt":"Which release?",
+            "fields":calls.question_fields.clone().unwrap_or_else(||json!([{"kind":"text","fieldId":1,"label":"Release name","required":true}]))}]})
+        }
         "session_approvals_list" if calls.no_approvals => json!({"status":"ready","items":[]}),
         "session_approvals_list" => json!({"status":"ready","items":[
             {"kind":"providerApproval","requestId":session(),"title":format!("Approve {}",session()),
              "options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]}
         ]}),
         "approval_decide" => {
+            calls.answers.push(args.clone());
             calls
                 .attempts
                 .push(args["operationId"].as_str().unwrap().into());
             return "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".into();
+        }
+        "events_observe" if calls.closed => {
+            json!({"mcpResult":"error","kind":"unavailable","message":"chat closed"})
         }
         "events_observe" => {
             calls.observations.push(session().into());
@@ -282,6 +408,10 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
         }
         unexpected => panic!("unexpected tab RPC {unexpected}"),
     };
+    tab_json(rpc, result)
+}
+
+fn tab_json(rpc: &serde_json::Value, result: serde_json::Value) -> String {
     let body=json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"content":[{"type":"text","text":result.to_string()}],"structuredContent":result,"isError":false}}).to_string();
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -289,54 +419,28 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
     )
 }
 
-async fn serve_tabs(mut relay: tokio::io::DuplexStream, calls: Arc<std::sync::Mutex<TabCalls>>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut requests = std::collections::HashMap::<u32, Vec<u8>>::new();
-    while let Ok(id) = relay.read_u32_le().await {
-        let op = relay.read_u8().await.unwrap();
-        let mut chunk = vec![0; usize::try_from(relay.read_u32_le().await.unwrap()).unwrap()];
-        relay.read_exact(&mut chunk).await.unwrap();
-        if op != 2 {
-            continue;
-        }
-        let request = requests.entry(id).or_default();
-        request.extend(chunk);
-        let Some(offset) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
-            continue;
-        };
-        let Ok(rpc) = serde_json::from_slice(&request[offset + 4..]) else {
-            continue;
-        };
-        requests.remove(&id);
-        let reply = tab_response(&rpc, &mut calls.lock().unwrap());
-        let mut frame = id.to_le_bytes().to_vec();
-        frame.push(2);
-        frame.extend(u32::try_from(reply.len()).unwrap().to_le_bytes());
-        frame.extend(reply.as_bytes());
-        if !reply.contains("text/event-stream") {
-            frame.extend(id.to_le_bytes());
-            frame.extend([3, 0, 0, 0, 0]);
-        }
-        if relay.write_all(&frame).await.is_err() {
-            break;
-        }
-    }
-}
+#[path = "renewal_shell_test.rs"]
+mod renewal_shell;
+#[path = "tab_relay_test.rs"]
+mod tab_relay;
+use tab_relay::serve_tabs;
 
 #[test]
-fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
+fn mounted_native_tab_return_refocuses_cached_transcript_and_requests() {
     use super::{ShutdownGuard, SwitchboardTransport, run_shell};
     use agentstudio_test_support::ManualLinkClock;
     use agstui_opencode_transport::{Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient};
     use opentui::input::{Event, KeyEvent};
 
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let runtime = app.runtime();
     let (stream, relay) = tokio::io::duplex(65536);
     let calls = Arc::new(std::sync::Mutex::new(TabCalls::default()));
     let server = runtime.spawn(serve_tabs(relay, calls.clone()));
     let (mux, driver) = Fd3MuxClient::new(stream);
-    let guard = ShutdownGuard::monitor(&runtime, app.proxy(), driver);
+
     let backend = Fd3GatewayBackend::new(Arc::new(Fd3HttpClient::new(mux)));
     let clock = Arc::new(ManualLinkClock::new());
     let transport = Arc::new(
@@ -348,6 +452,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
         )
         .unwrap(),
     );
+    let guard = ShutdownGuard::monitor(&runtime, transport.clone(), driver);
     assert!(runtime.block_on(transport.refresh_sessions()));
     assert!(runtime.block_on(transport.open_session(FIRST)));
     let finished = Rc::new(Cell::new(false));
@@ -366,7 +471,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
     run_shell(
         &app,
         transport.clone(),
-        clock,
+        clock.clone(),
         route,
         resume,
         &guard,
@@ -382,6 +487,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
                 );
                 match phase {
                     0 if text.contains("Transcript ses_one") => {
+                        shell_bindings::assert_no_switchboard_shortcuts(&tui);
                         phase = 1;
                         cx.app().defer(move |_| tui.show_session(SECOND.into()));
                     }
@@ -391,7 +497,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
                         cx.app().defer(move |_| tui.show_session(FIRST.into()));
                     }
                     2 if text.contains("Transcript ses_one")
-                        && text.contains("F7 Review requests")
+                        && text.contains("Review requests")
                         && evidence.lock().unwrap().focus == [FIRST, SECOND, FIRST] =>
                     {
                         phase = 3;
@@ -415,17 +521,19 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
                             },
                             move |cx, statuses| {
                                 assert_eq!(statuses, [200, 200]);
-                                cx.app()
-                                    .dispatch(Event::Key(KeyEvent::from_shortcut("f7").unwrap()));
+                                crate::shell_schedule::tap_word(cx.app(), "Review requests");
                             },
                         );
                     }
                     3 if text.contains("Approval 1/1") && text.contains("Approve ses_one") => {
                         assert!(!text.contains("Approve ses_two"));
+                        clock.advance(std::time::Duration::from_millis(700));
                         phase = 4;
                         cx.app().defer(|cx| {
-                            cx.app()
-                                .dispatch(Event::Key(KeyEvent::from_shortcut("a").unwrap()))
+                            for key in ["down", "enter"] {
+                                cx.app()
+                                    .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                            }
                         });
                     }
                     4 if text.contains("Approval decision could not be submitted")
@@ -433,8 +541,10 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
                     {
                         phase = 5;
                         cx.app().defer(|cx| {
-                            cx.app()
-                                .dispatch(Event::Key(KeyEvent::from_shortcut("r").unwrap()))
+                            for key in ["down", "enter"] {
+                                cx.app()
+                                    .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                            }
                         });
                     }
                     5 if evidence.lock().unwrap().attempts.len() == 2
@@ -459,3 +569,30 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
     assert_eq!(calls.observations, [FIRST, SECOND, FIRST]);
     transport.with_driving_core(|c| assert_eq!(c.active_focus().unwrap().session_id, FIRST));
 }
+
+#[test]
+fn rewritten_start_notices_still_guard_a_restored_draft() {
+    observe_mounted_shell(|_, ui| {
+        assert!(ui.prompt.drafts.take(None).is_none());
+        ui.toasts.error("start");
+        for title in ["Not known yet", "Not started", "Not sent", "Other"] {
+            let toast = ui.toasts.current().unwrap().title(title);
+            ui.toasts.show(toast);
+            assert_eq!(
+                crate::attachment_editor::returning_draft(ui),
+                title != "Other",
+                "{title}"
+            );
+        }
+        String::new()
+    });
+}
+
+#[path = "background_tabs_test.rs"]
+mod background_tabs;
+
+#[path = "dialog_input_test.rs"]
+mod dialog_input;
+
+#[path = "central_outage_test.rs"]
+mod central_outage;

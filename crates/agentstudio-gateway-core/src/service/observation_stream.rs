@@ -33,25 +33,93 @@ use agentstudio_gateway_contract::{
 };
 
 pub(crate) struct ObservationLimits {
+    pub(crate) waiting_details: bool,
+    pub(crate) turn_events: bool,
     pub(crate) max_events: usize,
     pub(crate) max_bytes: usize,
 }
 
+// Keep original records for replay validation. Downgrade
+// only the copy sent to clients with the original closed queue schema.
+fn is_queue(record: &OrderedRecord) -> bool {
+    matches!(
+        record.event,
+        agentstudio_gateway_contract::observation_records::TranscriptEvent::QueueSnapshot { .. }
+    )
+}
+
+fn original_queue(record: &mut OrderedRecord) {
+    use agentstudio_gateway_contract::observation_records::{TranscriptEvent, WaitingPromptState};
+    if let TranscriptEvent::QueueSnapshot {
+        entries,
+        unreadable_waiting,
+        ..
+    } = &mut record.event
+    {
+        *unreadable_waiting = None;
+        entries.retain_mut(|entry| {
+            entry.reason = None;
+            match entry.state {
+                WaitingPromptState::MayHaveBeenSent => return false,
+                WaitingPromptState::CannotBeSent => entry.state = WaitingPromptState::Paused,
+                WaitingPromptState::Queued | WaitingPromptState::Paused => {}
+            }
+            true
+        });
+    }
+}
+fn needs_turn_events(record: &OrderedRecord) -> bool {
+    use agentstudio_gateway_contract::observation_records::TranscriptEvent;
+    matches!(
+        record.event,
+        TranscriptEvent::TurnBaseline { .. } | TranscriptEvent::ApprovalsChanged
+    )
+}
+
 struct EmittedRecords {
+    turn_events: bool,
+    waiting_details: bool,
+    // Replay checks include every source record. Only visible items spend the reader's budget.
     items: Vec<OrderedRecord>,
+    visible_count: usize,
     size: usize,
     position: Option<Cursor>,
 }
 
 impl EmittedRecords {
+    fn visible_position(&self, cursor: Cursor) -> Cursor {
+        if self.turn_events || self.position.is_none_or(|last| last.epoch != cursor.epoch) {
+            return cursor;
+        }
+        let end = self
+            .items
+            .partition_point(|r| r.sequence <= cursor.sequence);
+        let through = self.items.get(..end).unwrap_or_default();
+        if through
+            .last()
+            .is_some_and(|r| r.sequence == cursor.sequence && needs_turn_events(r))
+        {
+            return Cursor {
+                sequence: through
+                    .iter()
+                    .rev()
+                    .find(|r| !needs_turn_events(r))
+                    .map_or(0, |r| r.sequence),
+                ..cursor
+            };
+        }
+        cursor
+    }
+
     fn append(&mut self, cursor: Cursor, record: OrderedRecord, limit: &ObservationLimits) -> bool {
         let Ok(bytes) = serde_json::to_vec(&record) else {
             return false;
         };
-        if self.items.len() >= limit.max_events || self.size + bytes.len() > limit.max_bytes {
+        if self.visible_count >= limit.max_events || self.size + bytes.len() > limit.max_bytes {
             return false;
         }
         self.items.push(record);
+        self.visible_count += 1;
         self.size += bytes.len();
         self.position = Some(cursor);
         true
@@ -95,6 +163,16 @@ impl EmittedRecords {
         if records.is_empty() {
             records.clone_from(&self.items);
         }
+        if !self.turn_events {
+            records.retain(|record| !needs_turn_events(record));
+        }
+        let visible = if self.waiting_details || !records.iter().any(is_queue) {
+            None
+        } else {
+            let mut legacy = records.clone();
+            legacy.iter_mut().for_each(original_queue);
+            Some(legacy)
+        };
         let result = BoundedResult {
             target,
             generation: Generation {
@@ -102,7 +180,7 @@ impl EmittedRecords {
                 generation: 1,
             },
             attached: true,
-            events: &records,
+            events: visible.as_deref().unwrap_or(&records),
             end_reason: reason,
             continuation_gap: true,
             epoch: source_epoch,
@@ -132,7 +210,10 @@ impl EmittedRecords {
                     },
                 )
             } else {
-                gap_frame(self.position, GapReason::EventTooLarge)
+                gap_frame(
+                    self.position.map(|cursor| self.visible_position(cursor)),
+                    GapReason::EventTooLarge,
+                )
             }
         })
     }
@@ -156,7 +237,10 @@ pub(crate) fn encode_observation(
         diagnostics,
     };
     let emitted = EmittedRecords {
+        waiting_details: limits.waiting_details,
+        turn_events: limits.turn_events,
         items: Vec::new(),
+        visible_count: 0,
         size: 0,
         position: None,
     };
@@ -198,7 +282,16 @@ pub(crate) fn encode_observation(
                     Ok((next_phase, effects)) => {
                         phase = next_phase;
                         match effects.as_slice() {
-                            [SourceEffect::Forward] => break arriving,
+                            [SourceEffect::Forward] => match arriving {
+                                SessionObservation::History { cursor, record }
+                                | SessionObservation::Live { cursor, record }
+                                    if !limits.turn_events && needs_turn_events(&record) =>
+                                {
+                                    emitted.items.push(record);
+                                    emitted.position = Some(cursor);
+                                }
+                                _ => break arriving,
+                            },
                             [SourceEffect::DiscardReplay] => {}
                             _ => return None,
                         }
@@ -225,13 +318,22 @@ pub(crate) fn encode_observation(
                         }
                         _ => return None,
                     };
-                    let frame = ItemFrame {
+                    let mut frame = ItemFrame {
                         phase,
                         cursor: cursor.into(),
                         record,
                     };
+                    let original = if !limits.waiting_details && is_queue(&frame.record) {
+                        let original = frame.record.clone();
+                        original_queue(&mut frame.record);
+                        Some(original)
+                    } else {
+                        None
+                    };
                     match encode_frame("item", &frame) {
-                        Some(bytes) if emitted.append(cursor, frame.record, limits) => {
+                        Some(bytes)
+                            if emitted.append(cursor, original.unwrap_or(frame.record), limits) =>
+                        {
                             (bytes, false)
                         }
                         Some(_) => (
@@ -282,6 +384,8 @@ pub(crate) fn encode_observation(
                 }
                 SessionObservation::SnapshotEnd(cursor) => {
                     emitted.position = Some(cursor);
+                    // Older readers require the cut to equal their last visible item.
+                    let cursor = emitted.visible_position(cursor);
                     (
                         encode_frame(
                             "snapshotEnd",
@@ -297,7 +401,13 @@ pub(crate) fn encode_observation(
                         GapReason::EventTooLarge => emitted.position,
                         GapReason::Lag | GapReason::Epoch => Some(cursor),
                     };
-                    (gap_frame(position, reason)?, true)
+                    (
+                        gap_frame(
+                            position.map(|cursor| emitted.visible_position(cursor)),
+                            reason,
+                        )?,
+                        true,
+                    )
                 }
                 SessionObservation::Ended(reason) => {
                     (encode_frame("ended", &EndedFrame { reason })?, true)

@@ -29,7 +29,9 @@ async fn post(socket: &Path, tool: &str, arguments: Value, stream: bool) -> Resp
         .header("Host", "gateway")
         .header("AgentStudio-Wire-Version", "1");
     if stream {
-        request = request.header("Accept", "text/event-stream");
+        request = request
+            .header("Accept", "text/event-stream")
+            .header("agentstudio-turn-events", "1");
     }
     sender
         .send_request(request.body(Full::new(Bytes::from(body))).unwrap())

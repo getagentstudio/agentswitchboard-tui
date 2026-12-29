@@ -17,9 +17,15 @@ interface PtyLaunch {
   readonly now?: () => number;
 }
 
+function readTerminalFlags(terminal: Bun.Terminal): readonly number[] {
+  const { inputFlags, outputFlags, localFlags, controlFlags } = terminal;
+  return [inputFlags, outputFlags, localFlags, controlFlags];
+}
+
 export class ManagedPty {
   readonly proc: Bun.Subprocess;
   readonly pty: Bun.Terminal;
+  readonly initialFlags: readonly number[];
   readonly initial: GridDimensions;
   current: GridDimensions;
   readonly resizes: TerminalResize[] = [];
@@ -34,25 +40,31 @@ export class ManagedPty {
 
   constructor({ argv, env, initial, exitFile, now = driverNow }: PtyLaunch) {
     this.current = this.initial = initial;
-    this.proc = Bun.spawn([...argv], {
-      env,
-      terminal: {
-        cols: initial.columns,
-        rows: initial.rows,
-        data: (_term, chunk): void => {
-          if (this.stopped) return;
-          const arrivedMs = now();
-          const copy = Uint8Array.from(chunk);
-          this.rawChunks.push(copy);
-          this.totalBytes += copy.byteLength;
-          if (this.core) {
-            this.core.writeRaw(copy);
-            this.drainReplies(this.core);
-            this.onOutput?.(arrivedMs);
-          }
-        },
+    const options = {
+      cols: initial.columns,
+      rows: initial.rows,
+      data: (_term: Bun.Terminal, chunk: Uint8Array): void => {
+        if (this.stopped) return;
+        const arrivedMs = now();
+        const copy = Uint8Array.from(chunk);
+        this.rawChunks.push(copy);
+        this.totalBytes += copy.byteLength;
+        if (this.core) {
+          this.core.writeRaw(copy);
+          this.drainReplies(this.core);
+          this.onOutput?.(arrivedMs);
+        }
       },
-    });
+    };
+    // Sample pristine flags before the child can enter raw mode. Bun must
+    // create the child's controlling PTY inside spawn to deliver SIGWINCH.
+    const baseline = new Bun.Terminal(options);
+    try {
+      this.initialFlags = readTerminalFlags(baseline);
+    } finally {
+      baseline.close();
+    }
+    this.proc = Bun.spawn([...argv], { env, terminal: options });
     if (!this.proc.terminal) {
       this.proc.kill("SIGKILL");
       throw new Error("Child has no PTY");
@@ -67,6 +79,10 @@ export class ManagedPty {
     // Keep their original rejections for those callers.
     void this.corePromise.catch(() => {});
     void this.exitReceipt.catch(() => {});
+  }
+
+  terminalFlags(): readonly number[] {
+    return readTerminalFlags(this.pty);
   }
 
   private async initializeCore(): Promise<void> {

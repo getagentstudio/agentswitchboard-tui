@@ -8,7 +8,8 @@ use agentstudio_gateway_contract::{
 };
 use serde::Deserialize;
 use switchboard_session_payloads::{
-    AssistantBody, GroupId, Item, ItemBody, ItemId, SessionBody, UsageMetric, UserBody,
+    AssistantBody, GroupId, Item, ItemBody, ItemId, SessionBody, UsageAmount, UsageMetric,
+    UsageReading, UsageScope, UserBody,
 };
 
 #[derive(Deserialize)]
@@ -35,6 +36,8 @@ struct GroupHead {
 #[derive(Deserialize)]
 struct KindHead {
     kind: String,
+    #[serde(rename = "sourceKind")]
+    source: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +50,7 @@ pub(crate) struct ItemPlace {
 pub(crate) struct DecodedItem {
     pub place: ItemPlace,
     pub group: Option<String>,
+    pub turn_id: Option<String>,
     pub usage: bool,
     pub first_seen_at_ms: Option<u64>,
     pub item: ProjectedItem,
@@ -71,6 +75,7 @@ impl DecodedItem {
             id,
             order,
             first_seen_at_ms,
+            turn,
             body,
             ..
         }) = serde_json::from_str::<Item>(raw.as_str())
@@ -83,11 +88,13 @@ impl DecodedItem {
                 ItemBody::Assistant { group, .. } => Some(group.id.as_str().to_owned()),
                 _ => None,
             };
-            let item = project_body(id.into(), body, raw.as_str())
+            let turn_id = turn.map(String::from);
+            let item = project_body(id.into(), turn_id.clone(), body, raw.as_str())
                 .map_err(|_| PublishError::InvalidPage("unreadable tool input"))?;
             return Ok(Self {
                 place,
                 group,
+                turn_id,
                 usage: matches!(item, ProjectedItem::Usage { .. }),
                 first_seen_at_ms: Some(first_seen_at_ms.get()),
                 item,
@@ -117,24 +124,46 @@ impl DecodedItem {
             .body
             .as_ref()
             .map_or(body.kind.as_str(), |b| b.kind.as_str());
+        let provider_usage = body.kind == "session"
+            && subkind == "other"
+            && body
+                .body
+                .as_ref()
+                .and_then(|head| head.source.as_ref())
+                .and_then(serde_json::Value::as_str)
+                == Some("usage");
         Ok(Self {
             place: ItemPlace { order, bytes },
             group,
-            usage: body.kind == "session" && subkind == "usage",
+            turn_id: None,
+            usage: provider_usage || (body.kind == "session" && subkind == "usage"),
             first_seen_at_ms: first_seen_at_ms
                 .as_ref()
                 .and_then(serde_json::Value::as_u64),
-            item: ProjectedItem::Unsupported {
-                item_id: id.into(),
-                role: UnsupportedRole::Unknown(SanitizedText::sanitize(&body.kind)),
-                source_kind: SanitizedText::sanitize(subkind),
-                text: None,
+            item: if provider_usage {
+                ProjectedItem::Usage {
+                    item_id: id.into(),
+                    turn_id: None,
+                    readings: Vec::new(),
+                }
+            } else {
+                ProjectedItem::Unsupported {
+                    item_id: id.into(),
+                    role: UnsupportedRole::Unknown(SanitizedText::sanitize(&body.kind)),
+                    source_kind: SanitizedText::sanitize(subkind),
+                    text: None,
+                }
             },
         })
     }
 }
 
-fn project_body(item_id: String, body: ItemBody, item: &str) -> serde_json::Result<ProjectedItem> {
+fn project_body(
+    item_id: String,
+    turn_id: Option<String>,
+    body: ItemBody,
+    item: &str,
+) -> serde_json::Result<ProjectedItem> {
     Ok(match body {
         ItemBody::User {
             body:
@@ -199,7 +228,11 @@ fn project_body(item_id: String, body: ItemBody, item: &str) -> serde_json::Resu
                 if let UsageMetric::Other { source_name } = &mut reading.metric {
                     *source_name = SanitizedText::sanitize(source_name).as_str().to_owned();
                 }
-                ProjectedItem::Usage { item_id, reading }
+                ProjectedItem::Usage {
+                    item_id,
+                    turn_id,
+                    readings: vec![reading],
+                }
             }
             SessionBody::OversizedNotice {
                 original_kind,
@@ -209,11 +242,62 @@ fn project_body(item_id: String, body: ItemBody, item: &str) -> serde_json::Resu
                 original_kind: SanitizedText::sanitize(&original_kind),
                 full_bytes: full_bytes.get(),
             },
+            SessionBody::Other { source_kind, text } if source_kind == "usage" => {
+                ProjectedItem::Usage {
+                    item_id,
+                    turn_id,
+                    readings: context_readings(text.as_deref()),
+                }
+            }
             SessionBody::Other { source_kind, text } => {
                 unsupported(item_id, UnsupportedRole::Session, &source_kind, text)
             }
         },
     })
+}
+
+fn context_readings(text: Option<&str>) -> Vec<UsageReading> {
+    use serde_json::value::RawValue;
+    #[derive(Deserialize)]
+    struct Snapshot<'a> {
+        used: u64,
+        size: u64,
+        #[serde(borrow)]
+        cost: Option<&'a RawValue>,
+    }
+    #[derive(Deserialize)]
+    struct Cost<'a> {
+        #[serde(borrow)]
+        amount: &'a RawValue,
+        currency: switchboard_session_payloads::MoneyCurrency,
+    }
+    let Some(snapshot) = text.and_then(|text| serde_json::from_str::<Snapshot>(text).ok()) else {
+        return Vec::new();
+    };
+    let mut readings = vec![UsageReading {
+        metric: UsageMetric::ContextUsed,
+        scope: UsageScope::Turn,
+        amount: UsageAmount::Count {
+            value: snapshot.used.into(),
+            capacity: Some(snapshot.size.into()),
+        },
+    }];
+    // Parse the decimal token itself so small reported amounts never pass through f64.
+    if let Some(cost) = snapshot
+        .cost
+        .and_then(|raw| serde_json::from_str::<Cost>(raw.get()).ok())
+        && let Ok(amount) = cost.amount.get().parse()
+    {
+        readings.push(UsageReading {
+            metric: UsageMetric::Cost,
+            scope: UsageScope::Turn,
+            amount: UsageAmount::Money {
+                amount,
+                currency: cost.currency,
+            },
+        });
+    }
+    readings
 }
 
 fn unsupported(

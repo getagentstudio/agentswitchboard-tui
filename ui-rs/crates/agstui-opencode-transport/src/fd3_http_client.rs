@@ -61,7 +61,12 @@ fn request_bytes(
         let name = key.to_ascii_lowercase();
         if matches!(
             name.as_str(),
-            "accept" | "agentstudio-wire-version" | "content-type"
+            "accept"
+                | "agentstudio-wire-version"
+                | "content-type"
+                | agentstudio_gateway_contract::observation_records::TURN_EVENTS_HEADER
+                | agentstudio_gateway_contract::observation_records::WAITING_HEADER
+                | agentstudio_gateway_contract::session_list_wire::DIRECTORY_HEADER
         ) {
             head.push_str(&format!("{name}: {value}\r\n"));
         }

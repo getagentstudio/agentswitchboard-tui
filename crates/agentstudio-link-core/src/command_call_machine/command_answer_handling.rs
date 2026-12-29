@@ -35,6 +35,14 @@ impl CommandCallMachine {
             matches!(state, CommandState::InFlight { call: sent, .. } if sent == call);
         let mut effects = Vec::new();
         match (&step, answer) {
+            (_, CallAnswer::OlderRouter) => {
+                effects = self.settle(
+                    command_id,
+                    CommandSettlement::Refused(
+                        agentstudio_link_wire::CommandRefusalReason::NotAdmitted,
+                    ),
+                );
+            }
             (
                 CallStep::Submit
                 | CallStep::Interrupt

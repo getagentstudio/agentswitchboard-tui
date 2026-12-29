@@ -105,6 +105,8 @@ fn scoped_list(workspace: Option<&str>, rows: &[(&str, Option<&str>)]) -> Sessio
         .collect();
     GatewayScope::Endpoint(endpoint("one")).filter_list(
         SessionListReply {
+            machines: None,
+            workspaces: None,
             sessions,
             partial: false,
             workspace_filter_applied: None,
@@ -326,5 +328,57 @@ fn multi_machine_routes_resolve_each_row_under_its_own_machines_service() {
     assert_eq!(
         routes.endpoint_for(&codex, &REMOTE_MACHINE.parse().unwrap()),
         None
+    );
+}
+
+#[test]
+fn directory_respects_window_endpoints_and_workspace_even_without_sessions() {
+    use agentstudio_gateway_contract::session_list_wire::{ListedMachine, ListedWorkspace};
+    let make_machine = |id: &str, endpoints| ListedMachine {
+        machine_id: id.into(),
+        label: None,
+        this_mac: false,
+        reachable: true,
+        endpoints,
+    };
+    let reply = SessionListReply {
+        sessions: vec![],
+        partial: false,
+        workspace_filter_applied: None,
+        machines: Some(vec![
+            make_machine("A", vec![endpoint("one"), endpoint("two")]),
+            make_machine("B", vec![endpoint("three")]),
+        ]),
+        workspaces: Some(
+            [("A", "allowed"), ("B", "allowed"), ("A", "outside")]
+                .map(|(machine, id)| ListedWorkspace {
+                    machine_id: Some(machine.into()),
+                    workspace_id: id.into(),
+                    name: None,
+                })
+                .to_vec(),
+        ),
+    };
+    let single = GatewayScope::Single(session("one", "s")).filter_list(reply.clone(), None);
+    assert_eq!(
+        serde_json::to_value(&single).unwrap(),
+        serde_json::json!({"sessions":[]})
+    );
+    assert_eq!(
+        serde_json::from_str::<SessionListReply>(r#"{"sessions":[]}"#).unwrap(),
+        single
+    );
+    let listed = GatewayScope::Endpoint(endpoint("one")).filter_list(reply, Some("allowed"));
+    assert_eq!(
+        listed.machines.unwrap(),
+        vec![make_machine("A", vec![endpoint("one")])]
+    );
+    assert_eq!(
+        listed.workspaces.unwrap(),
+        vec![ListedWorkspace {
+            machine_id: Some("A".into()),
+            workspace_id: "allowed".into(),
+            name: None
+        }]
     );
 }

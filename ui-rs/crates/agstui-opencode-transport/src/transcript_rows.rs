@@ -16,7 +16,7 @@ const MIN_REPORTED_EPOCH_MS: u64 = 1_000_000_000_000;
 /// A saved time as OpenCode should show it. An unreported time takes `fallback_ms` (when the
 /// attachment opened), so a duration never spans back to 1970. A clock that itself reads
 /// before 2001 (tests) keeps every nonzero report.
-fn shown_time(reported: Option<u64>, fallback_ms: u64) -> u64 {
+pub(crate) fn shown_time(reported: Option<u64>, fallback_ms: u64) -> u64 {
     match reported {
         Some(at)
             if at >= MIN_REPORTED_EPOCH_MS || (fallback_ms < MIN_REPORTED_EPOCH_MS && at > 0) =>
@@ -27,7 +27,38 @@ fn shown_time(reported: Option<u64>, fallback_ms: u64) -> u64 {
     }
 }
 
+// OpenCode resolves this disabled reference to the program name.
+pub(crate) fn unreported_model() -> Value {
+    json!({"id":"unreported","providerID":"switchboard"})
+}
+
+#[cfg(test)]
 pub(crate) fn message_row(message: &ProjectedMessage, fallback_ms: u64) -> Option<Value> {
+    render_row(message, fallback_ms, None, false)
+}
+
+impl crate::answer_labels::AnswerLabels {
+    pub(crate) fn message_row(
+        &self,
+        message: &ProjectedMessage,
+        fallback_ms: u64,
+    ) -> Option<Value> {
+        let inactive = self.tools.inactive_label(message);
+        let compact = message
+            .turn_id
+            .as_ref()
+            .is_some_and(|id| self.compactions.contains(id));
+        let row = render_row(message, fallback_ms, inactive, compact)?;
+        self.pending_rows.borrow_mut().remember(message, inactive);
+        Some(row)
+    }
+}
+pub(crate) fn render_row(
+    message: &ProjectedMessage,
+    fallback_ms: u64,
+    inactive: Option<&'static str>,
+    compact: bool,
+) -> Option<Value> {
     let span = message.seen_at_ms;
     let created = shown_time(span.map(|s| s.earliest), fallback_ms);
     let answer = message.items.iter().any(|item| {
@@ -44,13 +75,35 @@ pub(crate) fn message_row(message: &ProjectedMessage, fallback_ms: u64) -> Optio
         let completed = shown_time(span.map(|s| s.latest), fallback_ms).max(created);
         let time = CallTime {
             created: epoch_ms(created),
+            inactive,
+            compact,
             completed: epoch_ms(completed),
         };
+        use adapter_api::generated::SessionMessageAssistantContentItem as Part;
+        let mut content = assistant_content(&message.items, time);
+        content.retain(|part| match part {
+            Part::Text(body) => !body.text.trim().is_empty(),
+            Part::Reasoning(body) => !body.text.trim().is_empty(),
+            Part::Tool(_) | Part::Unknown(_) => true,
+        });
+        if content.is_empty() {
+            return None;
+        }
+        if content
+            .iter()
+            .all(|part| matches!(part, Part::Reasoning(_)))
+        {
+            for part in &mut content {
+                if let Part::Reasoning(body) = part {
+                    *part = crate::plain_rows::text_part(std::mem::take(&mut body.text));
+                }
+            }
+        }
         return Some(json!({
-            "id":message.stable_id, "type":"assistant", "agent":"switchboard",
-            "model":{"id":"gateway","providerID":"switchboard"},
+            "id":message.stable_id, "type":"assistant", "agent":"Agent",
+            "model":unreported_model(),
             "time":{"created":created,"completed":completed},
-            "content":assistant_content(&message.items, time)
+            "content":content
         }));
     }
     let mut user = false;
@@ -102,6 +155,7 @@ fn turn_end_marker(answer: &Value) -> Value {
 /// newest edge with no running turn.
 pub(crate) fn transcript_rows(
     window: &[ProjectedMessage],
+    labels: &crate::answer_labels::AnswerLabels,
     fallback_ms: u64,
     settled: bool,
     keep: impl Fn(usize, &ProjectedMessage) -> bool,
@@ -109,9 +163,10 @@ pub(crate) fn transcript_rows(
     let mut rows = Vec::new();
     let mut open_answer: Option<(Value, bool)> = None;
     for (index, message) in window.iter().enumerate() {
-        let Some(row) = message_row(message, fallback_ms) else {
+        let Some(mut row) = labels.message_row(message, fallback_ms) else {
             continue;
         };
+        labels.label(&mut row, message);
         let kept = keep(index, message);
         match row.get("type").and_then(Value::as_str) {
             Some("user") => {

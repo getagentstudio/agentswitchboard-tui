@@ -290,12 +290,7 @@ async fn initial_page_failure_is_one_readable_notice_until_reconnect() {
         let row = &page["data"][0];
         assert_eq!(row["type"], "system");
         assert_eq!(row["text"], row["description"]);
-        assert!(
-            row["description"]
-                .as_str()
-                .unwrap()
-                .contains("Codex native sessions")
-        );
+        assert_eq!(row["description"], crate::READ_FAILED);
     }
     assert_eq!(backend.page_calls.load(Ordering::SeqCst), 1);
     backend.page_unavailable.store(false, Ordering::SeqCst);
@@ -312,6 +307,7 @@ fn system_rows_hide_only_startup_noise_and_describe_visible_text() {
     let row = |item| {
         crate::transcript_rows::message_row(
             &ProjectedMessage {
+                turn_id: None,
                 identity: MessageIdentity::Item {
                     scope: HistoryScope::SavedHistory("h".into()),
                     item_id: "i".into(),
@@ -346,6 +342,31 @@ fn system_rows_hide_only_startup_noise_and_describe_visible_text() {
             .is_none()
         );
     }
+    for raw in [
+        "default",
+        "unknown",
+        r#"[{"id":"mode","currentValue":"plan"}]"#,
+    ] {
+        assert!(
+            row(ProjectedItem::SettingChange {
+                item_id: "m".into(),
+                text: SanitizedText::sanitize(raw)
+            })
+            .is_none()
+        );
+    }
+    for raw in [r#"[{"id":"mode"}]"#, r#" {"other":true} "#] {
+        assert!(row(notice(raw)).is_none());
+        assert!(
+            row(ProjectedItem::Unsupported {
+                item_id: "j".into(),
+                role: agstui_projection::UnsupportedRole::Session,
+                source_kind: SanitizedText::sanitize("other"),
+                text: Some(SanitizedText::sanitize(raw))
+            })
+            .is_none()
+        );
+    }
     assert!(row(notice(" \n ")).is_none());
     for (item, summary) in [
         (notice("\n\u{1b}[31mConnected\nmore"), "Connected"),
@@ -363,6 +384,7 @@ fn system_rows_hide_only_startup_noise_and_describe_visible_text() {
         assert_eq!(row["description"], summary);
         assert!(row["text"].as_str().unwrap().contains(summary));
     }
+    assert_eq!(row(notice("[connected]")).unwrap()["text"], "[connected]");
     let long = row(notice(&"é".repeat(250))).unwrap();
     assert_eq!(long["description"].as_str().unwrap().chars().count(), 240);
 }
@@ -387,4 +409,34 @@ fn tab_title_falls_back_to_the_id_tail_after_sanitizing() {
         "bbbb8888"
     );
     assert_eq!(title(" \u{1b}[0m", ""), "Session");
+}
+
+#[tokio::test]
+async fn claude_usage_does_not_end_or_duplicate_a_streaming_answer() {
+    let usage = serde_json::from_value(json!({
+        "id":"context","turn":"turn-a","order":"4","firstSeenAtMs":100,
+        "body":{"kind":"session","body":{"kind":"other","sourceKind":"usage","text":r#"{"used":26345,"size":1000000}"#}}
+    })).unwrap();
+    let (t,mut events)=observe_loaded_page(vec![message_item(3,Some(2),"")], vec![
+        piece(json!({"kind":"openText","ordinal":1,"partRevision":2,"itemId":"i3","partId":"p","text":{"text":"live","cut":false}})),
+        live_item(61, usage),
+        piece(json!({"kind":"textAddition","ordinal":2,"partRevision":2,"itemId":"i3","partId":"p","fromByte":4,"text":" text"})),
+        live_item(62, message_item(3,Some(2),"live text")),
+    ]).await;
+    for kind in [
+        "session.step.started",
+        "session.text.started",
+        "session.text.delta",
+        "session.text.delta",
+        "session.text.ended",
+        "session.step.ended",
+        "session.message.content.updated",
+    ] {
+        next_frame(&mut events, kind);
+    }
+    assert_quiet_at(&t, &mut events, 62);
+    assert_eq!(
+        t.with_projection(|p| p.context_usage("turn-a").is_some()),
+        Some(true)
+    );
 }

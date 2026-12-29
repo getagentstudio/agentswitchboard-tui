@@ -9,6 +9,30 @@ use serde_json::json;
 const HOME_MAC: &str = "m";
 const OTHER_MAC: &str = "01a2a0dd-0000-7000-8000-0000000000b2";
 
+#[tokio::test]
+async fn a_late_catalog_read_cannot_mask_a_missing_home_mac() {
+    let (transport, _) = setup_with_backend(Backend {
+        directory: Some(
+            serde_json::from_value(json!({"sessions":[],"machines":[],"workspaces":[]})).unwrap(),
+        ),
+        ..Default::default()
+    });
+    assert!(transport.refresh_sessions().await);
+    assert_eq!(
+        transport.prompt_loss_reason(None).as_deref(),
+        Some(crate::DISCONNECTED)
+    );
+    get(&transport, "agent").await;
+    assert_eq!(
+        transport.catalog_notice().as_deref(),
+        Some(crate::READ_FAILED)
+    );
+    assert_eq!(
+        transport.prompt_loss_reason(None).as_deref(),
+        Some(crate::DISCONNECTED)
+    );
+}
+
 fn elsewhere(session: &str) -> ListedSession {
     serde_json::from_value(json!({
         "sessionId":session, "machineId":OTHER_MAC, "title":"Elsewhere",
@@ -64,4 +88,183 @@ async fn the_focused_listing_names_the_mac_of_a_duplicated_id() {
     assert!(t.open_session("ses_demo").await);
     assert_eq!(t.session_machine("ses_demo").as_deref(), Some(HOME_MAC));
     assert_eq!(t.session_machine("ses_unknown"), None);
+}
+
+#[tokio::test]
+async fn composer_waits_for_focus_but_not_for_a_directory_refresh() {
+    let (transport, _) = setup_with_backend(Backend::default());
+    crate::opencode_transport::tests::open(&transport).await;
+    let navigation = transport.session_navigation.lock().await;
+    assert!(
+        !transport
+            .lock()
+            .core
+            .apply(agstui_driving_core::DriveEvent::RequestSessionList {
+                arguments: transport.list_arguments(),
+                now_ms: 0,
+            })
+            .is_empty()
+    );
+    let focus = transport.begin_focus_navigation("ses_demo");
+    let mut info = std::pin::pin!(transport.settled_focused_info("ses_demo"));
+    assert!(futures_util::poll!(&mut info).is_pending());
+    drop(focus);
+    let std::task::Poll::Ready(Some(row)) = futures_util::poll!(&mut info) else {
+        panic!("directory blocked the attached composer")
+    };
+    assert_eq!(row.id.as_str(), "ses_demo");
+    for path in ["agent", "model"] {
+        let mut read = std::pin::pin!(get(&transport, path));
+        assert!(
+            futures_util::poll!(&mut read).is_ready(),
+            "directory blocked {path}"
+        );
+    }
+    drop(navigation);
+}
+
+#[tokio::test]
+async fn listed_codex_without_a_log_refuses_locally_and_recovers_on_real_choices() {
+    use crate::{
+        opencode_transport::tests::{get, send, setup_with_backend},
+        route_backend::Backend,
+    };
+    use agentstudio_gateway_contract::session_commands_ext_wire::client::AgentProgram;
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+    let reason = agstui_projection::router_reason_words::CODEX_DISCONNECTED;
+    for loadable in [true, false] {
+        let (t, b) = setup_with_backend(Backend {
+            capability_ending: Some("refused"),
+            directory: Some(codex_directory(true)),
+            ..Default::default()
+        });
+        assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
+        let target = t.lock().focused.clone().unwrap();
+        for _ in 0..2 {
+            let page = get(&t, "session/ses_demo/message").await;
+            assert_eq!(page["data"][0]["description"], reason);
+        }
+        assert_eq!(t.lost_at_ms(), None);
+        assert_eq!(t.send_block("ses_demo"), Some(reason));
+        assert_eq!(t.catalog_notice().as_deref(), Some(reason));
+        assert!(t.attached.borrow().is_none());
+        let _ = get(&t, "permission/request").await;
+        let _ = get(&t, "fs/find?query=demo").await;
+        for (verb, input) in [
+            ("compact", json!({})),
+            ("fork", json!({})),
+            ("agent", json!({"agent":"Codex"})),
+            (
+                "model",
+                json!({"model":{"id":"default","providerID":"codex"}}),
+            ),
+            ("prompt", json!({"text":"draft"})),
+        ] {
+            let response = send(&t, &format!("session/ses_demo/{verb}"), Some(input)).await;
+            let body: serde_json::Value =
+                serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(body["message"], reason, "{verb} {body}");
+        }
+        assert_eq!(b.page_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(b.approval_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(b.catalog_reads.load(Ordering::SeqCst), 1);
+        assert!(b.commands.lock().unwrap().is_empty());
+        assert!(b.tools.lock().unwrap().is_empty());
+        let mut caps = crate::session_settings::tests::driver().catalog.unwrap();
+        caps.agent_program = AgentProgram::Codex;
+        if loadable {
+            caps.state=agentstudio_gateway_contract::session_commands_ext_wire::client::AgentLoadState::NotLoaded;
+        }
+        *b.catalog_override.lock().unwrap() = Some(caps);
+        if loadable {
+            assert!(t.open_session("ses_demo").await);
+        } else {
+            t.refresh_picker(Some(target)).await;
+        }
+        assert_eq!(t.send_block("ses_demo"), None);
+        assert_eq!(get(&t, "session/ses_demo/message").await["data"], json!([]));
+        assert_eq!(b.page_calls.load(Ordering::SeqCst), 1);
+        assert!(t.attached.borrow().is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_real_outage_is_never_the_missing_codex_log_notice() {
+    use std::sync::atomic::Ordering;
+    let endpoint =
+        json!({"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"});
+    let directory = json!({
+        "sessions":[{"machineId":"test","title":"demo","sessionId":"ses_demo","endpoint":endpoint}],
+        "machines":[{"machineId":"test","endpoints":[endpoint],"thisMac":false,"reachable":false}]
+    });
+    let (t, backend) = setup_with_backend(Backend {
+        capability_ending: Some("unavailable"),
+        directory: Some(serde_json::from_value(directory).unwrap()),
+        ..Default::default()
+    });
+    backend.page_unavailable.store(true, Ordering::SeqCst);
+    assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
+    let page = get(&t, "session/ses_demo/message").await;
+    assert_eq!(t.send_block("ses_demo"), None);
+    assert_eq!(page["data"][0]["description"], crate::READ_FAILED);
+    assert!(t.lost_at_ms().is_some());
+    assert_eq!(
+        t.prompt_loss_reason(Some("ses_demo")).as_deref(),
+        Some(crate::DISCONNECTED)
+    );
+
+    let (t, _) = setup_with_backend(Backend {
+        capability_ending: Some("refused"),
+        directory: Some(codex_directory(true)),
+        ..Default::default()
+    });
+    assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
+    assert!(t.send_block("ses_demo").is_some());
+    t.relay_closed();
+    assert_eq!(t.send_block("ses_demo"), None);
+    assert_eq!(
+        t.prompt_loss_reason(Some("ses_demo")).as_deref(),
+        Some(crate::DISCONNECTED)
+    );
+}
+
+fn codex_directory(
+    reachable: bool,
+) -> agentstudio_gateway_contract::session_list_wire::SessionListReply {
+    let endpoint =
+        json!({"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"});
+    serde_json::from_value(json!({
+        "sessions":[{"machineId":"test","title":"demo","sessionId":"ses_demo","endpoint":endpoint}],
+        "machines":[{"machineId":"test","endpoints":[endpoint],"thisMac":false,"reachable":reachable}]
+    })).unwrap()
+}
+
+#[tokio::test]
+async fn stale_reachability_does_not_hide_a_real_codex_outage() {
+    use std::sync::atomic::Ordering;
+    for ending in ["offline", "unavailable", "refused"] {
+        let (t, b) = setup_with_backend(Backend {
+            capability_ending: Some(ending),
+            directory: (ending != "refused").then(|| codex_directory(true)),
+            ..Default::default()
+        });
+        b.page_unavailable.store(true, Ordering::SeqCst);
+        assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
+        let page = get(&t, "session/ses_demo/message").await;
+        assert_eq!(page["data"][0]["description"], crate::READ_FAILED);
+        assert!(t.with_projection(|p| p.observation_lost()).unwrap());
+        assert!(t.attached.borrow().is_some());
+        assert_eq!(t.send_block("ses_demo"), None);
+        assert_eq!(
+            t.prompt_loss_reason(Some("ses_demo")).as_deref(),
+            Some(crate::DISCONNECTED)
+        );
+        if ending == "refused" {
+            assert_eq!(
+                t.catalog_notice().as_deref(),
+                Some(agstui_projection::router_reason_words::CHOICES_REFUSED)
+            );
+        }
+    }
 }

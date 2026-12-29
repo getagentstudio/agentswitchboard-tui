@@ -1,0 +1,1 @@
+Add each shortened recording beside [live-claude.json](live-claude.json) with invented IDs, senders and paths, keep revisions in liveScript, register all three grids in verify-stage1-and-paging-wterm.ts and run the group with `--only live-claude` or its new name.

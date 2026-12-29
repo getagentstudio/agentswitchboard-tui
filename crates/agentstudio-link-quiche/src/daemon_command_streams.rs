@@ -174,3 +174,7 @@ impl DaemonLink {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "daemon_command_streams_test.rs"]
+mod tests;

@@ -11,8 +11,7 @@ use agentstudio_gateway_contract::{
         SessionCommandStatusArguments,
     },
     session_commands_ext_wire::{
-        SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-        SessionCreateReply,
+        SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
     },
     session_contract::SessionRef,
     session_focus_wire::{SessionFocusArguments, SessionFocusResult},
@@ -76,6 +75,7 @@ pub fn live(sequence: u64, event: TranscriptEvent) -> SessionObservation {
 
 pub struct ScriptedGateway {
     pub page: Vec<Value>,
+    pub capabilities: Option<agstui_driving_core::CapabilitiesResult>,
     /// Sent after the snapshot once `release` is notified.
     pub live: Mutex<Vec<SessionObservation>>,
     pub release: Arc<tokio::sync::Notify>,
@@ -122,11 +122,21 @@ impl GatewayBackendPort for ScriptedGateway {
             sequence: 0,
         });
         let mut live = std::mem::take(&mut *self.live.lock().unwrap());
+        let history: Vec<_> = live
+            .drain(
+                ..live
+                    .iter()
+                    .take_while(|e| matches!(e, SessionObservation::History { .. }))
+                    .count(),
+            )
+            .map(Ok)
+            .collect();
         let release = self.release.clone();
         let live = stream::once(async move { release.notified().await })
             .flat_map(move |()| stream::iter(std::mem::take(&mut live).into_iter().map(Ok)));
         Box::pin(async move {
-            Ok(stream::iter([Ok(snapshot)])
+            Ok(stream::iter(history)
+                .chain(stream::iter([Ok(snapshot)]))
                 .chain(live)
                 .chain(stream::pending())
                 .boxed())
@@ -188,8 +198,11 @@ impl GatewayBackendPort for ScriptedGateway {
     fn session_capabilities(
         &self,
         _: SessionCapabilitiesArguments,
-    ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
-        unavailable()
+    ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
+        match self.capabilities.clone() {
+            Some(caps) => Box::pin(async move { Ok(caps) }),
+            None => unavailable(),
+        }
     }
 }
 
@@ -198,9 +211,20 @@ impl GatewayBackendPort for ScriptedGateway {
 pub fn run_headless(
     gateway: ScriptedGateway,
     clock: Arc<ManualLinkClock>,
+    step: impl FnMut(&str) -> bool + 'static,
+) -> String {
+    run_at_size(gateway, clock, Default::default(), step)
+}
+
+pub fn run_at_size(
+    gateway: ScriptedGateway,
+    clock: Arc<ManualLinkClock>,
+    options: opentui::app::HeadlessOptions,
     mut step: impl FnMut(&str) -> bool + 'static,
 ) -> String {
-    let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::one_worker!();
+    let app = App::headless(options).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let runtime = app.runtime();
     let transport = Arc::new(
         SwitchboardTransport::new(

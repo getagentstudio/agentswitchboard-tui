@@ -7,6 +7,7 @@
 //! table, the daemon is given it. A session it does not list is admitted to
 //! no remote reader (fail closed), as a local-only session must be.
 
+use agentstudio_link_quiche::daemon_source::WorkspaceBinding;
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -17,6 +18,10 @@ use workspace_capability_ticket::WorkspaceId;
 /// read it at all.
 pub trait SessionWorkspaceDirectory: Send + Sync + 'static {
     fn workspace_of(&self, session: &SessionRef) -> Option<WorkspaceId>;
+    /// A missing binding is conclusive only after a complete snapshot.
+    fn follow_binding(&self, session: &SessionRef) -> WorkspaceBinding {
+        WorkspaceBinding::Ready(self.workspace_of(session))
+    }
     fn subscribe_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }

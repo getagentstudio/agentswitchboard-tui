@@ -97,10 +97,36 @@ pub struct ListedSession {
     pub workspace_id: Option<String>,
 }
 
+/// Older clients deny unknown list fields. Only send the directory to clients that request it.
+pub const DIRECTORY_HEADER: &str = "agentstudio-session-directory";
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListedMachine {
+    pub machine_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub endpoints: Vec<EndpointRef>,
+    pub this_mac: bool,
+    pub reachable: bool,
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListedWorkspace {
+    /// Older directories identify the workspace only. A grant belongs to one Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
 /// Central's list, as the gateway answers it.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionListReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machines: Option<Vec<ListedMachine>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<Vec<ListedWorkspace>>,
     pub sessions: Vec<ListedSession>,
     /// More pages may exist beyond this refresh's deadline, cursor or page limit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -13,6 +13,7 @@ fn live_notice(sequence: u64, event: TranscriptEvent) -> SessionObservation {
 fn paused_session() -> SessionProjection {
     let mut projection = loaded(Default::default(), page(1, vec![]));
     let entry = |order: u32| WaitingPromptSummary {
+        reason: Some("restarted".into()),
         entry_id: format!("01900000-0000-7000-8000-{order:012x}"),
         order: NonZeroU32::new(order).unwrap(),
         version: NonZeroU32::MIN,
@@ -20,12 +21,14 @@ fn paused_session() -> SessionProjection {
         preview: format!("draft {order}"),
     };
     let snapshot = TranscriptEvent::QueueSnapshot {
+        unreadable_waiting: NonZeroU32::new(1),
         entries: vec![entry(2), entry(1)],
         paused: Some(QueuePauseReason::Unspecified),
     };
     projection
         .apply_observation(1, live_notice(1, snapshot))
         .unwrap();
+    assert_eq!(projection.unreadable_waiting, NonZeroU32::new(1));
     assert_eq!(projection.waiting_prompts().len(), 2);
     assert_eq!(
         projection.queue_paused(),
@@ -56,6 +59,7 @@ fn title_and_ordered_queue_are_cleared_on_revocation() {
         .unwrap();
     assert!(projection.revoked());
     assert_eq!(projection.title(), None);
+    assert!(projection.unreadable_waiting.is_none());
     assert!(projection.waiting_prompts().is_empty());
     assert_eq!(projection.queue_paused(), None);
 }
@@ -69,12 +73,14 @@ fn invalidation_drops_the_queue_before_an_empty_reload() {
         let mut projection = paused_session();
         projection.apply_observation(1, invalidation).unwrap();
         assert!(projection.needs_fresh_cut());
+        assert!(projection.unreadable_waiting.is_none());
         assert!(projection.waiting_prompts().is_empty());
         assert_eq!(projection.queue_paused(), None);
 
         let (ticket, _) = projection.refresh_newest();
         projection.publish(ticket, reply(page(1, vec![]))).unwrap();
         assert!(!projection.needs_fresh_cut());
+        assert!(projection.unreadable_waiting.is_none());
         assert!(projection.waiting_prompts().is_empty());
         assert_eq!(projection.queue_paused(), None);
     }

@@ -1,5 +1,7 @@
 //! The session on screen: its live window, its first page, and the one page read on its way.
 use crate::{
+    answer_labels::AnswerLabels,
+    approval_reads::ApprovalTrigger,
     execution_record::ReplayedEnd,
     first_window::{FirstPageWalk, FirstWindow},
     opencode_route_table::json_response,
@@ -16,6 +18,7 @@ use serde_json::{Value, json};
 
 pub(crate) struct Attachment {
     pub target: SessionRef,
+    pub labels: AnswerLabels,
     pub projection: SessionProjection,
     pub cursors: PageCursors,
     pub page_on_its_way: Option<PageOnItsWay>,
@@ -25,21 +28,54 @@ pub(crate) struct Attachment {
     pub walks: u64,
     /// The window holds a search hit's page that no request has carried to the store yet.
     pub jump_published: bool,
+    pub fork_row: Option<Value>,
+    pub replace_history: bool,
+    pub live_during_page: bool,
     pub started_live_messages: std::collections::HashSet<String>,
+    pub removed_from_directory: bool,
     pub unavailable_reason: Option<String>,
     /// When this attachment opened: the time shown for saved rows that report none.
     pub opened_at_ms: u64,
+    pub approval_slow: bool,
+    /// One queued wake behind any in-flight read. Installed at the follow cut.
+    pub approval_wake: Option<std::sync::Weak<tokio::sync::Notify>>,
+    pub pending_approval_read: Option<ApprovalTrigger>,
     /// How the newest turn replayed before the snapshot ended, if one ended there.
     pub replayed_end: Option<ReplayedEnd>,
 }
 
 impl Attachment {
+    pub(crate) fn remember_displayed_page(&mut self) {
+        self.walks += 1;
+        let open_id = u64::MAX - self.walks;
+        self.first_window = self
+            .projection
+            .reading_window(open_id)
+            .map(|messages| FirstWindow { open_id, messages });
+    }
+
+    pub(crate) fn queue_approval_refresh(&mut self) {
+        if let Some(wake) = self
+            .approval_wake
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            self.pending_approval_read
+                .get_or_insert(ApprovalTrigger::Refresh);
+            wake.notify_one();
+        }
+    }
+
     pub(crate) fn new(
         target: SessionRef,
         projection: SessionProjection,
         opened_at_ms: u64,
     ) -> Self {
         Self {
+            labels: AnswerLabels::new(
+                crate::client_selection::endpoint_program(&target.endpoint)
+                    .map_or("Agent", |agent| crate::client_selection::program(agent).1),
+            ),
             target,
             projection,
             cursors: PageCursors::default(),
@@ -47,9 +83,16 @@ impl Attachment {
             first_window: None,
             walks: 0,
             jump_published: false,
+            fork_row: None,
+            replace_history: false,
+            live_during_page: false,
             started_live_messages: Default::default(),
+            removed_from_directory: false,
             unavailable_reason: None,
             opened_at_ms,
+            approval_slow: false,
+            approval_wake: None,
+            pending_approval_read: None,
             replayed_end: None,
         }
     }
@@ -58,39 +101,17 @@ impl Attachment {
 /// Rows newest first, with the turn markers OpenCode needs between kept turns.
 pub(crate) fn window_rows(
     window: &SessionProjection,
+    labels: &AnswerLabels,
     opened_at_ms: u64,
     keep: impl Fn(usize, &ProjectedMessage) -> bool,
 ) -> Vec<Value> {
     let settled = !window.newer_trimmed() && window.running_turn_id().is_none();
-    transcript_rows(window.messages(), opened_at_ms, settled, keep)
+    transcript_rows(window.messages(), labels, opened_at_ms, settled, keep)
 }
 
 impl Attachment {
-    pub(crate) fn mark_unavailable(&mut self, error: &str) {
-        let clean = agstui_projection::SanitizedText::sanitize(error);
-        let detail = clean
-            .as_str()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let lower = detail.to_ascii_lowercase();
-        let reason = if self.target.endpoint.endpoint_id == "codex-local"
-            && ["notfound", "not found", "unavailable", "404"]
-                .iter()
-                .any(|part| lower.contains(part))
-        {
-            "Codex native sessions are not yet bridged to Switchboard live transcripts (use Claude sessions in agstui for now)".to_owned()
-        } else {
-            format!("Live transcript unavailable: {detail}")
-                .chars()
-                .take(240)
-                .collect()
-        };
-        self.unavailable_reason = Some(reason);
-    }
-
     pub(crate) fn rows(&self, keep: impl Fn(usize, &ProjectedMessage) -> bool) -> Vec<Value> {
-        window_rows(&self.projection, self.opened_at_ms, keep)
+        window_rows(&self.projection, &self.labels, self.opened_at_ms, keep)
     }
 
     pub(crate) fn unavailable_page(&self, reason: &str) -> Response {
@@ -111,6 +132,7 @@ impl Attachment {
         read: (PageTicket, ReadPageArguments),
         purpose: PagePurpose,
     ) -> PageRequest {
+        self.live_during_page = false;
         let (request, on_its_way) = PageRequest::new(read, purpose);
         self.page_on_its_way = Some(on_its_way);
         request

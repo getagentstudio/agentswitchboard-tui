@@ -221,8 +221,13 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
     #[must_use]
     pub fn with_fixture_peer(self) -> Self {
         self.with_peer_auth(GatewayPeerAuth::FixtureUidOnly)
+            .with_local_activity()
     }
 
+    pub(crate) fn with_local_activity(mut self) -> Self {
+        self.service = self.service.with_local_activity();
+        self
+    }
     pub(crate) fn with_peer_auth(mut self, policy: GatewayPeerAuth) -> Self {
         self.peer_auth = Arc::new(policy);
         self
@@ -420,7 +425,7 @@ async fn dispatch<Source: SessionSource + 'static>(
     if parts.method != Method::POST || parts.uri.path() != "/mcp" {
         return refusal(EnvelopeCode::InvalidFrame);
     }
-    // Only `session_command_submit` may pass `REQUEST_BYTES` (a prompt of up to 4 MiB, M4);
+    // Submit and bounded attachment appends may pass `REQUEST_BYTES` (a prompt of up to 4 MiB, M4);
     // every other request, and anything unreadable, stays refused past it.
     if parts
         .headers
@@ -441,9 +446,12 @@ async fn dispatch<Source: SessionSource + 'static>(
     };
     let parsed = serde_json::from_slice::<ToolRequest<Box<RawValue>>>(&collected);
     if collected.len() > REQUEST_BYTES
-        && !parsed
-            .as_ref()
-            .is_ok_and(|request| request.params.name == SUBMIT_TOOL)
+        && !parsed.as_ref().is_ok_and(|request| {
+            request.params.name == SUBMIT_TOOL
+                || (request.params.name
+                    == agentstudio_gateway_contract::session_commands_ext_wire::ATTACHMENT_APPEND
+                    && collected.len() <= REQUEST_BYTES + 4096)
+        })
     {
         return refusal(EnvelopeCode::FrameTooLarge);
     }
@@ -465,7 +473,7 @@ async fn dispatch<Source: SessionSource + 'static>(
                 .any(|item| item.trim() == "text/event-stream")
         });
     let outcome = service
-        .dispatch_tool_call(
+        .dispatch_with_observation_options(
             GatewayToolCall {
                 id,
                 tool_name: params.name,
@@ -474,6 +482,20 @@ async fn dispatch<Source: SessionSource + 'static>(
                 accepts_event_stream,
             },
             cancellation,
+            parts
+                .headers
+                .get(agentstudio_gateway_contract::session_list_wire::DIRECTORY_HEADER)
+                .is_some_and(|v| v == "1"),
+            agentstudio_gateway_core::service::gateway_service::ObservationOptions {
+                waiting_details: parts
+                    .headers
+                    .get(agentstudio_gateway_contract::observation_records::WAITING_HEADER)
+                    .is_some_and(|v| v == "1"),
+                turn_events: parts
+                    .headers
+                    .get(agentstudio_gateway_contract::observation_records::TURN_EVENTS_HEADER)
+                    .is_some_and(|v| v == "1"),
+            },
         )
         .await;
     if matches!(outcome, GatewayCallOutcome::Observation(_)) {

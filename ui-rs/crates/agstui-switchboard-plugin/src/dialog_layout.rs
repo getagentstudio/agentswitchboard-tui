@@ -1,12 +1,12 @@
 use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
     Command, Dialog, DialogSurface, Host, PanelSize, Read, Setup, Span,
-    interact::{Bind, Event, Layer, LayerScope},
+    interact::{Bind, Event, Handled, Layer, LayerScope},
     v2::{Node, View},
 };
 
 // OpenCode owns Escape for Place::Dialog and delivers Event::Closed.
-pub const NAVIGATION: &[&str] = &["up", "down", "j", "k", "pageup", "pagedown", "home", "end"];
+pub const NAVIGATION: &[&str] = &["up", "down", "pageup", "pagedown", "home", "end"];
 
 const AGENT_BAR: &str = "│ ";
 
@@ -19,19 +19,58 @@ pub fn layer(scope: LayerScope, keys: &[&str]) -> Layer {
 }
 
 pub fn register_dialog(setup: &mut Setup<'_>, name: &'static str, title: &str) {
-    setup.command(Command::new(name).title(title).palette(), move |host, _| {
-        open(host, name)
-    });
+    let mut command = Command::new(name).title(title).palette();
+    if name == crate::search_dialog_surface::NAME {
+        command = command.slash("search").aliases(vec!["find".to_owned()]);
+    } else {
+        command = command
+            .slash("sessions")
+            .aliases(["session", "resume", "continue"].map(String::from).to_vec());
+    }
+    setup.command(command, move |host, _| open(host, name));
 }
 
 pub fn open(host: &dyn Host, name: &str) {
     host.dialog(Dialog::Surface(
         DialogSurface::new(name).size(PanelSize::XLarge).centered(),
     ));
+    if name == crate::search_dialog_surface::NAME {
+        host.focus("query");
+    }
 }
 
 pub fn close(host: &dyn Host, name: &str) {
     host.dialog(Dialog::Close { key: name.into() });
+}
+
+pub fn close_on_input(host: &dyn Host, name: &str, event: &Event) -> Handled {
+    close(host, name);
+    // OpenCode restores focus when it flushes Close. Consuming a press then
+    // captures it and refocuses the departing surface (interact::pointed).
+    // Leave the press to the dialog panel, but keep Enter out of the composer.
+    if tapped(event).is_some() {
+        Handled::Pass
+    } else {
+        Handled::Consume
+    }
+}
+
+pub fn tappable(id: &str, line: Node) -> Node {
+    let mut row = Node::column(vec![line]).with_id(id);
+    if let Node::Box { interact, .. } = &mut row {
+        interact.pointer = true;
+    }
+    row
+}
+
+pub fn tapped(event: &Event) -> Option<&str> {
+    use opencode_plugin_abi::interact::{Button, PointerKind};
+    match event {
+        Event::Pointer(p) if p.kind == PointerKind::Down && p.button == Some(Button::Left) => {
+            Some(&p.node)
+        }
+        _ => None,
+    }
 }
 
 pub fn key_name(event: &Event) -> Option<&str> {
@@ -193,8 +232,8 @@ impl Cursor {
 
     pub fn navigate(&mut self, key: &str) -> bool {
         self.position = match key {
-            "k" | "up" => self.position.saturating_sub(1),
-            "j" | "down" => self.position.saturating_add(1),
+            "up" => self.position.saturating_sub(1),
+            "down" => self.position.saturating_add(1),
             "pageup" => self.position.saturating_sub(self.page),
             "pagedown" => self.position.saturating_add(self.page),
             "home" => 0,

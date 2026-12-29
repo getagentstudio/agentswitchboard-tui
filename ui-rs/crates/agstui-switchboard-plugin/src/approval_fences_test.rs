@@ -22,7 +22,7 @@ fn paused_dialog_consumes_actions_navigation_and_edits_but_allows_dismissal() {
             let mut screen = fixture.screen.lock().unwrap();
             match state {
                 "absent" => screen.active = None,
-                "paused" => screen.active.as_mut().unwrap().approvals_fenced = true,
+                "paused" => screen.active.as_mut().unwrap().transcript_ready = false,
                 _ => {
                     screen
                         .active
@@ -92,7 +92,7 @@ fn an_earlier_allow_is_sent_again_only_for_a_request_read_to_its_end() {
                 last_error: None,
             });
         }
-        assert!(text(&fixture.view(NAME, (48, 24))).contains("[r] Retry decision"));
+        assert!(text(&fixture.view(NAME, (48, 24))).contains("Retry decision"));
         {
             let mut screen = fixture.screen.lock().unwrap();
             let session = screen.active.as_mut().unwrap();
@@ -102,12 +102,12 @@ fn an_earlier_allow_is_sent_again_only_for_a_request_read_to_its_end() {
             };
         }
         let frame = text(&fixture.view(NAME, (48, 24)));
-        assert_eq!(frame.contains("[r] Retry decision ·"), waits, "{frame}");
-        fixture.key(NAME, "r");
+        assert_eq!(frame.contains("Retry decision ·"), waits, "{frame}");
+        fixture.tap_and_confirm(NAME, "retry");
         assert_eq!(fixture.actions.try_recv().is_err(), waits);
         fixture.key(NAME, "end");
         fixture.view(NAME, (48, 24));
-        fixture.key(NAME, "r");
+        fixture.tap_and_confirm(NAME, "retry");
         assert!(matches!(
             fixture.actions.try_recv(),
             Ok(crate::PluginAction::RetryPendingDecision(_))
@@ -148,7 +148,7 @@ fn focus_without_projection_fails_closed_and_link_loss_retains_the_queue() {
         }),
     });
     let mut screen = ScreenSnapshot::from_core(&core);
-    assert!(screen.active.as_ref().unwrap().approvals_fenced);
+    assert!(screen.active.as_ref().unwrap().approvals_paused());
     let mut p = projection(true);
     let entry=serde_json::from_value(json!({"entryId":"01900000-0000-7000-8000-000000000001","version":7,"order":1,"state":"paused","preview":"draft"})).unwrap();
     p.apply_observation(
@@ -161,6 +161,7 @@ fn focus_without_projection_fails_closed_and_link_loss_retains_the_queue() {
             record: OrderedRecord {
                 sequence: 1,
                 event: TranscriptEvent::QueueSnapshot {
+                    unreadable_waiting: None,
                     entries: vec![entry],
                     paused: Some(QueuePauseReason::Unspecified),
                 },
@@ -169,12 +170,12 @@ fn focus_without_projection_fails_closed_and_link_loss_retains_the_queue() {
     )
     .unwrap();
     screen.apply_projection(&p);
-    assert!(!screen.active.as_ref().unwrap().approvals_fenced);
+    assert!(!screen.active.as_ref().unwrap().approvals_paused());
     p.apply_observation(1, SessionObservation::Ended(EndReason::Lost))
         .unwrap();
     screen.apply_projection(&p);
     let session = screen.active.unwrap();
-    assert!(session.approvals_fenced);
+    assert!(session.approvals_paused());
     assert_eq!(session.waiting_prompts[0].preview, "draft");
     assert_eq!(session.queue_paused, Some(QueuePauseReason::Unspecified));
 }
@@ -206,7 +207,12 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
                     });
             }
             let frame = || text(&fixture.view(NAME, (120, 36)));
-            assert!(frame().contains(if retry { "[r]" } else { "[a]" }));
+            let original = frame();
+            assert!(original.contains(if retry {
+                "Retry decision"
+            } else {
+                "Allow once"
+            }));
             {
                 let mut screen = fixture.screen.lock().unwrap();
                 match trigger {
@@ -220,9 +226,12 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
                             .unwrap()
                             .latest_generation += 1
                     }
-                    "reconnect" => {
-                        fixture.handle.state().interaction().reconnect = Some(active().target)
-                    }
+                    "reconnect" => screen
+                        .active
+                        .as_mut()
+                        .unwrap()
+                        .connection
+                        .lose(0, agstui_driving_core::LossCause::Link),
                     "initial" => screen.apply_projection(&projection(false)),
                     _ => {
                         let mut p = projection(true);
@@ -234,21 +243,33 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
                         p.apply_observation(1, SessionObservation::Ended(reason))
                             .unwrap();
                         screen.apply_projection(&p);
+                        screen
+                            .active
+                            .as_mut()
+                            .unwrap()
+                            .connection
+                            .lose(0, agstui_driving_core::LossCause::Link);
                     }
                 }
             }
-            for key in ["a", "w", "d", "r"] {
-                fixture.key(NAME, key);
+            for choice in ["once", "always", "decline", "retry"] {
+                fixture.tap_and_confirm(NAME, choice);
             }
             assert!(fixture.actions.try_recv().is_err());
             let paused = frame();
             assert!(paused.contains(if trigger == "refresh" {
                 "Refreshing approvals"
+            } else if trigger == "initial" {
+                "Loading approvals..."
             } else {
-                "Approvals paused"
+                "The connection is lost."
             }));
-            for key in ["[a]", "[w]", "[d]", "[r]"] {
-                assert!(!paused.contains(key));
+            assert!(!paused.contains("Retry decision"));
+            for key in ["Allow once", "Allow always", "Decline"] {
+                assert_eq!(
+                    paused.contains(key),
+                    trigger == "refresh" && original.contains(key)
+                );
             }
         }
     }
@@ -284,15 +305,152 @@ fn temporary_fences_preserve_question_draft_and_scroll_position() {
                     *generation = slot.latest_generation;
                 }
             } else {
-                session.approvals_fenced = paused;
+                session.transcript_ready = !paused;
             }
         };
         set(true);
-        assert!(!frame().contains("draft"));
-        fixture.key(NAME, "home");
-        fixture.event(NAME, json!({"type":"submit","node":"answer","text":"lost"}));
+        assert!(frame().contains("draft"));
+        fixture.event(
+            NAME,
+            json!({"type":"submit","node":"answer","text":"draft"}),
+        );
         assert!(fixture.actions.try_recv().is_err());
         set(false);
         assert_eq!(frame(), original);
     }
+}
+
+#[test]
+fn a_refresh_keeps_the_document_and_a_withdrawal_replaces_it_immediately() {
+    use super::Offer;
+    let initial = approval(true);
+    let mut other = approval(false);
+    if let Offer::ProviderApproval {
+        request_id, title, ..
+    } = &mut other
+    {
+        *request_id = "second".into();
+        *title = "Replacement".into();
+    }
+    let fixture = fixture_for(initial.clone());
+    let frame = || text(&fixture.view(NAME, (80, 24)));
+    assert!(frame().contains("Read"));
+    let update = |items: Option<Vec<Offer>>| {
+        let mut screen = fixture.screen.lock().unwrap();
+        let slot = screen.active.as_mut().unwrap().approvals.as_mut().unwrap();
+        slot.latest_generation += 1;
+        if let Some(items) = items {
+            slot.state = ApprovalListState::Ready {
+                generation: slot.latest_generation,
+                items: items.into(),
+            };
+        }
+    };
+    update(None);
+    assert!(frame().contains("Read") && frame().contains("Refreshing approvals"));
+    {
+        let mut screen = fixture.screen.lock().unwrap();
+        let slot = screen.active.as_mut().unwrap().approvals.as_mut().unwrap();
+        slot.state = ApprovalListState::Unavailable {
+            generation: slot.latest_generation,
+            reason: "Central away".into(),
+        };
+    }
+    assert!(frame().contains("Approvals unavailable") && frame().contains("Read"));
+    fixture.tap_and_confirm(NAME, "once");
+    assert!(fixture.actions.try_recv().is_err());
+    update(Some(vec![other.clone(), initial]));
+    assert!(frame().contains("Read") && !frame().contains("Replacement"));
+    update(Some(vec![other]));
+    let next = text(&fixture.view_now(NAME, (80, 24)));
+    assert!(next.contains("Replacement") && next.contains("Answered elsewhere."));
+    fixture.tap_and_confirm(NAME, "once");
+    assert!(fixture.actions.try_recv().is_err());
+    fixture
+        .now
+        .fetch_add(700, std::sync::atomic::Ordering::SeqCst);
+    fixture.tap_and_confirm(NAME, "once");
+    assert!(
+        matches!(fixture.actions.try_recv(),Ok(crate::PluginAction::Decide{key,..}) if key.request_id=="second")
+    );
+}
+
+#[test]
+fn requests_names_the_last_answer_not_the_first_unanswered_generation() {
+    for (state, seen) in [
+        (ApprovalListState::Unknown, 0),
+        (
+            ApprovalListState::Unavailable {
+                generation: 1,
+                reason: "offline".into(),
+            },
+            1,
+        ),
+        (
+            ApprovalListState::Ready {
+                generation: 1,
+                items: Default::default(),
+            },
+            1,
+        ),
+    ] {
+        let fixture = fixture_for(approval(true));
+        {
+            let mut screen = fixture.screen.lock().unwrap();
+            let slot = screen.active.as_mut().unwrap().approvals.as_mut().unwrap();
+            slot.latest_generation = 1;
+            slot.state = state;
+        }
+        fixture.command(NAME);
+        let crate::PluginAction::RefreshApprovals(_, generation) =
+            fixture.actions.try_recv().unwrap()
+        else {
+            panic!("expected list read")
+        };
+        assert_eq!(generation, seen);
+    }
+}
+
+#[test]
+fn refused_newest_uses_the_live_baseline_for_turn_controls() {
+    let mut p = projection(false);
+    let ticket = p.in_flight().unwrap().clone();
+    p.publish(
+        ticket,
+        ReadPageReply::MessageTooLarge {
+            target: active().target,
+            needed_bytes: 555555,
+            limit_bytes: 409600,
+        },
+    )
+    .unwrap();
+    let mut screen = ScreenSnapshot {
+        active: Some(active()),
+        ..Default::default()
+    };
+    let cursor = Cursor {
+        epoch: 9,
+        sequence: 1,
+    };
+    p.apply_observation(
+        1,
+        SessionObservation::History {
+            cursor,
+            record: OrderedRecord {
+                sequence: 1,
+                event: TranscriptEvent::TurnBaseline {
+                    open_turn_id: Some("turn".into()),
+                },
+            },
+        },
+    )
+    .unwrap();
+    screen.apply_projection(&p);
+    assert!(screen.active.as_ref().unwrap().approvals_paused());
+    p.apply_observation(1, SessionObservation::SnapshotEnd(cursor))
+        .unwrap();
+    screen.apply_projection(&p);
+    let shown = screen.active.unwrap();
+    assert!(shown.newest_too_large && !shown.approvals_paused());
+    assert_eq!(shown.running_turn_id.as_deref(), Some("turn"));
 }

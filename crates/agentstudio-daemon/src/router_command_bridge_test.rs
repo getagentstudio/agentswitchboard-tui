@@ -35,8 +35,9 @@ const LINK: LinkSerial = LinkSerial(3);
 const TICKET: &[u8] = b"swt1.ticket-token";
 
 /// How the stub Router answers every call.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum StubAnswer {
+    Controlled(mpsc::UnboundedSender<tokio::sync::oneshot::Sender<StubAnswer>>),
     /// A tool result with this structured content.
     Content(String),
     /// An HTTP error status.
@@ -72,6 +73,7 @@ fn header(request: &Request<Incoming>, name: &str) -> Option<String> {
 
 fn stub_response(answer: &StubAnswer) -> Response<StubBody> {
     match answer {
+        StubAnswer::Controlled(_) => panic!("the controlled peer must supply a concrete HTTP response"),
         StubAnswer::Content(content) => Response::new(
             Full::new(Bytes::from(format!(
                 r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[],"structuredContent":{content}}}}}"#
@@ -113,12 +115,24 @@ async fn stub_router(answer: StubAnswer) -> StubRouter {
                         let authorization = header(&request, "authorization");
                         let reader = header(&request, "mcp-session-id");
                         let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                        if serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["method"]
+                            == "tools/list"
+                        {
+                            return Ok::<_,Infallible>(Response::new(Full::new(Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"session_capabilities"}]}}"#)).boxed()));
+                        }
                         let _ = seen_tx.send(SeenRequest {
                             path,
                             authorization,
                             reader,
                             body: serde_json::from_slice(&bytes).unwrap(),
                         });
+                        let answer = if let StubAnswer::Controlled(tx) = answer {
+                            let (reply, ready) = tokio::sync::oneshot::channel();
+                            tx.send(reply).unwrap();
+                            ready.await.unwrap()
+                        } else {
+                            answer
+                        };
                         Ok::<_, Infallible>(stub_response(&answer))
                     }
                 });
@@ -138,18 +152,21 @@ async fn stub_router(answer: StubAnswer) -> StubRouter {
 
 /// The bridge under test, its answers to the link captured in order.
 struct Harness {
+    clock: Arc<agentstudio_test_support::ManualLinkClock>,
     bridge: RouterReadBridge,
     answers: mpsc::UnboundedReceiver<DaemonCommand>,
     counters: Arc<BridgeCounters>,
 }
 
 fn harness(router: SocketAddr) -> Harness {
+    let clock = Arc::new(agentstudio_test_support::ManualLinkClock::new());
     let mut bridge = RouterReadBridge::new(
         Handle::current(),
         RouterHttpClient::new(router),
         "machine-a".to_owned(),
         Arc::new(FixedSessionWorkspaces::default()),
         Arc::new(OnceLock::new()),
+        clock.clone(),
     );
     let (answers_tx, answers) = mpsc::unbounded_channel();
     bridge.commands.answers = Arc::new(move |command| {
@@ -157,6 +174,7 @@ fn harness(router: SocketAddr) -> Harness {
     });
     let counters = bridge.counters();
     Harness {
+        clock,
         bridge,
         answers,
         counters,
@@ -165,7 +183,11 @@ fn harness(router: SocketAddr) -> Harness {
 
 impl Harness {
     async fn next_answer(&mut self) -> (CommandKey, CommandWireOutcome) {
-        match self.answers.recv().await {
+        // One peer response advances the shared clock by one Router refill.
+        // Held calls still overlap and the admission tests drive time separately.
+        let answer = self.answers.recv().await;
+        self.clock.advance(std::time::Duration::from_millis(125));
+        match answer {
             Some(DaemonCommand::AnswerCommand { command, outcome }) => (command, outcome),
             other => panic!("a command answer, not {other:?}"),
         }
@@ -258,7 +280,7 @@ async fn an_admitted_submit_reaches_the_router_once_and_its_reply_comes_back_as_
                 "sessionId": "session-1",
                 "attachmentGeneration": 4,
             },
-            "readVersion": 1,
+            "readVersion": 2,
         })
     );
     assert!(router.seen.try_recv().is_err(), "sent once");
@@ -344,212 +366,41 @@ async fn bad_arguments_or_no_usable_ticket_are_refused_before_any_router_call() 
     assert!(router.seen.try_recv().is_err());
 }
 
-#[tokio::test]
-async fn a_stages_pieces_go_at_their_running_byte_offsets() {
-    // Arrange: pieces of 3, 5 (one two-byte character) and 2 bytes.
-    let taken = r#"{"kind":"pieceTaken"}"#;
-    let mut router = stub_router(StubAnswer::Content(taken.to_owned())).await;
-    let mut harness = harness(router.address);
-    let payloads: [&str; 3] = ["abc", "défg", "hi"];
-
-    // Act: each piece after the last was answered, as the link sends them.
-    let mut seen = Vec::new();
-    for (stage_seq, payload) in (0_u32..).zip(payloads) {
-        let now = harness.bridge.append_stage_piece_on(
-            key(10 + u64::from(stage_seq)),
-            &piece(stage_seq, payload.as_bytes()),
-            Some(&ticket()),
-        );
-        assert_eq!(now, CommandAnswer::Later);
-        let (_, outcome) = harness.next_answer().await;
-        assert_eq!(outcome, answered(taken));
-        seen.push(router.seen.recv().await.unwrap());
-    }
-
-    // Assert
-    let appended: Vec<(String, u64, String, String)> = seen
-        .iter()
-        .map(|seen| {
-            let arguments = &seen.body["params"]["arguments"];
-            (
-                seen.body["params"]["name"].as_str().unwrap().to_owned(),
-                arguments["offset"].as_u64().unwrap(),
-                arguments["stageId"].as_str().unwrap().to_owned(),
-                arguments["piece"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect();
-    let append = "session_command_stage_append".to_owned();
-    assert_eq!(
-        appended,
-        vec![
-            (append.clone(), 0, "stage-1".to_owned(), "abc".to_owned()),
-            (append.clone(), 3, "stage-1".to_owned(), "défg".to_owned()),
-            (append, 8, "stage-1".to_owned(), "hi".to_owned()),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_piece_out_of_order_or_not_text_is_refused_never_sent_and_moves_nothing() {
-    // Arrange: one piece already taken.
-    let mut router = stub_router(StubAnswer::Content("{}".to_owned())).await;
-    let mut harness = harness(router.address);
-    harness
-        .bridge
-        .append_stage_piece_on(key(10), &piece(0, b"abc"), Some(&ticket()));
-    harness.next_answer().await;
-    router.seen.recv().await.unwrap();
-
-    // Act: a repeat, a gap, a new stage not from 0, and a cut character.
-    let mut from_one = piece(1, b"x");
-    from_one.stage_id = "stage-2".to_owned();
-    let answers = [
-        harness
-            .bridge
-            .append_stage_piece_on(key(11), &piece(0, b"abc"), Some(&ticket())),
-        harness
-            .bridge
-            .append_stage_piece_on(key(12), &piece(2, b"x"), Some(&ticket())),
-        harness
-            .bridge
-            .append_stage_piece_on(key(13), &from_one, Some(&ticket())),
-        harness
-            .bridge
-            .append_stage_piece_on(key(14), &piece(1, &[0xc3]), Some(&ticket())),
-    ];
-
-    // Assert
-    let bad = refused(CommandRefusalReason::BadRequest);
-    assert_eq!(answers, [bad.clone(), bad.clone(), bad.clone(), bad]);
-    assert_eq!(harness.started(), 1);
-    assert!(router.seen.try_recv().is_err());
-    assert_eq!(
-        harness
-            .bridge
-            .commands
-            .cursors
-            .get(&(LINK, "stage-1".to_owned())),
-        Some(&StageCursor {
-            next_seq: 1,
-            next_offset: 3
-        })
-    );
-}
-
-#[tokio::test]
-async fn a_finalize_or_cancel_lets_go_of_the_stage_it_names() {
-    // Arrange: two open stages.
-    let router = stub_router(StubAnswer::Content("{}".to_owned())).await;
-    let mut harness = harness(router.address);
-    for (request, stage) in [(10, "stage-1"), (11, "stage-2")] {
-        let mut first = piece(0, b"abc");
-        first.stage_id = stage.to_owned();
-        harness
-            .bridge
-            .append_stage_piece_on(key(request), &first, Some(&ticket()));
-        harness.next_answer().await;
-    }
-    let finalize = call(
-        CommandCallKind::StageFinalize,
-        r#"{"stageId":"stage-1","requestId":"r"}"#,
-    );
-    let cancel = call(CommandCallKind::StageCancel, r#"{"stageId":"stage-2"}"#);
-
-    // Act
-    harness
-        .bridge
-        .call_command_on(key(20), &finalize, Some(&ticket()));
-    let after_finalize: Vec<String> = harness
-        .bridge
-        .commands
-        .cursors
-        .keys()
-        .map(|(_, stage)| stage.clone())
-        .collect();
-    harness
-        .bridge
-        .call_command_on(key(21), &cancel, Some(&ticket()));
-
-    // Assert
-    assert_eq!(after_finalize, vec!["stage-2".to_owned()]);
-    assert!(harness.bridge.commands.cursors.is_empty());
-    assert_eq!(harness.next_answer().await.1, answered("{}"));
-    assert_eq!(harness.next_answer().await.1, answered("{}"));
-}
-
-#[tokio::test]
-async fn a_new_stage_past_the_cursor_bound_has_no_room() {
-    // Arrange: every cursor taken.
-    let mut router = stub_router(StubAnswer::Content("{}".to_owned())).await;
-    let mut harness = harness(router.address);
-    for stage in 0..MAX_STAGE_CURSORS {
-        harness.bridge.commands.cursors.insert(
-            (LinkSerial(9), format!("held-{stage}")),
-            StageCursor {
-                next_seq: 1,
-                next_offset: 1,
-            },
-        );
-    }
-
-    // Act
-    let now = harness
-        .bridge
-        .append_stage_piece_on(key(10), &piece(0, b"abc"), Some(&ticket()));
-
-    // Assert
-    assert_eq!(now, refused(CommandRefusalReason::NoRoom));
-    assert_eq!(harness.started(), 0);
-    assert!(router.seen.try_recv().is_err());
-}
-
-#[tokio::test]
-async fn a_call_in_flight_when_its_connection_closes_is_aborted_never_answered_or_resent() {
-    // Arrange: a call the Router holds open, and stages on this and another
-    // connection.
-    let mut router = stub_router(StubAnswer::Hold).await;
-    let mut harness = harness(router.address);
-    let submit = call(CommandCallKind::Submit, r#"{"requestId":"r-5"}"#);
-    harness
-        .bridge
-        .call_command_on(key(30), &submit, Some(&ticket()));
-    router.seen.recv().await.unwrap();
-    let cursor = StageCursor {
-        next_seq: 1,
-        next_offset: 3,
-    };
-    for link in [LINK, LinkSerial(4)] {
-        harness
-            .bridge
-            .commands
-            .cursors
-            .insert((link, "stage-1".to_owned()), cursor);
-    }
-
-    // Act
-    harness.bridge.connection_closed_on(LINK);
-    router.closed.recv().await.unwrap();
-
-    // Assert: the Router's connection was dropped with the call, which never
-    // answered and was never sent again.
-    assert_eq!(
-        BridgeCounters::read(&harness.counters.command_calls_aborted),
-        1
-    );
-    assert!(harness.answers.try_recv().is_err());
-    assert!(router.seen.try_recv().is_err());
-    assert_eq!(harness.started(), 1);
-    assert!(harness.bridge.commands.tasks.is_empty());
-    let kept: Vec<LinkSerial> = harness
-        .bridge
-        .commands
-        .cursors
-        .keys()
-        .map(|(link, _)| *link)
-        .collect();
-    assert_eq!(kept, vec![LinkSerial(4)]);
-}
-
+#[path = "router_stage_cursor_test.rs"]
+mod stage_cursor;
 #[path = "router_structured_stage_test.rs"]
 mod structured_stage;
+#[path = "upload_history_test.rs"]
+mod upload_history;
+
+#[tokio::test]
+async fn legacy_connection_keeps_read_one_and_refuses_upload_before_http() {
+    let mut router = stub_router(StubAnswer::Content("{}".into())).await;
+    let mut harness = harness(router.address);
+    harness
+        .bridge
+        .link_version(LINK, agentstudio_link_wire::WireVersion(1));
+    let upload = call(
+        CommandCallKind::StageBegin,
+        r#"{"verb":{"kind":"attachment"}}"#,
+    );
+    assert_eq!(
+        harness
+            .bridge
+            .call_command_on(key(1), &upload, Some(&ticket())),
+        refused(CommandRefusalReason::BadRequest)
+    );
+    assert_eq!(harness.started(), 0);
+    let status = call(CommandCallKind::Status, r#"{"requestId":"r-1"}"#);
+    assert_eq!(
+        harness
+            .bridge
+            .call_command_on(key(2), &status, Some(&ticket())),
+        CommandAnswer::Later
+    );
+    let _ = harness.next_answer().await;
+    let seen = router.seen.recv().await.unwrap();
+    assert_eq!(seen.body["params"]["name"], "session_command_status");
+    assert_eq!(seen.body["params"]["arguments"]["readVersion"], 1);
+    assert_eq!(harness.started(), 1);
+}

@@ -93,14 +93,35 @@ async fn focus(scene: &CliProcessScene, name: &str, switch_number: u64) -> (bool
 /// The watch's history up to its cut: each item event's Router item.
 async fn baseline(scene: &CliProcessScene, events: &mut ObservationEvents) -> Vec<Value> {
     let mut items = Vec::new();
+    let mut turn_cut = None;
     loop {
         let event = scene
             .bounded("the next baseline event", events.next())
             .await
             .expect("the watch ended inside its baseline");
         match event.name.as_str() {
-            "item" => items.push(item_of(&event)),
-            "snapshotEnd" => return items,
+            "item" => {
+                assert!(turn_cut.is_none(), "turn baseline must seal history");
+                assert_eq!(event.data["phase"], "history");
+                let payload = &event.data["record"]["event"];
+                match payload["kind"].as_str() {
+                    Some("sessionItem") => {
+                        let item = item_of(&event);
+                        assert!(item.is_object(), "{event:?}");
+                        items.push(item);
+                    }
+                    Some("turnBaseline") => {
+                        assert_eq!(payload, &json!({"kind":"turnBaseline","openTurnId":null}));
+                        turn_cut = Some(event.data["cursor"].clone());
+                    }
+                    _ => panic!("unexpected history record {event:?}"),
+                }
+            }
+            "snapshotEnd" => {
+                assert_eq!(turn_cut.as_ref(), event.data.get("cursor"));
+                assert!(turn_cut.is_some());
+                return items;
+            }
             other => panic!("not a baseline event: {other} {event:?}"),
         }
     }
@@ -549,3 +570,6 @@ async fn unconfigured_person_feed_listens_but_rejects_a_real_gateway_ticket() {
             .any(|line| line.contains("authority-ready"))
     );
 }
+
+#[path = "parallel_observers.rs"]
+mod parallel_observers;

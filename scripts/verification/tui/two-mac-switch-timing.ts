@@ -101,7 +101,7 @@ const taken = ({ sentMs, drawnMs }: TimedAction): number =>
 /** Selects a row without timing it. Only the Enter that opens it is timed. */
 async function selectSession(screen: NativeScreen, session: FarSession): Promise<void> {
   if (!screen.raw().includes(pickerTitle)) {
-    screen.send("F6");
+    screen.send("-l", "/sessions", "Enter");
     await screen.observe("picker", (_flat, raw) => raw.includes(pickerTitle));
   }
   const order: readonly FarSession[] = ["s-forty", "s-quiet", "s-deep"];

@@ -67,7 +67,9 @@ fn validate_session_action(action: &Map<String, Value>) -> Result<(), CommandVal
             .is_some_and(valid_side_chat_id)
     };
     let valid = match action.get("kind").and_then(Value::as_str) {
-        Some("closeSession" | "archiveSession" | "compactSession") => action.len() == 1,
+        Some("closeSession" | "reopenSession" | "archiveSession" | "compactSession") => {
+            action.len() == 1
+        }
         Some("closeSideChat") => action.len() == 2 && valid_thread(),
         Some("sideChat") => {
             action.len() == 2 + usize::from(thread.is_some())

@@ -56,8 +56,18 @@ async fn one_cut_buffers_live_independently_for_two_subscriptions() {
         ));
         assert!(matches!(
             subscription.next().await,
+            Some(SessionObservation::History {
+                record: OrderedRecord {
+                    event: TranscriptEvent::TurnBaseline { open_turn_id: None },
+                    ..
+                },
+                ..
+            })
+        ));
+        assert!(matches!(
+            subscription.next().await,
             Some(SessionObservation::SnapshotEnd(Cursor {
-                sequence: 9_007_199_254_740_992,
+                sequence: 9_007_199_254_740_993,
                 ..
             }))
         ));
@@ -65,7 +75,7 @@ async fn one_cut_buffers_live_independently_for_two_subscriptions() {
             subscription.next().await,
             Some(SessionObservation::Live {
                 cursor: Cursor {
-                    sequence: 9_007_199_254_740_993,
+                    sequence: 9_007_199_254_740_994,
                     ..
                 },
                 ..
@@ -86,7 +96,7 @@ async fn one_cut_buffers_live_independently_for_two_subscriptions() {
         second.next().await,
         Some(SessionObservation::Live {
             cursor: Cursor {
-                sequence: 9_007_199_254_740_994,
+                sequence: 9_007_199_254_740_995,
                 ..
             },
             ..
@@ -156,10 +166,20 @@ async fn observation_replays_only_the_newest_page_but_all_520_records_remain_rea
             );
         }
         assert!(matches!(
+            stream.next().await,
+            Some(SessionObservation::History {
+                record: OrderedRecord {
+                    event: TranscriptEvent::TurnBaseline { open_turn_id: None },
+                    sequence: 521
+                },
+                ..
+            })
+        ));
+        assert!(matches!(
             stream.next().now_or_never(),
             Some(Some(SessionObservation::SnapshotEnd(Cursor {
                 epoch: 1,
-                sequence: 520,
+                sequence: 521,
             })))
         ));
     }
@@ -370,4 +390,118 @@ async fn inspect_reports_the_running_session_at_its_saved_head() {
             router_run_id: "run-1".to_owned(),
         }
     );
+}
+
+#[tokio::test]
+async fn live_claude_recording_updates_each_pending_call_in_place() {
+    let source = Arc::new(
+        FixtureSessionSource::from_recorded_turns_json(
+            include_str!("../../../../scripts/verification/tui/live-claude.json"),
+            Arc::new(TrackedClock::default()),
+        )
+        .unwrap(),
+    );
+    for expected in [
+        &["pending"][..],
+        &["completed", "pending"],
+        &["completed", "completed", "pending"],
+        &["completed", "completed", "failed", "pending"],
+        &["completed", "completed", "failed", "failed"],
+    ] {
+        if expected.len() > 1 {
+            assert!(source.publish_next_scripted_batch().unwrap());
+        }
+        let page = read(&source, page_request(SourcePageSelector::Newest, 64)).await;
+        let states = page
+            .items
+            .iter()
+            .filter_map(|raw| {
+                let item: serde_json::Value = serde_json::from_str(raw.as_str()).unwrap();
+                let call = item.pointer("/body/body/call")?;
+                assert_eq!(call["sourceName"]["text"], "Bash");
+                Some(call["state"]["kind"].as_str().unwrap().to_owned())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(states, expected);
+    }
+    assert!(!source.publish_next_scripted_batch().unwrap());
+    let page = read(&source, page_request(SourcePageSelector::Newest, 64)).await;
+    let output = page
+        .items
+        .iter()
+        .filter_map(|raw| {
+            let item: serde_json::Value = serde_json::from_str(raw.as_str()).unwrap();
+            Some(
+                item.pointer("/body/body/call/state/output/text")?
+                    .as_str()?
+                    .to_owned(),
+            )
+        })
+        .collect::<String>();
+    assert_eq!(output.matches("User refused permission").count(), 2);
+    assert_eq!(output.matches("STEP7-ALLOW-OK").count(), 2);
+}
+
+#[path = "observation_cut_test.rs"]
+mod cut_tests;
+
+#[path = "scripted_approvals_test.rs"]
+mod approval_tests;
+
+#[tokio::test]
+async fn refused_newest_does_not_end_the_cut_or_hide_a_later_small_item() {
+    let source = FixtureSessionSource::oversized_item().unwrap();
+    let newest = || SourcePageRequest {
+        max_bytes: 400 * 1024,
+        ..page_request(SourcePageSelector::Newest, 60)
+    };
+    assert!(matches!(
+        source
+            .read_page(newest(), CancellationToken::new())
+            .await
+            .unwrap(),
+        SourcePageOutcome::ItemTooLarge { .. }
+    ));
+    let mut stream = source
+        .observe(
+            ObserveArguments {
+                target: fixture_target(),
+                timeout_seconds: 60,
+                max_events: 100,
+                max_bytes: 1024 * 1024,
+                after_sequence: None,
+                epoch: None,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        stream.next().await,
+        Some(SessionObservation::History {
+            record: OrderedRecord {
+                event: TranscriptEvent::TurnBaseline { .. },
+                ..
+            },
+            ..
+        })
+    ));
+    assert!(matches!(
+        stream.next().await,
+        Some(SessionObservation::SnapshotEnd(_))
+    ));
+    source.append_notice("later message".into()).unwrap();
+    assert!(
+        matches!(stream.next().await,Some(SessionObservation::Live{record:OrderedRecord{event:TranscriptEvent::SessionItem{item},..},..}) if item.as_str().contains("later message"))
+    );
+    let SourcePageOutcome::Page(page) = source
+        .read_page(newest(), CancellationToken::new())
+        .await
+        .unwrap()
+    else {
+        panic!("the smaller newest item must fit")
+    };
+    assert_eq!(page.items.len(), 1);
+    assert!(page.items[0].as_str().contains("later message"));
+    assert!(matches!(page.older, PageEdge::More { .. }));
 }

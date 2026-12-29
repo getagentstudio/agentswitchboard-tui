@@ -72,6 +72,16 @@ impl ResumeReport {
 
     /// Reports the command for `route` unless the terminal already has it.
     pub(crate) fn sync(&self, app: &App, route: &Route) {
+        let mapped;
+        let route = if let Route::Session { id } = route {
+            mapped = self
+                .transport
+                .real_id(id.as_str())
+                .map_or(Route::Home, |id| Route::Session { id: id.into() });
+            &mapped
+        } else {
+            route
+        };
         let machine_of = |id: &str| self.transport.session_machine(id);
         let Some(argv) = resume_command(route, self.workspace.as_deref(), machine_of) else {
             return;

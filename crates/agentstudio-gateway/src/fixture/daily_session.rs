@@ -3,7 +3,18 @@ use super::{Cursor, FixtureSessionSource, FixtureUpdate, SessionSourceError, Val
 use agentstudio_gateway_contract::observation_records::{
     QueuePauseReason, TranscriptEvent, TurnActivity, WaitingPromptState, WaitingPromptSummary,
 };
+use agentstudio_gateway_core::remote::link_follow_observations::saved_signal;
 use std::num::NonZeroU32;
+use switchboard_session_payloads::{SessionEventPayload, TurnState};
+
+fn turn_signal(id: &str, state: TurnState) -> Result<TranscriptEvent, SessionSourceError> {
+    saved_signal(SessionEventPayload::TurnChanged {
+        turn_id: id.parse().map_err(|_| SessionSourceError::Unavailable)?,
+        state,
+        outcome: None,
+    })
+    .ok_or(SessionSourceError::Unavailable)
+}
 
 #[derive(Default)]
 pub(super) struct DailySession {
@@ -18,14 +29,8 @@ impl DailySession {
         &mut self,
         source: &FixtureSessionSource,
     ) -> Result<(), SessionSourceError> {
-        if let Some(turn_id) = self.turn.take() {
-            source.append_event(
-                1,
-                TranscriptEvent::TurnActivity {
-                    turn_id,
-                    activity: TurnActivity::Ended,
-                },
-            )?;
+        if let Some(id) = self.turn.take() {
+            source.append_event(1, turn_signal(&id, TurnState::Ended)?)?;
         }
         Ok(())
     }
@@ -110,6 +115,15 @@ impl FixtureSessionSource {
             .map(|(i, (id, p))| {
                 Ok(WaitingPromptSummary {
                     entry_id: id.clone(),
+                    reason: match paused {
+                        Some(QueuePauseReason::Restart) => Some("restarted".into()),
+                        Some(QueuePauseReason::UserInterrupt) => Some("stopped".into()),
+                        Some(QueuePauseReason::AuthorityUnavailable) => {
+                            Some("centralUnavailable".into())
+                        }
+                        Some(QueuePauseReason::Unspecified) => None,
+                        None => Some("turnRunning".into()),
+                    },
                     version: NonZeroU32::new(p.version).ok_or(SessionSourceError::Unavailable)?,
                     order: NonZeroU32::try_from(
                         u32::try_from(i + 1).map_err(|_| SessionSourceError::Unavailable)?,
@@ -124,19 +138,56 @@ impl FixtureSessionSource {
                 })
             })
             .collect::<Result<Vec<_>, SessionSourceError>>()?;
-        self.append_event(1, TranscriptEvent::QueueSnapshot { entries, paused })
+        self.append_event(
+            1,
+            TranscriptEvent::QueueSnapshot {
+                entries,
+                paused,
+                unreadable_waiting: None,
+            },
+        )
+    }
+
+    pub(in crate::fixture) fn finish_scripted_prompt(&self) -> Result<(), SessionSourceError> {
+        let mut daily = self.daily()?;
+        let session = daily.as_mut().ok_or(SessionSourceError::Unavailable)?;
+        let turn = session.turn.take().ok_or(SessionSourceError::Unavailable)?;
+        self.append_event(1, turn_signal(&turn, TurnState::Ended)?)?;
+        Ok(())
+    }
+
+    pub(in crate::fixture) fn publish_signal(
+        &self,
+        payload: SessionEventPayload,
+    ) -> Result<(), SessionSourceError> {
+        let event = saved_signal(payload).ok_or(SessionSourceError::Unavailable)?;
+        let mut daily = self.daily()?;
+        if let Some(session) = daily.as_mut() {
+            match &event {
+                TranscriptEvent::TurnActivity {
+                    turn_id,
+                    activity: TurnActivity::Running,
+                } => session.turn = Some(turn_id.clone()),
+                TranscriptEvent::TurnActivity {
+                    turn_id,
+                    activity: TurnActivity::Ended,
+                }
+                | TranscriptEvent::TurnEnded { turn_id, .. }
+                    if session.turn.as_ref() == Some(turn_id) =>
+                {
+                    session.turn = None
+                }
+                _ => {}
+            }
+        }
+        self.append_event(1, event)?;
+        Ok(())
     }
 
     pub(super) fn start_daily_turn(&self, id: &str) -> Result<(), SessionSourceError> {
         if let Some(session) = self.daily()?.as_mut() {
             session.turn = Some(id.into());
-            self.append_event(
-                1,
-                TranscriptEvent::TurnActivity {
-                    turn_id: id.into(),
-                    activity: TurnActivity::Running,
-                },
-            )?;
+            self.append_event(1, turn_signal(id, TurnState::Running)?)?;
         }
         Ok(())
     }
@@ -165,23 +216,11 @@ impl FixtureSessionSource {
             .is_empty()
         {
             return Ok(false);
-        } else if let Some(turn_id) = session.turn.take() {
-            self.append_event(
-                1,
-                TranscriptEvent::TurnActivity {
-                    turn_id,
-                    activity: TurnActivity::Ended,
-                },
-            )?;
+        } else if let Some(previous) = session.turn.take() {
+            self.append_event(1, turn_signal(&previous, TurnState::Ended)?)?;
             let next = "01900000-0000-7000-8000-000000000099";
             session.turn = Some(next.into());
-            self.append_event(
-                1,
-                TranscriptEvent::TurnActivity {
-                    turn_id: next.into(),
-                    activity: TurnActivity::Running,
-                },
-            )?;
+            self.append_event(1, turn_signal(next, TurnState::Running)?)?;
         } else {
             return Ok(false);
         }
@@ -201,13 +240,8 @@ impl FixtureSessionSource {
             return self.refuse_fixture("turnChanged");
         }
         let turn_id = session.turn.take().ok_or(SessionSourceError::Unavailable)?;
-        let cursor = self.append_event(
-            1,
-            TranscriptEvent::TurnActivity {
-                turn_id: turn_id.clone(),
-                activity: TurnActivity::Ended,
-            },
-        )?;
+        let cursor = self.append_event(1, TranscriptEvent::ReceiptStep)?;
+        self.append_event(1, turn_signal(&turn_id, TurnState::Interrupted)?)?;
         session.pause = Some(QueuePauseReason::UserInterrupt);
         drop(daily);
         self.publish_queue()?;
@@ -282,5 +316,38 @@ impl FixtureSessionSource {
             cursor,
             json!({"kind":"refused","reason":reason,"eventNumber":cursor.sequence}),
         ))
+    }
+}
+
+#[cfg(test)]
+#[path = "daily_session_test.rs"]
+mod tests;
+
+impl FixtureSessionSource {
+    pub(in crate::fixture) async fn fixture_activity(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+    ) -> agentstudio_gateway_contract::session_activity::Activity {
+        use agentstudio_gateway_contract::session_activity::Activity;
+        use agentstudio_gateway_core::approvals::session_approval_source::SessionApprovalSource;
+        let Ok(chat) = self.session_named(target) else {
+            return Activity::Unknown;
+        };
+        let Ok(turn) = chat
+            .daily()
+            .map(|daily| daily.as_ref().and_then(|s| s.turn.clone()))
+        else {
+            return Activity::Unknown;
+        };
+        let Some(turn_id) = turn else {
+            return Activity::Idle;
+        };
+        let Ok(requests) = self.scripted_approvals.list_waiting_approvals(target).await else {
+            return Activity::Unknown;
+        };
+        Activity::Running {
+            turn_id,
+            waiting: u8::try_from(requests.len().min(99)).ok(),
+        }
     }
 }

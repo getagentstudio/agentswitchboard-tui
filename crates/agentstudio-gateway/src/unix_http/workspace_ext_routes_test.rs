@@ -7,10 +7,7 @@ use agentstudio_gateway_contract::session_contract::{
 };
 use agentstudio_gateway_contract::{
     local_gateway_wire::{EnvelopeCode, RequestId},
-    session_commands_ext_wire::{
-        SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-        SessionCreateReply, SessionFsFindArguments, SessionFsFindReply,
-    },
+    session_commands_ext_wire::{ClientTool, SessionCreateArguments, SessionCreateReply},
 };
 use agentstudio_gateway_core::{
     service::{GatewayService, GatewayToolCall},
@@ -70,7 +67,7 @@ use crate::fixture::{
     fixture_session_source::{FixtureSessionSource, fixture_target},
     fixture_workspace_ext::FixtureWorkspaceExt,
 };
-use agentstudio_gateway_contract::session_commands_ext_wire::{SessionFsEntry, SessionFsEntryType};
+
 use futures_util::future::BoxFuture;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -108,15 +105,15 @@ async fn missing_extension_never_reports_support_or_local_files() {
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(cap["status"], "unavailable");
+    assert_eq!(cap["kind"], "unavailable");
     let (_, files) = call(
-        "session_fs_find",
-        json!({"target":fixture_target(),"query":"","limit":40}),
+        "session_files_find",
+        json!({"target":fixture_target(),"kind":"any","query":"","limit":40}),
         None,
         false,
     )
     .await;
-    assert_eq!(files["reason"], "capabilityUnavailable");
+    assert_eq!(files["kind"], "unavailable");
 }
 
 #[tokio::test]
@@ -135,7 +132,8 @@ async fn scope_and_driver_override_an_extensions_claim() {
             enabled,
         )
         .await;
-        assert_eq!(reply["capabilities"]["supportsStructuredStaging"], enabled);
+        assert_eq!(reply["can"]["attach"]["yes"], true);
+        assert!(reply.get("supportsStructuredStaging").is_none());
     }
     target.endpoint.endpoint_id = "other".into();
     assert_eq!(
@@ -151,8 +149,8 @@ async fn scope_and_driver_override_an_extensions_claim() {
     );
     assert_eq!(
         call(
-            "session_fs_find",
-            json!({"target":target,"limit":1,"query":""}),
+            "session_files_find",
+            json!({"target":target,"limit":1,"kind":"any","query":""}),
             Some(&fixture),
             true
         )
@@ -167,6 +165,7 @@ fn valid_create_arguments() -> Value {
         "operationId": "01938a3e-7c2d-7a11-8b22-334455667742",
         "targetMachineId": "01938a3e-7c2d-7a11-8b22-334455667741",
         "endpoint": fixture_target().endpoint,
+        "workspaceId":"01938a3e-7c2d-7a11-8b22-334455667755",
         "agentProgram": "claude",
         "workingDirectory": "/workspace/demo",
         "access": "writeRestricted",
@@ -218,14 +217,18 @@ async fn file_queries_count_bytes_and_bound_results() {
         ("é".repeat(129), 1, "invalidArguments"),
         ("\0".into(), 1, "invalidArguments"),
     ] {
-        let (_, answer) = call(
-            "session_fs_find",
-            json!({"target":fixture_target(),"query":query,"limit":limit}),
+        let (status, answer) = call(
+            "session_files_find",
+            json!({"target":fixture_target(),"kind":"any","query":query,"limit":limit}),
             None,
             false,
         )
         .await;
-        assert_eq!(answer["reason"], expected);
+        if expected == "invalidArguments" {
+            assert_eq!(status, 400);
+        } else {
+            assert_eq!(answer["kind"], "unavailable");
+        }
     }
 }
 
@@ -239,6 +242,15 @@ enum InvalidReply {
 }
 
 impl SessionWorkspaceExtSource for InvalidReply {
+    fn start_machine(&self) -> Option<workspace_ids::MachineId> {
+        valid_create_arguments()["targetMachineId"]
+            .as_str()?
+            .parse()
+            .ok()
+    }
+    fn admits_workspace(&self, _: &workspace_ids::MachineId, workspace: &str) -> bool {
+        workspace == "01938a3e-7c2d-7a11-8b22-334455667755"
+    }
     fn create_session(
         &self,
         args: SessionCreateArguments,
@@ -262,38 +274,28 @@ impl SessionWorkspaceExtSource for InvalidReply {
         })
     }
 
-    fn capabilities(
+    fn client_tool(
         &self,
-        _: SessionCapabilitiesArguments,
+        tool: ClientTool,
         _: CancellationToken,
-    ) -> BoxFuture<'_, SessionCapabilitiesReply> {
-        panic!("unexpected capabilities call")
-    }
-
-    fn fs_find(
-        &self,
-        args: SessionFsFindArguments,
-        _: CancellationToken,
-    ) -> BoxFuture<'_, SessionFsFindReply> {
-        let paths = match self {
-            Self::TooManyEntries => (0..=args.limit).map(|i| format!("src/{i}.rs")).collect(),
-            Self::ParentPath => vec!["../secret".to_owned()],
-            Self::ForeignTarget | Self::ForeignProvider | Self::WrongUuidVersion => {
-                panic!("unexpected search")
-            }
+    ) -> BoxFuture<'_, Result<Value, SessionSourceError>> {
+        if matches!(
+            tool,
+            ClientTool::SessionAttachmentBegin { .. } | ClientTool::SessionStartOptions { .. }
+        ) {
+            return Box::pin(async { Ok(json!({"forwarded":true})) });
+        }
+        let ClientTool::SessionFilesFind { limit, .. } = tool else {
+            panic!("expected files")
         };
-        Box::pin(async move {
-            SessionFsFindReply::Ready {
-                entries: paths
-                    .into_iter()
-                    .map(|path| SessionFsEntry {
-                        path,
-                        entry_type: SessionFsEntryType::File,
-                    })
-                    .collect(),
-                truncated: false,
-            }
-        })
+        let entries = match self {
+            Self::TooManyEntries => (0..=limit)
+                .map(|i| json!({"path":format!("src/{i}"),"kind":"file"}))
+                .collect::<Vec<_>>(),
+            Self::ParentPath => vec![json!({"path":"../secret","kind":"file"})],
+            _ => panic!("unexpected search"),
+        };
+        Box::pin(async move { Ok(json!({"entries":entries,"truncated":false})) })
     }
 }
 
@@ -346,10 +348,10 @@ async fn created_session_must_match_both_endpoints_and_have_a_v7_central_id() {
 #[tokio::test]
 async fn file_search_rejects_excess_entries_and_parent_paths_in_source_replies() {
     let scope = GatewayScope::Endpoint(fixture_target().endpoint);
-    let args = json!({"target":fixture_target(),"query":"","limit":1}).to_string();
+    let args = json!({"target":fixture_target(),"kind":"any","query":"","limit":1}).to_string();
     for source in [InvalidReply::TooManyEntries, InvalidReply::ParentPath] {
         let response = answer_workspace_tool(
-            "session_fs_find",
+            "session_files_find",
             &args,
             &scope,
             Some(&source),
@@ -378,19 +380,20 @@ async fn creating_from_the_second_catalog_registers_a_searchable_session() {
         true,
     )
     .await;
-    let create = &catalog["capabilities"]["createTarget"];
-    let arguments = json!({
-        "operationId":"01938a3e-7c2d-7a11-8b22-334455667742",
-        "targetMachineId":create["targetMachineId"],
-        "workspaceId":create["workspaceId"],
-        "endpoint":create["endpoint"],
-        "agentProgram":create["agentProgram"],
-        "workingDirectory":create["defaultWorkingDirectory"],
-        "access":create["defaultAccess"],
-        "mode":create["defaultMode"],
-        "workRoots":[],
-        "delegate":false,
-    });
+    let row = fixture
+        .list_sessions(None)
+        .sessions
+        .into_iter()
+        .find(|r| r.session_id == target.session_id)
+        .unwrap();
+    let (_, options) = call(
+        "session_start_options",
+        json!({"endpoint":target.endpoint,"workspaceId":row.workspace_id}),
+        Some(&fixture),
+        true,
+    )
+    .await;
+    let arguments = json!({"operationId":"01938a3e-7c2d-7a11-8b22-334455667742","targetMachineId":row.machine_id,"workspaceId":row.workspace_id,"endpoint":options["agents"][0]["endpoint"],"agentProgram":catalog["agentProgram"],"workingDirectory":catalog["workingDirectory"],"access":"writeRestricted","mode":catalog["current"]["mode"],"workRoots":[],"delegate":false});
     let (status, created) = call("session_create", arguments, Some(&fixture), true).await;
     assert_eq!(status, 200);
     assert_eq!(created["status"], "created");
@@ -404,18 +407,162 @@ async fn creating_from_the_second_catalog_registers_a_searchable_session() {
     )
     .await;
     assert_eq!(
-        child_catalog["capabilities"]["createTarget"]["workspaceId"],
+        fixture
+            .list_sessions(None)
+            .sessions
+            .into_iter()
+            .find(|r| r.session_id == child["sessionId"].as_str().unwrap())
+            .unwrap()
+            .workspace_id
+            .unwrap(),
         "01938a3e-7c2d-7a11-8b22-334455667756"
     );
+    assert_eq!(
+        child_catalog["workingDirectory"],
+        catalog["workingDirectory"]
+    );
     let (_, answer) = call(
-        "session_fs_find",
-        json!({"target":child,"query":"main","limit":1}),
+        "session_files_find",
+        json!({"target":child,"kind":"any","query":"main","limit":1}),
         Some(&fixture),
         true,
     )
     .await;
     assert_eq!(
         answer,
-        json!({"status":"ready","entries":[{"path":"src/main.rs","entryType":"file"}],"truncated":false})
+        json!({"entries":[{"path":"src/main.rs","kind":"file"}],"truncated":false})
     );
 }
+
+#[cfg(feature = "staged-authority")]
+#[tokio::test]
+async fn start_scope_is_checked_before_the_central_call() {
+    use crate::remote::{
+        central_person_link::{
+            LINK_SUBPROTOCOL,
+            tests::{AfterReply, FakePersonCentral, MACHINE, answers, bounded},
+        },
+        person_link_session_create::LinkWorkspaceExtSource,
+    };
+    use crate::session::gateway_scope::MachineScope;
+    use agentstudio_link_quiche::ManualLinkClock;
+    use central_link_protocol::CentralCall;
+    let central = FakePersonCentral::start(
+        answers(10000, None),
+        Some(LINK_SUBPROTOCOL),
+        AfterReply::KeepOpen,
+    )
+    .await;
+    let clock = Arc::new(ManualLinkClock::at_unix_ms(1));
+    let client = Arc::new(crate::desktop_central_transport::desktop_client(
+        central.settings(),
+        clock.clone(),
+    ));
+    let machine: workspace_ids::MachineId = MACHINE.parse().unwrap();
+    bounded(
+        "issue ticket",
+        client.issue_machine_capability_ticket(machine.clone(), None),
+    )
+    .await
+    .unwrap();
+    let other = "01938a3e-7c2d-7a11-8b22-334455667742";
+    let endpoint = fixture_target().endpoint;
+    let service = endpoint.service_id.clone();
+    let endpoints = std::collections::BTreeSet::from([endpoint.endpoint_id.clone()]);
+    let multi = GatewayScope::multi_machine(std::collections::BTreeMap::from([
+        (
+            machine.clone(),
+            MachineScope {
+                service_id: service.clone(),
+                endpoints: endpoints.clone(),
+            },
+        ),
+        (
+            other.parse().unwrap(),
+            MachineScope {
+                service_id: other.into(),
+                endpoints: endpoints.clone(),
+            },
+        ),
+    ]))
+    .unwrap();
+    let single = GatewayScope::Single(fixture_target());
+    let scopes = [
+        single.clone(),
+        GatewayScope::Endpoint(endpoint),
+        GatewayScope::machine(service, endpoints).unwrap(),
+        multi,
+    ];
+    let dispatch = |scope, args: Value| {
+        let service = GatewayService::new(
+            CapabilitySource { structured: true },
+            scope,
+            ReadLimits::CANDIDATE,
+            clock.clone(),
+        )
+        .with_workspace_ext_source(LinkWorkspaceExtSource(client.clone(), machine.clone()));
+        async move {
+            let raw = args.to_string();
+            let request = GatewayToolCall {
+                id: RequestId::Integer(1),
+                tool_name: "session_create".into(),
+                raw_request_bytes: raw.len(),
+                raw_arguments: serde_json::value::RawValue::from_string(raw).unwrap(),
+                accepts_event_stream: false,
+            };
+            into_http(
+                service
+                    .dispatch_tool_call(request, CancellationToken::new())
+                    .await,
+            )
+        }
+    };
+    let creates = || {
+        central
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, CentralCall::CreateSession(_)))
+            .count()
+    };
+    for scope in &scopes {
+        for (field, value) in [
+            ("targetMachineId", json!(other)),
+            ("workspaceId", json!(other)),
+            ("workspaceId", Value::Null),
+        ] {
+            let mut args = valid_create_arguments();
+            args[field] = value;
+            assert_envelope(
+                dispatch(scope.clone(), args).await,
+                403,
+                EnvelopeCode::ScopeDenied,
+            )
+            .await;
+        }
+    }
+    assert_envelope(
+        dispatch(single, valid_create_arguments()).await,
+        403,
+        EnvelopeCode::ScopeDenied,
+    )
+    .await;
+    assert_eq!(creates(), 0);
+    for scope in scopes.iter().skip(1) {
+        let response = bounded("start", dispatch(scope.clone(), valid_create_arguments())).await;
+        assert_eq!(response.status(), 200);
+    }
+    assert_eq!(creates(), 3);
+    clock.advance(std::time::Duration::from_secs(10));
+    for scope in scopes {
+        assert_envelope(
+            dispatch(scope, valid_create_arguments()).await,
+            403,
+            EnvelopeCode::ScopeDenied,
+        )
+        .await;
+    }
+    assert_eq!(creates(), 3);
+}
+
+#[path = "client_admission_test.rs"]
+mod client_admission;

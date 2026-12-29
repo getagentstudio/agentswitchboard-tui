@@ -200,6 +200,9 @@ fn ended<T>(outcome: Result<T, SourceReadError>) -> Ended {
         Ok(_) => Ended::Answered,
         Err(SourceReadError::Source(SessionSourceError::Denied)) => Ended::Denied,
         Err(SourceReadError::Source(SessionSourceError::Unavailable)) => Ended::Unavailable,
+        Err(SourceReadError::Source(SessionSourceError::RouterUnreachable)) => {
+            panic!("no Router failure was reported")
+        }
         Err(SourceReadError::Cancelled) => panic!("nothing was cancelled"),
     }
 }

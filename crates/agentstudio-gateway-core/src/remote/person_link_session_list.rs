@@ -56,6 +56,7 @@ pub struct PersonLinkSessionList<T: CentralEndpointTarget = PersonLinkUrl> {
     routes: Box<dyn SessionEndpointResolver>,
     machine_id: workspace_ids::MachineId,
     listed_machines: ListedMachines,
+    local: bool,
     clock: Arc<dyn LinkClock>,
 }
 
@@ -112,8 +113,15 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             routes: Box::new(routes),
             machine_id,
             listed_machines: ListedMachines::Own,
+            local: true,
             clock,
         }
+    }
+
+    /// A static remote peer carries no evidence of a local enrollment.
+    pub fn remote_peer(mut self) -> Self {
+        self.local = false;
+        self
     }
 
     /// Lists the sessions of every machine `routes` serves. Only `local_machine_id`'s are
@@ -166,6 +174,9 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 result = self.client.list_person_sessions_after(title_contains.clone(), cursor) => result,
             };
             let page = page_result.map_err(|error| match error {
+                PersonLinkError::Credential(
+                    super::person_link_settings::CredentialAcquisitionError::LoginRequired,
+                ) => CentralListError::Refused("login-required"),
                 PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
                 other => CentralListError::Unreachable(other.to_string()),
             })?;
@@ -202,13 +213,51 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 complete,
             ),
         }
+        use agentstudio_gateway_contract::session_list_wire::{ListedMachine, ListedWorkspace};
+        let mut ids = std::collections::BTreeSet::new();
+        let machines = self
+            .routes
+            .directory(&self.machine_id)
+            .into_iter()
+            .filter(|(id, _)| self.keeps_machine(id))
+            .map(|(id, endpoints)| {
+                ids.extend(
+                    self.client
+                        .active_workspaces(&id)
+                        .into_iter()
+                        .map(|workspace| (id.to_string(), workspace)),
+                );
+                ListedMachine {
+                    machine_id: id.to_string(),
+                    this_mac: self.local && id == self.machine_id,
+                    reachable: false,
+                    endpoints,
+                    label: None,
+                }
+            })
+            .collect::<Vec<_>>();
+        let workspaces = ids
+            .into_iter()
+            .map(|(machine_id, workspace_id)| ListedWorkspace {
+                machine_id: Some(machine_id),
+                workspace_id,
+                name: None,
+            })
+            .collect();
         Ok(SessionListReply {
+            workspaces: (!machines.is_empty()).then_some(workspaces),
+            machines: (!machines.is_empty()).then_some(machines),
             workspace_filter_applied: None,
             partial: !reached_end,
             sessions: collected
                 .iter()
                 .map(|summary| {
-                    Self::listed_session(self.routes.as_ref(), &self.machine_id, summary)
+                    let mut row =
+                        Self::listed_session(self.routes.as_ref(), &self.machine_id, summary);
+                    if !self.local {
+                        row.machine_label = None;
+                    }
+                    row
                 })
                 .collect(),
         })

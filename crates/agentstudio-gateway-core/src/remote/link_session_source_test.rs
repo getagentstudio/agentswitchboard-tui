@@ -298,7 +298,10 @@ async fn an_observation_is_the_newest_page_then_the_follow_after_its_cut() {
             _ => "other",
         })
         .collect();
-    assert_eq!(kinds, ["history", "cut", "live", "piece", "startAgain"]);
+    assert_eq!(
+        kinds,
+        ["history", "history", "cut", "live", "piece", "startAgain"]
+    );
 }
 
 #[tokio::test]

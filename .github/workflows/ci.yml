@@ -11,24 +11,49 @@ permissions:
 env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
-  CARGO_INCREMENTAL: "0"
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # Both Rust jobs default to GitHub Free ubuntu-latest. External fork PRs always use it.
-  # For Blacksmith Free, set the repo or org variable TUI_RUST_RUNNER to
-  # blacksmith-4vcpu-ubuntu-2404 or blacksmith-8vcpu-ubuntu-2404.
+  plan:
+    name: Select CI plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+      run_rust_checks: ${{ steps.select.outputs.run_rust_checks }}
+      run_rust_tests: ${{ steps.select.outputs.run_rust_tests }}
+      run_typescript: ${{ steps.select.outputs.run_typescript }}
+      run_rust_ui: ${{ steps.select.outputs.run_rust_ui }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - id: select
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_DIFF_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bun run scripts/tooling/select-ci-plan.ts
+
   rust-checks:
+    needs: plan
+    if: needs.plan.outputs.run_rust_checks == 'true'
+    timeout-minutes: 30
     name: Rust fmt, clippy, iOS, cycles and deny
     runs-on: >-
       ${{
         (github.event_name == 'pull_request' &&
          github.event.pull_request.head.repo.full_name != github.repository)
         && 'ubuntu-latest'
-        || vars.TUI_RUST_RUNNER
+        || vars.TUI_RUST_CHECKS_RUNNER
         || 'ubuntu-latest'
       }}
     steps:
@@ -39,39 +64,43 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: aarch64-apple-ios
-      - uses: Swatinem/rust-cache@v2
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
-          shared-key: "ci-rust"
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          cache-on-failure: false
+          backend: github
+          version: "2.6.1"
+          toolchain: "1.98.1"
+          cache-key-suffix: rust-checks
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest,cargo-deny,cargo-modules@0.28.0
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: mbx clippy --workspace --all-targets --locked -- -D warnings
       - name: Portable core iOS compile and clippy check
         run: |
-          cargo check --locked -p agentstudio-link-core -p agentstudio-gateway-core -p agstui-projection -p agstui-driving-core --target aarch64-apple-ios
-          cargo clippy --locked -p agentstudio-link-core -p agentstudio-gateway-core -p agstui-projection -p agstui-driving-core --target aarch64-apple-ios -- -D warnings
+          mbx check --locked -p agentstudio-link-core -p agentstudio-gateway-core -p agstui-projection -p agstui-driving-core --target aarch64-apple-ios
+          mbx clippy --locked -p agentstudio-link-core -p agentstudio-gateway-core -p agstui-projection -p agstui-driving-core --target aarch64-apple-ios -- -D warnings
       - name: Clippy for link test support
-        run: cargo clippy -p agentstudio-link-quiche --features test-support --all-targets --locked -- -D warnings
+        run: mbx clippy -p agentstudio-link-quiche --features test-support --all-targets --locked -- -D warnings
       - name: Clippy for staged daemon and gateway
         run: |
-          cargo clippy -p agentstudio-daemon --features staged-bearer-file --all-targets --locked -- -D warnings
-          cargo clippy -p agentstudio-gateway --features staged-bearer-file --all-targets --locked -- -D warnings
+          mbx clippy -p agentstudio-daemon --features staged-bearer-file --all-targets --locked -- -D warnings
+          mbx clippy -p agentstudio-gateway --features staged-bearer-file --all-targets --locked -- -D warnings
       - name: Clippy for broker fixtures
         run: |
           for crate in agentstudio-router-broker agentstudio-gateway agentstudio-daemon; do
-            cargo clippy -p "$crate" --features fixture-broker --all-targets --locked -- -D warnings
+            mbx clippy -p "$crate" --features fixture-broker --all-targets --locked -- -D warnings
           done
       - name: Module-cycle ratchet
-        run: cargo nextest run -p workspace-architecture-check --run-ignored only --locked
+        run: mbx nextest run -p workspace-architecture-check --run-ignored only --locked
       - name: Dependency policy
         run: cargo deny check
 
   rust-tests:
+    needs: plan
+    if: needs.plan.outputs.run_rust_tests == 'true'
+    timeout-minutes: 35
     name: Rust workspace and feature-gated tests
     runs-on: >-
       ${{
@@ -88,44 +117,48 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
           targets: aarch64-apple-ios
-      - uses: Swatinem/rust-cache@v2
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
-          shared-key: "ci-rust-tests"
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          cache-on-failure: false
+          backend: github
+          version: "2.6.1"
+          toolchain: "1.98.1"
+          cache-key-suffix: rust-tests
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
       - name: Preserve gateway variants for daemon process tests
         run: |
-          mkdir -p target/e2e-bins
-          cargo build --locked -p agentstudio-gateway --bin agentstudio-gateway --no-default-features
-          cp target/debug/agentstudio-gateway target/e2e-bins/default
-          cargo build --locked -p agentstudio-gateway --bin agentstudio-gateway --features staged-bearer-file
-          cp target/debug/agentstudio-gateway target/e2e-bins/staged
-          cargo build --locked -p agentstudio-gateway --bin agentstudio-gateway --features fixture-gateway
-          cp target/debug/agentstudio-gateway target/e2e-bins/fixture
-          echo "AGENTSTUDIO_GATEWAY_DEFAULT_BIN=$GITHUB_WORKSPACE/target/e2e-bins/default" >> "$GITHUB_ENV"
-          echo "AGENTSTUDIO_GATEWAY_STAGED_BIN=$GITHUB_WORKSPACE/target/e2e-bins/staged" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/e2e-bins"
+          mbx build --locked -p agentstudio-gateway --bin agentstudio-gateway --no-default-features
+          cp target/debug/agentstudio-gateway "$RUNNER_TEMP/e2e-bins/default"
+          mbx build --locked -p agentstudio-gateway --bin agentstudio-gateway --features staged-bearer-file
+          cp target/debug/agentstudio-gateway "$RUNNER_TEMP/e2e-bins/staged"
+          mbx build --locked -p agentstudio-gateway --bin agentstudio-gateway --features fixture-gateway
+          cp target/debug/agentstudio-gateway "$RUNNER_TEMP/e2e-bins/fixture"
+          echo "AGENTSTUDIO_GATEWAY_DEFAULT_BIN=$RUNNER_TEMP/e2e-bins/default" >> "$GITHUB_ENV"
+          echo "AGENTSTUDIO_GATEWAY_STAGED_BIN=$RUNNER_TEMP/e2e-bins/staged" >> "$GITHUB_ENV"
       - name: Workspace tests (includes source-file, layer, manifest and test-support checks)
-        run: cargo nextest run --workspace --locked
+        run: mbx nextest run --workspace --locked
       - name: Default gateway peer refusal
-        run: cargo nextest run -p agentstudio-gateway --no-default-features --locked --no-tests fail default_server_rejects_same_uid_before_http
+        run: mbx nextest run -p agentstudio-gateway --no-default-features --locked --no-tests fail default_server_rejects_same_uid_before_http
       - name: Link simulations and signed peer fixtures
-        run: cargo nextest run -p agentstudio-link-quiche --features test-support --locked
+        run: mbx nextest run -p agentstudio-link-quiche --features test-support --locked
       - name: Staged daemon/gateway and synthetic CLI journeys
         run: |
-          cargo nextest run -p agentstudio-daemon --features staged-bearer-file --locked
-          cargo nextest run -p agentstudio-gateway --features staged-bearer-file --locked
+          mbx nextest run -p agentstudio-daemon --features staged-bearer-file --locked
+          mbx nextest run -p agentstudio-gateway --features staged-bearer-file --locked
       - name: Broker protocol and socket fixtures
         run: |
           for crate in agentstudio-router-broker agentstudio-gateway agentstudio-daemon; do
-            cargo nextest run -p "$crate" --features fixture-broker --locked --no-tests fail
+            mbx nextest run -p "$crate" --features fixture-broker --locked --no-tests fail
           done
       - name: Release broker profile isolation
-        run: cargo nextest run --release --locked -p agentstudio-router-broker --no-tests fail
+        run: mbx nextest run --release --locked -p agentstudio-router-broker --no-tests fail
 
   typescript:
+    needs: plan
+    if: needs.plan.outputs.run_typescript == 'true'
+    timeout-minutes: 15
     name: Verification apparatus and review checks
     runs-on: ubuntu-latest
     steps:
@@ -155,6 +188,9 @@ jobs:
           pnpm --dir review run test
 
   rust-ui:
+    needs: plan
+    if: needs.plan.outputs.run_rust_ui == 'true'
+    timeout-minutes: 30
     name: Rust desktop adapter
     runs-on: ubuntu-latest
     steps:
@@ -164,13 +200,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
-          workspaces: ui-rs
-          shared-key: ci-rust-ui
+          backend: github
+          version: "2.6.1"
+          toolchain: "1.98.1"
+          working-directory: ui-rs
+          cache-key-suffix: rust-ui
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest,cargo-deny
+          tool: cargo-nextest,cargo-deny,cargo-modules@0.28.0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -179,11 +218,57 @@ jobs:
           bun run vendors/opencode/packages/cli-rs/script/opentui-native.ts --dest "$RUNNER_TEMP/opentui"
           echo "OPENTUI_LIB_DIR=$RUNNER_TEMP/opentui" >> "$GITHUB_ENV"
       - run: cargo fmt --manifest-path ui-rs/Cargo.toml --all -- --check
-      - run: cargo check --manifest-path ui-rs/Cargo.toml -p agstui-switchboard-plugin --locked
+      - run: mbx check -p agstui-switchboard-plugin --locked
+        working-directory: ui-rs
       - run: bun run scripts/tooling/verify-release-licenses.ts --mode ci
-      - run: cargo clippy --manifest-path ui-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
-      - run: cargo nextest run --manifest-path ui-rs/Cargo.toml --workspace --locked
+      - name: UI-only architecture policies and module cycles
+        if: needs.plan.outputs.mode == 'ui_only'
+        run: |
+          mbx nextest run -p workspace-architecture-check --locked
+          mbx nextest run -p workspace-architecture-check --run-ignored only --locked
+      - run: mbx clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: ui-rs
+      - run: mbx nextest run --workspace --locked --no-fail-fast
+        working-directory: ui-rs
       - name: UI dependency policy
         run: |
           awk '/^source = "git\+.*tree-sitter-hcl/ && !/#fad991865fee927dd1de5e172fb3f08ac674d914"$/ {exit 1}' ui-rs/Cargo.lock
           cargo deny --manifest-path ui-rs/Cargo.toml check
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [plan, rust-checks, rust-tests, typescript, rust-ui]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the plan and job results
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          RUN_RUST_CHECKS: ${{ needs.plan.outputs.run_rust_checks }}
+          RUN_RUST_TESTS: ${{ needs.plan.outputs.run_rust_tests }}
+          RUN_TYPESCRIPT: ${{ needs.plan.outputs.run_typescript }}
+          RUN_RUST_UI: ${{ needs.plan.outputs.run_rust_ui }}
+          RUST_CHECKS_RESULT: ${{ needs.rust-checks.result }}
+          RUST_TESTS_RESULT: ${{ needs.rust-tests.result }}
+          TYPESCRIPT_RESULT: ${{ needs.typescript.result }}
+          RUST_UI_RESULT: ${{ needs.rust-ui.result }}
+        run: |
+          set -euo pipefail
+          test "$PLAN_RESULT" = success
+          case "$MODE:$RUN_RUST_CHECKS:$RUN_RUST_TESTS:$RUN_TYPESCRIPT:$RUN_RUST_UI" in
+            docs:false:false:false:false|ts_only:false:false:true:false|ui_only:false:false:true:true|full:true:true:true:true) ;;
+            *) echo "Invalid CI plan" >&2; exit 1 ;;
+          esac
+
+          check_result() {
+            if [[ "$3" != success && ! ( "$2" == false && "$3" == skipped ) ]]; then
+              echo "$1 ended $3 (required=$2)" >&2
+              exit 1
+            fi
+          }
+          check_result rust-checks "$RUN_RUST_CHECKS" "$RUST_CHECKS_RESULT"
+          check_result rust-tests "$RUN_RUST_TESTS" "$RUST_TESTS_RESULT"
+          check_result typescript "$RUN_TYPESCRIPT" "$TYPESCRIPT_RESULT"
+          check_result rust-ui "$RUN_RUST_UI" "$RUST_UI_RESULT"

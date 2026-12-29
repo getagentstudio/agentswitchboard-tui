@@ -58,7 +58,14 @@ impl Conversation {
         } else {
             "[split]"
         };
-        let label = SanitizedText::short_id(session).unwrap_or_default();
+        let label = view
+            .read
+            .session(session)
+            .and_then(|chat| chat.info.title)
+            .filter(|title| !title.trim().is_empty())
+            .map(|title| SanitizedText::sanitize(&title).as_str().to_owned())
+            .or_else(|| SanitizedText::short_id(session))
+            .unwrap_or_default();
         let heading = format!("Side chat  /btw  {label}  {badge}");
         let mut history = Vec::new();
         if self.turns.is_empty() && !self.pending() {
@@ -85,11 +92,7 @@ impl Conversation {
             Progress::Failed(message) => history.push(line(format!("Error: {message}"))),
             Progress::Ready => {}
         }
-        let keys = if width >= 57 {
-            "[Enter] Send · [Ctrl+Y] Copy · [Ctrl+N] New · [Esc] Close"
-        } else {
-            "Enter send · ^Y copy · ^N new · Esc close"
-        };
+        let keys = "Enter send · Esc close";
         let heading = if heading.chars().count() <= width {
             heading
         } else {
@@ -105,6 +108,10 @@ impl Conversation {
             Node::input(&self.draft)
                 .placeholder("Ask a follow-up...")
                 .with_id(INPUT),
+            Node::row(vec![
+                crate::dialog_layout::tappable("side-copy", line("Copy  ")),
+                crate::dialog_layout::tappable("side-new", line("New")),
+            ]),
             grid.row("side-keys", keys, false),
         ])
         .with_id(PANEL)
@@ -151,6 +158,7 @@ impl SidePanel {
         let Some(target) = self.target(host) else {
             return Handled::Pass;
         };
+        self.handle.state().begin_action();
         self.handle.state().reset_interrupt();
         host.open_panel(OpenPanel::new(PANEL).session(target.session_id.clone()));
         host.focus(INPUT);
@@ -287,6 +295,20 @@ impl SidePanel {
             Event::Submit { node, text, .. } if node == INPUT => {
                 self.send(host, target, Some(text.clone()), true)
             }
+            _ if crate::dialog_layout::tapped(event) == Some("side-copy") => {
+                if let Some(turn) = self
+                    .chats
+                    .borrow()
+                    .get(&target)
+                    .and_then(|chat| chat.turns.last())
+                {
+                    host.copy(&turn.answer, Some(Action::command(COPIED)));
+                }
+            }
+            _ if crate::dialog_layout::tapped(event) == Some("side-new") => {
+                self.send(host, target, None, false);
+                host.focus(INPUT);
+            }
             Event::Key(key) => {
                 let editing = host.focused().node.as_deref() == Some(INPUT);
                 // A fullscreen layout after a store flush focuses the panel root.
@@ -306,20 +328,6 @@ impl SidePanel {
                     "down" => scroll(Scroll::By { rows: 1 }),
                     "pageup" => scroll(Scroll::Page { percent: -100 }),
                     "pagedown" => scroll(Scroll::Page { percent: 100 }),
-                    "ctrl+y" => {
-                        if let Some(turn) = self
-                            .chats
-                            .borrow()
-                            .get(&target)
-                            .and_then(|chat| chat.turns.last())
-                        {
-                            host.copy(&turn.answer, Some(Action::command(COPIED)));
-                        }
-                    }
-                    "ctrl+n" => {
-                        self.send(host, target, None, false);
-                        host.focus(INPUT);
-                    }
                     _ => return Handled::Pass,
                 }
             }
@@ -354,9 +362,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let view_panel = panel.clone();
     let mut controls = layer(
         LayerScope::Surface,
-        &[
-            "up", "down", "pageup", "pagedown", "tab", "escape", "ctrl+y", "ctrl+n",
-        ],
+        &["up", "down", "pageup", "pagedown", "tab", "escape"],
     );
     controls.any = true;
     setup.surface(

@@ -32,6 +32,7 @@ pub enum CommandKind {
     StageCancel,
     /// A read of a range of a large message body.
     BodyRange,
+    SettingsChange,
 }
 
 /// Where a command call goes in the upward order (R49): rank 1 first, then
@@ -56,7 +57,8 @@ impl CommandKind {
             | Self::StageBegin
             | Self::StageFinalize
             | Self::StageCancel
-            | Self::BodyRange => CommandPriority::Normal,
+            | Self::BodyRange
+            | Self::SettingsChange => CommandPriority::Normal,
             Self::StagePiece => CommandPriority::UploadPiece,
         }
     }
@@ -73,6 +75,7 @@ pub enum CommandCallKind {
     StageFinalize,
     StageCancel,
     BodyRange,
+    SettingsChange,
 }
 
 impl From<CommandCallKind> for CommandKind {
@@ -85,12 +88,13 @@ impl From<CommandCallKind> for CommandKind {
             CommandCallKind::StageFinalize => Self::StageFinalize,
             CommandCallKind::StageCancel => Self::StageCancel,
             CommandCallKind::BodyRange => Self::BodyRange,
+            CommandCallKind::SettingsChange => Self::SettingsChange,
         }
     }
 }
 
 /// Every call kind, in wire-code order.
-pub(crate) const COMMAND_CALL_KINDS: [CommandCallKind; 7] = [
+pub(crate) const COMMAND_CALL_KINDS: [CommandCallKind; 8] = [
     CommandCallKind::Submit,
     CommandCallKind::Interrupt,
     CommandCallKind::Status,
@@ -98,6 +102,7 @@ pub(crate) const COMMAND_CALL_KINDS: [CommandCallKind; 7] = [
     CommandCallKind::StageFinalize,
     CommandCallKind::StageCancel,
     CommandCallKind::BodyRange,
+    CommandCallKind::SettingsChange,
 ];
 
 /// The wire code of each call kind; the decoder reads it back.
@@ -110,6 +115,7 @@ pub(crate) fn command_call_kind_code(kind: CommandCallKind) -> u8 {
         CommandCallKind::StageFinalize => 5,
         CommandCallKind::StageCancel => 6,
         CommandCallKind::BodyRange => 7,
+        CommandCallKind::SettingsChange => 8,
     }
 }
 

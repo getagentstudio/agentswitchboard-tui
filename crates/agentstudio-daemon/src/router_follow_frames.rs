@@ -130,7 +130,7 @@ pub fn sort_frame(frame: &str) -> Option<SortedFrame> {
             };
             Some(SortedFrame::Saved { event, place })
         }
-        "openText" | "textAddition" | "baseline" => Some(SortedFrame::Piece),
+        "waitingListChanged" | "openText" | "textAddition" | "baseline" => Some(SortedFrame::Piece),
         "end" => Some(SortedFrame::End(follow_end(&head.end?))),
         _ => None,
     }

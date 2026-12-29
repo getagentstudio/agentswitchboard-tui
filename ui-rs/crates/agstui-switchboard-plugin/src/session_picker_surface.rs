@@ -6,7 +6,7 @@ use crate::{
 use agstui_driving_core::SessionListViewState;
 use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
-    Click, Command, Setup,
+    Click, Command, Setup, Toast, Variant,
     interact::{Event, Handled, LayerScope},
     v2::{Node, Place, Surface},
 };
@@ -46,6 +46,13 @@ fn session_row(session: &agentstudio_gateway_contract::session_list_wire::Listed
         .machine_label
         .as_deref()
         .map(display_text)
+        .map(|label| {
+            if label == "this-mac" {
+                "this Mac".into()
+            } else {
+                label
+            }
+        })
         .filter(|label| !label.is_empty())
         .unwrap_or_else(|| short_id(&session.machine_id));
     let state = match session.session_state.as_deref() {
@@ -60,6 +67,7 @@ struct Picker {
     show_archived: bool,
     cursor: Cursor,
     generation: Option<u64>,
+    painted: Vec<agentstudio_gateway_contract::session_list_wire::ListedSession>,
 }
 
 impl Picker {
@@ -97,8 +105,9 @@ impl Picker {
     }
 
     fn render(&mut self, screen: &ScreenSnapshot, grid: Grid<'_>) -> Node {
-        let mut rows = vec![grid.row("heading", "Sessions  F6", true)];
+        let mut rows = vec![grid.row("heading", "Sessions", true)];
         let mut keys = "Enter switch · Esc close".to_owned();
+        let mut archived_toggle = false;
         match &screen.sessions {
             SessionListViewState::Idle => {
                 rows.push(grid.row("idle", "Session list not loaded", false))
@@ -107,7 +116,7 @@ impl Picker {
                 rows.push(grid.row("loading", "Loading sessions...", false))
             }
             SessionListViewState::Error { message, .. } => {
-                let message = agstui_projection::SanitizedText::sanitize(message);
+                let message = agstui_projection::router_reason_words::request_reason(message);
                 let reason = if message.as_str().trim().is_empty() {
                     "Refresh failed"
                 } else {
@@ -142,30 +151,34 @@ impl Picker {
                 }
                 if *workspace_filter_applied == Some(true) || screen.filters.workspace_id.is_some()
                 {
+                    let workspace = screen.filters.workspace_id.as_deref().map_or_else(
+                        || "Workspace: scoped".to_owned(),
+                        |id| {
+                            crate::folder_dialog::workspace_label(
+                                id,
+                                screen.workspace_name.as_deref(),
+                            )
+                        },
+                    );
                     let label = match workspace_filter_applied {
-                        Some(false) => "Workspace not applied",
-                        Some(true) => "Workspace",
-                        None => "Workspace requested",
+                        Some(false) => format!("Workspace not applied: {workspace}"),
+                        Some(true) => workspace,
+                        None => format!("Workspace requested: {workspace}"),
                     };
-                    rows.push(grid.row(
-                        "workspace",
-                        &format!(
-                            "{label}: {}",
-                            screen.filters.workspace_id.as_deref().unwrap_or("scoped")
-                        ),
-                        false,
-                    ));
+                    rows.push(grid.row("workspace", &label, false));
                 }
                 let archived = sessions
                     .iter()
                     .filter(|s| s.session_state.as_deref() == Some("ended"))
                     .count();
+                archived_toggle = self.show_archived || archived != 0;
                 if self.show_archived {
-                    keys = "[a] Hide archived · Enter · Esc".into();
+                    keys = "Hide archived · Enter · Esc".into();
                 } else if archived != 0 {
-                    keys = format!("[a] Show archived ({archived}) · Enter · Esc");
+                    keys = format!("Show archived ({archived}) · Enter · Esc");
                 }
                 let sessions = self.visible(sessions).collect::<Vec<_>>();
+                self.painted = sessions.iter().copied().cloned().collect();
                 if sessions.is_empty() {
                     rows.push(grid.row("empty", "No sessions", false));
                 }
@@ -175,7 +188,12 @@ impl Picker {
                         let active = self.cursor.position == index;
                         let marker = if active { ">" } else { " " };
                         let name = session_row(session);
-                        let suffix = if session.session_state.as_deref() == Some("ended") {
+                        let label = crate::plugin_state::tab_mark(&screen.background, session)
+                            .map_or("", |m| m.label());
+                        let activity = format!(" · {label}");
+                        let suffix = if !label.is_empty() {
+                            activity.as_str()
+                        } else if session.session_state.as_deref() == Some("ended") {
                             " · ended"
                         } else {
                             ""
@@ -196,17 +214,26 @@ impl Picker {
                 }
             }
         }
-        rows.push(grid.row(
-            "keys",
+        let footer = grid.row(
+            "keys-text",
             match screen.sessions {
                 SessionListViewState::Error { .. } | SessionListViewState::Idle => {
-                    "[r] Refresh · Esc close"
+                    "Refresh · Esc close"
                 }
                 SessionListViewState::Loading { .. } => "Esc close",
                 SessionListViewState::Loaded { .. } => &keys,
             },
             false,
-        ));
+        );
+        rows.push(match screen.sessions {
+            SessionListViewState::Idle | SessionListViewState::Error { .. } => {
+                crate::dialog_layout::tappable("refresh-list", footer)
+            }
+            SessionListViewState::Loaded { .. } if archived_toggle => {
+                crate::dialog_layout::tappable("toggle-archived", footer)
+            }
+            _ => footer,
+        });
         Node::column(rows).with_id(NAME)
     }
 
@@ -222,32 +249,41 @@ impl Picker {
         if Some(*generation) != self.generation {
             return None;
         }
+        // An activity answer may reorder the list between painting and Enter.
+        let painted = self.painted.get(index)?;
         self.visible(sessions)
-            .nth(index)
+            .find(|row| *row == painted)
             .cloned()
             .map(PluginAction::Focus)
     }
 }
 
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
-    register_dialog(setup, NAME, "Switch session");
+    register_dialog(setup, NAME, "Chats");
     let picker = Rc::new(RefCell::new(Picker::default()));
     let clicked = picker.clone();
     let controls = handle.clone();
     setup.command(Command::new(OPEN_ROW), move |host, input| {
+        let stale = || {
+            host.toast(Toast::new(
+                Variant::Info,
+                "The session list changed. Choose again.",
+            ));
+            Handled::Consume
+        };
         let picker = clicked.borrow();
         let Some(generation) = picker.generation else {
-            return Handled::Pass;
+            return stale();
         };
         let prefix = format!("{generation}:{}:", picker.show_archived);
         let Some(index) = input
             .and_then(|s| s.strip_prefix(&prefix))
             .and_then(|s| s.parse().ok())
         else {
-            return Handled::Pass;
+            return stale();
         };
         let Some(action) = picker.selected(&controls.state().snapshot(), index) else {
-            return Handled::Pass;
+            return stale();
         };
         drop(picker);
         controls.state().send(action);
@@ -265,7 +301,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         .mounts()
         .layers(vec![layer(
             LayerScope::Surface,
-            &[NAVIGATION, &["enter", "r", "a"]].concat(),
+            &[NAVIGATION, &["enter"]].concat(),
         )])
         .on(move |host, event| {
             if let Event::Mount { mounted: true, .. } = event {
@@ -275,19 +311,20 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     .select_focused(&handle.state().snapshot());
                 return Handled::Pass;
             }
-            let Some(key) = key_name(event) else {
+            let Some(key) = crate::dialog_layout::tapped(event).or_else(|| key_name(event)) else {
                 return Handled::Pass;
             };
             match key {
-                "a" => {
+                "toggle-archived" => {
                     let mut picker = picker.borrow_mut();
                     picker.show_archived = !picker.show_archived;
                     picker.select_focused(&handle.state().snapshot());
                 }
-                "r" if matches!(
-                    handle.state().snapshot().sessions,
-                    SessionListViewState::Idle | SessionListViewState::Error { .. }
-                ) =>
+                "refresh-list"
+                    if matches!(
+                        handle.state().snapshot().sessions,
+                        SessionListViewState::Idle | SessionListViewState::Error { .. }
+                    ) =>
                 {
                     handle.state().send(PluginAction::RefreshSessions)
                 }
@@ -297,7 +334,12 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         .selected(&handle.state().snapshot(), picker.borrow().cursor.position);
                     if let Some(action) = action {
                         handle.state().send(action);
-                        close(host, NAME);
+                        return crate::dialog_layout::close_on_input(host, NAME, event);
+                    } else if !picker.borrow().painted.is_empty() {
+                        host.toast(Toast::new(
+                            Variant::Info,
+                            "The session list changed. Choose again.",
+                        ));
                     }
                 }
                 _ if picker.borrow_mut().cursor.navigate(key) => {}

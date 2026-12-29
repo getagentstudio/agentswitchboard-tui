@@ -78,18 +78,20 @@ impl Reader {
         self.pages().hold();
         let ending = case.draw(gen_case::integers::<u8>().max_value(3));
         let from_store = ending != 1;
-        let mut read: LocalBoxFuture<'static, bool> = if !from_store {
+        let loading_older = from_store && self.has_older() && case.draw(gen_case::booleans());
+        let mut read: LocalBoxFuture<'static, Result<bool, opencode_store::Error>> = if !from_store
+        {
             let transport = self.transport.clone();
             Box::pin(async move {
                 let path = "session/ses_demo/message?limit=60&order=asc";
-                send(&transport, path, None).await.status == 200
+                Ok(send(&transport, path, None).await.status == 200)
             })
-        } else if self.has_older() && case.draw(gen_case::booleans()) {
+        } else if loading_older {
             let read = self.data().message_load_more(&self.id, Default::default());
-            Box::pin(read.map(|result| result.is_ok()))
+            Box::pin(read.map(|result| result.map(|()| true)))
         } else {
             let read = self.data().message_window(&self.id, Window::First, None);
-            Box::pin(read.map(|result| result.is_ok()))
+            Box::pin(read.map(|result| result.map(|_| true)))
         };
         for _ in 0..100 {
             if poll!(&mut read).is_ready() {
@@ -107,7 +109,7 @@ impl Reader {
         match ending {
             0 => {
                 assert!(self.transport.open_session("ses_1").await);
-                assert!(!settled(&mut read).await);
+                assert!(settled(&mut read).await.is_err());
                 assert_eq!(self.counts().cancelled, before.cancelled + 1);
                 assert_eq!(self.counts().answered, before.answered);
                 self.pages().release();
@@ -128,7 +130,7 @@ impl Reader {
                 let mut opened =
                     Box::pin(SearchJump::NewestThroughHit(hit).open(&self.transport, &target));
                 assert!(poll!(&mut opened).is_pending());
-                assert!(!settled(&mut read).await);
+                assert!(settled(&mut read).await.is_err());
                 assert_eq!(self.counts().cancelled, before.cancelled + 1);
                 self.pages().release();
                 opened.await.unwrap();
@@ -152,7 +154,22 @@ impl Reader {
                 self.save(newest + 1);
                 reach.mark("changed between two reads");
                 self.pages().release();
-                assert!(settled(&mut read).await);
+                match settled(&mut read).await {
+                    Err(error) if loading_older => {
+                        // One fresh cut and eight older requests exhaust this call.
+                        // The next Page Up must still advance from the same boundary.
+                        assert!(
+                            matches!(
+                                &*error,
+                                adapter_api::error::Error::UnexpectedStatus { status: 409 }
+                            ),
+                            "{error:?}"
+                        );
+                        assert_eq!(self.counts().started - before.started, 9);
+                        self.page_up(reach).await;
+                    }
+                    result => assert!(result.unwrap()),
+                }
                 self.apply_events();
             }
         }
@@ -297,6 +314,84 @@ async fn refused_hit(case: TestCase, reach: &mut ReachTracker) {
     } else {
         "nothing arrived"
     });
+}
+
+#[tokio::test]
+async fn paging_forward_keeps_edits_to_the_visible_prefix() {
+    local(async {
+        let mut reader = Reader::opened(400, 0, 67).await;
+        for _ in 0..5 {
+            reader.older().await.unwrap();
+        }
+        assert!(
+            reader
+                .data()
+                .message_window(&reader.id, Window::Newer, None)
+                .await
+                .unwrap()
+        );
+        reader.reads_end().await;
+        reader.data().message_sync(&reader.id).await.unwrap();
+        reader.apply_events();
+        reader.reads_end().await;
+        let visible = reader.shown();
+        assert_eq!(visible.first(), Some(&1));
+        reader.save(1);
+        assert_eq!(reader.shown(), visible);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_older_page_still_on_screen_receives_edits_after_the_tail_moves() {
+    local(async {
+        let mut reader = Reader::opened(400, 0, 67).await;
+        for _ in 0..5 {
+            reader.older().await.unwrap();
+        }
+        // The store drops the newest whole page to protect the older viewport.
+        let visible = (1..=333).collect::<Vec<_>>();
+        assert_eq!(reader.shown(), visible);
+        reader.save(401);
+        assert_eq!(reader.shown(), visible);
+        reader.save(1);
+        assert_eq!(reader.shown(), visible);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_short_home_page_keeps_receiving_edits_after_paging_to_the_start() {
+    local(async {
+        let mut reader = Reader::opened(59, 0, 30).await;
+        reader.older().await.unwrap();
+        assert_eq!(reader.first().await, Ok(true));
+        reader.reads_end().await;
+        assert_eq!(reader.shown().first(), Some(&1));
+        reader.save(1);
+        assert_eq!(reader.shown().first(), Some(&1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_search_hit_still_on_screen_receives_edits_after_the_tail_moves() {
+    local(async {
+        let mut reader = Reader::opened(400, 0, 1).await;
+        let hit = reader.pages().hit(1);
+        reader
+            .bridge
+            .jump(SearchJump::NewestThroughHit(hit))
+            .await
+            .unwrap();
+        reader.apply_events();
+        assert_eq!(reader.shown().first(), Some(&1));
+        reader.save(401);
+        assert_eq!(reader.shown().last(), Some(&401));
+        reader.save(1);
+        assert_eq!(reader.shown().first(), Some(&1));
+    })
+    .await;
 }
 
 fn campaign(

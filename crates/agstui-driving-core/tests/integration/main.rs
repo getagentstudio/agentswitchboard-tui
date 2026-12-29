@@ -8,8 +8,7 @@ use agentstudio_gateway_contract::session_command_wire::{
     SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-    SessionCreateReply,
+    SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
 };
 use agentstudio_gateway_contract::session_contract::{EndpointRef, SessionRef};
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
@@ -59,6 +58,8 @@ impl GatewayBackendPort for DelayedBackend {
         _args: SessionListArguments,
     ) -> BoxFuture<'_, Result<SessionListReply, BackendError>> {
         self.respond(SessionListReply {
+            machines: None,
+            workspaces: None,
             sessions: vec![],
             partial: true,
             workspace_filter_applied: Some(true),
@@ -142,7 +143,7 @@ impl GatewayBackendPort for DelayedBackend {
     fn session_capabilities(
         &self,
         _args: SessionCapabilitiesArguments,
-    ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
+    ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
         Box::pin(std::future::pending())
     }
 }
@@ -217,6 +218,8 @@ fn twenty_second_refresh_completes_but_a_stall_expires_at_twenty_five() {
             assert_eq!(
                 at_boundary(&clock, call, *budget, 20),
                 Poll::Ready(Ok(SessionListReply {
+                    machines: None,
+                    workspaces: None,
                     sessions: vec![],
                     partial: true,
                     workspace_filter_applied: Some(true)

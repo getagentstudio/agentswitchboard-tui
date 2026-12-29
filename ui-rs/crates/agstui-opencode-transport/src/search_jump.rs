@@ -27,6 +27,11 @@ pub enum JumpRefusal {
     Expired,
     #[error("This match could not be opened")]
     Unavailable,
+    #[error(
+        "{}",
+        agstui_projection::router_reason_words::ARCHIVED_HISTORY_UNAVAILABLE
+    )]
+    ArchivedHistoryUnavailable,
     /// The reader moved on before the page arrived, so there is nothing to tell.
     #[error("The reader moved on")]
     MovedOn,
@@ -57,6 +62,7 @@ impl Attachment {
         reply: ReadPageReply,
     ) -> Result<(), JumpRefusal> {
         self.publish_page(ticket, reply)?;
+        self.remember_displayed_page();
         // Edges of the replaced window lead nowhere in this one.
         self.cursors.clear();
         self.record_older_edge(ticket);
@@ -115,6 +121,7 @@ impl SettledJump {
         if state.generation != ticket.open_id {
             return Err(JumpRefusal::MovedOn);
         }
+        let archived = state.is_archived(target);
         let a = state
             .attachment
             .as_mut()
@@ -126,10 +133,14 @@ impl SettledJump {
             Err(error) => {
                 a.projection
                     .fail_in_flight(ticket.clone(), error.to_string());
-                Err(JumpRefusal::Unavailable)
+                Err(if archived {
+                    JumpRefusal::ArchivedHistoryUnavailable
+                } else {
+                    JumpRefusal::Unavailable
+                })
             }
         };
-        if needed_fresh_cut && !a.projection.needs_fresh_cut() {
+        if !archived && needed_fresh_cut && !a.projection.needs_fresh_cut() {
             transport
                 .attached
                 .send_replace(Some((ticket.open_id, target.clone())));

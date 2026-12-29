@@ -81,6 +81,9 @@ impl GatewayHandle {
     }
 
     /// Speak another wire version (V6: one the daemon does not serve).
+    pub fn wire_version(&self) -> agentstudio_link_wire::WireVersion {
+        lock(&self.link).wire_version()
+    }
     pub fn set_wire_version(&self, version: agentstudio_link_wire::WireVersion) {
         lock(&self.link).set_wire_version(version);
     }

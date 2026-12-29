@@ -195,7 +195,7 @@ pub(crate) async fn serve_remote_link(
         }
     };
 
-    let link = open_machine_link(machine_id, ticket, directory, clock.clone()).await?;
+    let link = open_machine_link(machine_id, ticket, directory.clone(), clock.clone()).await?;
     let gateway = link.gateway;
     // The link lives as long as this gateway serves.
     let _connection = link.open_connection;
@@ -216,6 +216,22 @@ pub(crate) async fn serve_remote_link(
         Arc::new(addresses.clone()),
         clock.clone(),
     );
+    let tickets = match &mode {
+        TicketMode::Central(reader) => ReconnectTicketSource::Central {
+            client: reader.client.clone(),
+            scope: reader.scope.clone(),
+        },
+        TicketMode::ConfigFile(latest) => ReconnectTicketSource::ConfigFile(latest.subscribe()),
+    };
+    let source = crate::remote::observation_dialer::ObservationDialer {
+        machine: machine_id,
+        tickets,
+        directory,
+        clock: clock.clone(),
+        addresses: Arc::new(addresses.clone()),
+        diagnostics: diagnostics.clone(),
+    }
+    .install(source);
     let mut server = GatewayServer::bind_on_clock(
         &socket,
         source,
@@ -225,6 +241,9 @@ pub(crate) async fn serve_remote_link(
     )
     .await?
     .with_peer_auth(peer_auth.clone());
+    if matches!(&live_peer, ActivePeer::Broker { .. }) {
+        server = server.with_local_activity();
+    }
     let refresh = match mode {
         TicketMode::Central(reader) => {
             // Approvals are listed and answered as the signed-in person over the same
@@ -237,9 +256,13 @@ pub(crate) async fn serve_remote_link(
                 reader.client.clone(),
                 addresses,
                 routes.clone(),
-                central_machine_id,
+                central_machine_id.clone(),
                 clock.clone(),
             );
+            let list = match &live_peer {
+                ActivePeer::Broker { .. } => list,
+                ActivePeer::Static(_) => list.remote_peer(),
+            };
             // Once now, so a target is readable before the screen lists anything.
             match list.refresh(None).await {
                 Ok(listed) => eprintln!(
@@ -253,6 +276,7 @@ pub(crate) async fn serve_remote_link(
                 .with_workspace_ext_source(
                     crate::remote::person_link_session_create::LinkWorkspaceExtSource(
                         reader.client.clone(),
+                        central_machine_id,
                     ),
                 );
             let (refresh_now, refresh_rings) = mpsc::channel(1);
@@ -266,7 +290,7 @@ pub(crate) async fn serve_remote_link(
             )));
             let workspace_ids = reader.scope.workspace_ids.clone();
             let refreshing = keep_link_ticket_fresh(
-                gateway.clone(),
+                link.renewal,
                 reader.client,
                 diagnostics.clone(),
                 clock.clone(),

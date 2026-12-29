@@ -268,7 +268,13 @@ async fn serve(
             assert_eq!(args["agentProgram"], "codex");
             json!({"status":"refused","reason":"machineOffline","detail":"offline"})
         }
-        "session_capabilities" => json!({"status":"unavailable","reason":"offline"}),
+        "session_capabilities" => json!({
+            "agentProgram":"codex", "state":"loaded","current":{},
+            "models":[], "modes":[], "skills":[], "commands":[],
+            "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
+            "can":{"changeSettings":{"no":"noCatalogue"},"attach":{"no":"agentCannot"},
+                   "findFiles":{"no":"agentCannot"},"fork":{"yes":true},"compact":{"yes":true}}
+        }),
         "events_observe" => {
             assert_eq!(
                 args,

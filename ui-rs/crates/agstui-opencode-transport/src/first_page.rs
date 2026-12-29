@@ -50,7 +50,7 @@ impl Attachment {
         limits: ProjectionLimits,
     ) -> Result<WalkStep, Response> {
         if holds_whole_session(&self.projection) {
-            self.first_window = None;
+            self.remember_displayed_page();
             self.abandon_page();
             return Ok(WalkStep::Ready(self.ascending_page(0, limit)));
         }
@@ -149,10 +149,16 @@ impl Attachment {
         }
         let opened_at_ms = self.opened_at_ms;
         let window = self.first_window.as_mut()?;
-        let (stable_id, previous) =
-            prior_message_row(window.messages.messages(), observation, opened_at_ms)?;
+        let (stable_id, previous) = prior_message_row(
+            &self.labels,
+            window.messages.messages(),
+            observation,
+            opened_at_ms,
+        )?;
         let Some(ObservationDelta::ItemApplied {
-            message_stable_id, ..
+            usage_only: false,
+            message_stable_id,
+            ..
         }) = window.apply(copy())
         else {
             return None;
@@ -213,6 +219,10 @@ impl SwitchboardTransport {
             step = shown_attachment(&mut state, &target, generation)
                 .ok_or_else(|| refusal(409, "session changed"))
                 .and_then(|a| a.continue_walk(&pending.ticket, reply));
+            if matches!(step, Ok(WalkStep::Ready(_))) && self.name_from_history(&mut state) {
+                drop(state);
+                self.notify_change();
+            }
         })
     }
 }

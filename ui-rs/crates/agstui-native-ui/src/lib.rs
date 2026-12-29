@@ -1,11 +1,29 @@
 //! Native Switchboard desktop composition over the inherited launcher socket.
+mod attachment_editor;
+mod catalog_loading;
+mod chat_recovery;
 pub mod cli_arguments;
+mod command_access;
+mod composer_navigation;
 mod desktop_actions;
 mod fd3_runtime;
+mod fork_question;
+mod home_submit;
+mod host_commands;
 pub mod process_hardening;
+mod prompt_delivery;
+mod prompt_reason;
+mod prompt_wait;
+mod reopen_chat;
 mod resume_report;
+mod selection_recovery;
 mod shell_assembly;
+#[cfg(test)]
+#[path = "../tests/support/shell_schedule.rs"]
+mod shell_schedule;
 mod shutdown_guard;
+mod slash_commands;
+mod tab_indicators;
 pub use cli_arguments::CliOptions;
 pub use fd3_runtime::run_with_stream;
 pub use shell_assembly::mount_switchboard_shell;

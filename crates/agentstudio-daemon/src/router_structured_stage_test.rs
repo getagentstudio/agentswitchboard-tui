@@ -8,7 +8,7 @@ use agentstudio_gateway::session::command_requests::{
 };
 use agentstudio_link_core::StagePiecePlan;
 use agentstudio_link_quiche::ScriptedSource;
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[tokio::test]
 async fn structured_parts_arrive_as_utf8_appends_at_exact_byte_offsets() {
@@ -18,7 +18,7 @@ async fn structured_parts_arrive_as_utf8_appends_at_exact_byte_offsets() {
             "kind": "queuePrompt",
             "parts": [
                 {"kind": "text", "text": "x".repeat(16384)},
-                {"kind": "skill", "name": "code-review"},
+                {"kind":"attachment","attachmentId":"01938a3e-7c2d-7a11-8b22-334455667743"},
                 {"kind": "text", "text": "界".repeat(140_000)}
             ]
         }
@@ -28,10 +28,10 @@ async fn structured_parts_arrive_as_utf8_appends_at_exact_byte_offsets() {
         panic!("prompt")
     };
     let manifest = String::from_utf8(stage_manifest(raw, &prompt)).unwrap();
-    let expected = request["action"]["parts"].to_string();
-    let staged = prompt.staged_body.content();
+    let expected = "x".repeat(16384) + &"界".repeat(140_000);
+    let staged = prompt.text.as_deref().unwrap();
     let plan = StagePiecePlan::for_text(staged);
-    let staging = r#"{"kind":"staging","stageId":"stage-1"}"#;
+    let staging = r#"{"kind":"pieceTaken"}"#;
     let mut router = stub_router(StubAnswer::Content(staging.into())).await;
     let mut harness = harness(router.address);
     let begin = call(CommandCallKind::StageBegin, &manifest);
@@ -45,9 +45,9 @@ async fn structured_parts_arrive_as_utf8_appends_at_exact_byte_offsets() {
     let begin = router.seen.recv().await.unwrap();
     assert_eq!(begin.body["params"]["name"], "session_command_stage_begin");
     let args = &begin.body["params"]["arguments"];
-    assert_eq!(args["mediaType"], "application/vnd.switchboard.prompt+json");
+    assert_eq!(args["mediaType"], "text/plain");
     assert_eq!(args["encodedLen"], expected.len());
-    assert_eq!(args["isText"], false);
+    assert_eq!(args["isText"], true);
     let mut body = String::new();
     let mut seq = 0;
     let mut offset = 0;
@@ -77,8 +77,8 @@ async fn structured_parts_arrive_as_utf8_appends_at_exact_byte_offsets() {
     }
     assert_eq!(body, expected);
     assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap(),
-        request["action"]["parts"]
+        args["attachments"],
+        json!(["01938a3e-7c2d-7a11-8b22-334455667743"])
     );
     let finalize = call(CommandCallKind::StageFinalize, r#"{"stageId":"stage-1"}"#);
     assert_eq!(
@@ -94,5 +94,14 @@ async fn structured_parts_arrive_as_utf8_appends_at_exact_byte_offsets() {
         "session_command_stage_finalize"
     );
     assert_eq!(seen.body["params"]["arguments"]["stageId"], "stage-1");
-    assert!(harness.bridge.commands.cursors.is_empty());
+    assert!(
+        harness
+            .bridge
+            .commands
+            .progress
+            .lock()
+            .unwrap()
+            .cursors
+            .is_empty()
+    );
 }

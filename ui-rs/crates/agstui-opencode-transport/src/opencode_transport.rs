@@ -1,9 +1,7 @@
 use crate::attached_session::Attachment;
-use crate::execution_record::SessionExecution;
-use crate::opencode_route_table::{
-    MessageRoute, Route, json_response, refusal, route, switch_agent, switch_model,
-};
-use crate::page_cursors::PageQuery;
+use crate::opencode_route_table::{json_response, refusal};
+use agstui_projection::{AvailabilityEvent, ChatState};
+
 use crate::session_folder::UNREPORTED_FOLDER;
 use adapter_api::{
     client::Auth,
@@ -17,7 +15,7 @@ use agentstudio_link_core::LinkClock;
 use agstui_driving_core::{
     DriveEffect, DriveEvent, DrivingCore, GatewayBackendPort, SessionListViewState, run_with_budget,
 };
-use agstui_projection::{ProjectionLimits, SanitizedText};
+use agstui_projection::ProjectionLimits;
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -28,20 +26,9 @@ use std::sync::{
 use tokio::sync::{Notify, broadcast, watch};
 use url::Url;
 
-#[derive(Default)]
-pub(crate) struct Screen {
-    pub core: DrivingCore,
-    pub attachment: Option<Attachment>,
-    pub generation: u64,
-    pub focus_revision: Arc<()>,
-    pub focused: Option<SessionRef>,
-    pub executions: HashMap<String, SessionExecution>,
-    /// Titles the user set here. A provider replaying its own title cannot replace them.
-    pub manual_titles: HashMap<SessionRef, String>,
-    pub archived: std::collections::HashSet<SessionRef>,
-    focus_sequence: u64,
-    pending_focus: Option<(String, u64)>,
-}
+#[path = "transport_screen.rs"]
+mod transport_screen;
+pub(crate) use transport_screen::{Screen, StatusCheck, TabActivity};
 
 /// A foreground route owns this guard from its synchronous selection until
 /// focus settles. Cancellation also releases readers of that route.
@@ -70,6 +57,11 @@ impl Drop for FocusNavigation {
     }
 }
 
+pub(crate) type ForkEditor = Arc<
+    dyn Fn(String, Option<(String, Option<u64>)>) -> tokio::sync::oneshot::Receiver<Option<u64>>
+        + Send
+        + Sync,
+>;
 type ChangeListener = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone)]
@@ -79,36 +71,36 @@ pub struct SwitchboardTransport {
     pub(crate) next_id: Arc<dyn Fn() -> String + Send + Sync>,
     pub(crate) limits: ProjectionLimits,
     pub(crate) screen: Arc<Mutex<Screen>>,
-    on_change: Arc<Mutex<Option<ChangeListener>>>,
+    pub(crate) fork_editor: Arc<std::sync::OnceLock<ForkEditor>>,
+    pub(crate) before_action: Arc<Mutex<Option<ChangeListener>>>,
+    pub(crate) on_change: Arc<Mutex<Option<ChangeListener>>>,
     pub(crate) events: broadcast::Sender<Bytes>,
     pub(crate) attached: watch::Sender<Option<(u64, SessionRef)>>,
     pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
     pub(crate) approval_refresh: Arc<tokio::sync::Mutex<()>>,
-    session_navigation: Arc<tokio::sync::Mutex<()>>,
-    focus_changed: Arc<Notify>,
+    pub(crate) start_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) session_navigation: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) focus_changed: Arc<Notify>,
     initial_workspace_filter: Option<String>,
     /// `--machine` with `--session`: the Mac that holds that one session ID.
+    pub(crate) launch_directory: Option<String>,
     pub(crate) launch_machine: Option<(String, String)>,
     serial: Arc<AtomicU64>,
     origin: Url,
 }
 
 pub(crate) type Reply = Result<Response, Response>;
-pub(crate) fn session_info(session: &ListedSession, execution: Option<&SessionExecution>) -> Value {
-    let title = SanitizedText::sanitize(&session.title);
-    let title = if title.as_str().trim().is_empty() {
-        SanitizedText::short_id(&session.session_id).unwrap_or_else(|| "Session".into())
-    } else {
-        title.as_str().to_owned()
-    };
+pub(crate) fn session_info(session: &ListedSession, execution: Option<&ChatState>) -> Value {
+    let title = crate::session_names::display_title(session);
+    let registered = session.registered_at_ms.unwrap_or_default();
     let mut info = json!({
         "id":session.session_id, "title":title,
-        "projectID":"switchboard", "location":{"directory":UNREPORTED_FOLDER},
-        "cost":0, "time":{"created":0,"updated":0},
+        "projectID":crate::session_folder::UNKNOWN_PROJECT, "location":{"directory":UNREPORTED_FOLDER},
+        "cost":0, "time":{"created":registered,"updated":registered},
         "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
     });
     if let Some(execution) = execution {
-        execution.describe(&mut info);
+        crate::session_execution::describe(execution, &mut info);
     }
     info
 }
@@ -127,14 +119,18 @@ impl SwitchboardTransport {
             next_id,
             limits,
             screen: Arc::default(),
+            fork_editor: Arc::default(),
+            before_action: Arc::default(),
             on_change: Arc::default(),
             events: broadcast::channel(64).0,
             attached: watch::channel(None).0,
             follow: Arc::default(),
             approval_refresh: Arc::default(),
+            start_lock: Arc::default(),
             session_navigation: Arc::default(),
             focus_changed: Arc::default(),
             initial_workspace_filter: None,
+            launch_directory: None,
             launch_machine: None,
             serial: Arc::default(),
             origin: Url::parse("http://switchboard.invalid")?,
@@ -160,16 +156,20 @@ impl SwitchboardTransport {
         self.sessions().await.is_ok()
     }
     pub async fn open_session(&self, id: &str) -> bool {
-        self.open_session_with_navigation(id, self.begin_focus_navigation(id))
+        if !self
+            .open_session_with_navigation(id, self.begin_focus_navigation(id))
             .await
+        {
+            return false;
+        }
+        self.load_focused_choices(id).await;
+        true
     }
 
-    pub fn begin_focus_navigation(&self, id: &str) -> FocusNavigation {
-        let mut state = self.lock();
+    pub(crate) fn reserve_focus(&self, state: &mut Screen, id: &str) -> FocusNavigation {
         state.focus_sequence = state.focus_sequence.wrapping_add(1);
         let sequence = state.focus_sequence;
         let previous = state.pending_focus.replace((id.to_owned(), sequence));
-        drop(state);
         if previous.is_some() {
             self.focus_changed.notify_waiters();
         }
@@ -180,7 +180,7 @@ impl SwitchboardTransport {
         }
     }
 
-    pub async fn open_session_with_navigation(
+    pub(crate) async fn focus_with_navigation(
         &self,
         id: &str,
         navigation: FocusNavigation,
@@ -188,19 +188,10 @@ impl SwitchboardTransport {
         // A tab mount can refresh the list while requesting focus. Resolve
         // the target only after the refresh has settled, never from stale data.
         let _request = self.session_navigation.lock().await;
-        if !Arc::ptr_eq(&self.screen, &navigation.screen)
-            || !self
-                .lock()
-                .pending_focus
-                .as_ref()
-                .is_some_and(|(target, seq)| target == id && *seq == navigation.sequence)
-        {
-            return false;
-        }
-        self.focus(id).await.is_ok()
+        self.focus(id, &navigation).await.is_ok()
     }
 
-    async fn wait_for_focus(&self, id: &str) {
+    pub(crate) async fn wait_for_focus(&self, id: &str) {
         loop {
             // Subscribe before checking the condition so a concurrent drop cannot be missed.
             let changed = self.focus_changed.notified();
@@ -250,6 +241,66 @@ impl SwitchboardTransport {
         self.notify_change();
         result
     }
+    pub fn relay_closed(&self) {
+        let mut screen = self.lock();
+        screen.connection.lose(
+            self.clock.now_unix_ms(),
+            agstui_driving_core::LossCause::Relay,
+        );
+        let generation = screen.generation;
+        self.attached.send_replace(None);
+        screen.recovery.recent.clear();
+        screen.recovery.changed.notify_one();
+        drop(screen);
+        let _ = self.apply_event(
+            generation,
+            agentstudio_gateway_contract::observation_records::SessionObservation::Ended(
+                agentstudio_gateway_contract::observation_records::EndReason::Lost,
+            ),
+        );
+        self.notify_change();
+    }
+    pub fn relay_is_closed(&self) -> bool {
+        self.connection().relay_closed()
+    }
+    pub fn connection(&self) -> agstui_driving_core::ChatConnection {
+        self.lock().connection
+    }
+    pub fn live_revision(&self) -> u64 {
+        self.lock().live_revision
+    }
+    pub fn retry_lost(&self, target: &SessionRef) -> bool {
+        let mut state = self.lock();
+        if state.connection.relay_closed()
+            || state.is_closed(target)
+            || state.is_archived(target)
+            || state
+                .attachment
+                .as_ref()
+                .is_none_or(|a| a.target != *target || a.projection.revoked())
+        {
+            return false;
+        }
+        let generation = state.generation;
+        if state.connection.live() {
+            state.connection.returning(self.clock.now_unix_ms());
+        }
+        state.focus_revision = Default::default();
+        self.attached
+            .send_replace(Some((generation, target.clone())));
+        drop(state);
+        self.notify_change();
+        true
+    }
+    pub fn set_before_action(&self, listener: ChangeListener) {
+        *self
+            .before_action
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
+    }
+    pub fn lost_at_ms(&self) -> Option<u64> {
+        self.connection().since()
+    }
     pub fn monotonic_ms(&self) -> u64 {
         self.clock.now().as_millis()
     }
@@ -257,16 +308,46 @@ impl SwitchboardTransport {
         &self.backend
     }
     pub(crate) fn event(&self, kind: &str, data: Value) -> Bytes {
+        self.event_at(kind, data, UNREPORTED_FOLDER)
+    }
+    pub(crate) fn event_at(&self, kind: &str, data: Value, directory: &str) -> Bytes {
+        self.timestamped_event(kind, data, directory, self.clock.now_unix_ms())
+    }
+
+    pub(crate) fn timestamped_event(
+        &self,
+        kind: &str,
+        data: Value,
+        directory: &str,
+        created: u64,
+    ) -> Bytes {
+        let value = self.event_value(kind, data, directory, created);
+        Bytes::from(format!("data: {value}\n\n"))
+    }
+    pub(crate) fn event_value(
+        &self,
+        kind: &str,
+        data: Value,
+        directory: &str,
+        created: u64,
+    ) -> Value {
         let sequence = self.serial.fetch_add(1, Ordering::Relaxed);
         let mut value = json!({
             "id":format!("evt_{sequence}"), "type":kind,
-            "created":self.clock.now_unix_ms(), "location":{"directory":UNREPORTED_FOLDER}, "data":data
+            "created":created, "location":{"directory":directory}, "data":data
         });
         if matches!(
             kind,
             "session.created"
+                | "session.deleted"
+                | "session.agent.selected"
+                | "session.model.selected"
                 | "session.renamed"
                 | "session.message.content.updated"
+                | "session.tool.input.started"
+                | "session.tool.called"
+                | "session.tool.success"
+                | "session.tool.failed"
                 | "session.step.started"
                 | "session.text.started"
                 | "session.text.ended"
@@ -286,12 +367,12 @@ impl SwitchboardTransport {
                 json!({"aggregateID":data.get("sessionID"),"seq":sequence,"version":1}),
             );
         }
-        Bytes::from(format!("data: {value}\n\n"))
+        value
     }
     pub(crate) fn emit(&self, kind: &str, data: Value) {
         let _ = self.events.send(self.event(kind, data));
     }
-    async fn sessions(&self) -> Reply {
+    pub(crate) async fn sessions(&self) -> Reply {
         let _refresh = self.session_navigation.lock().await;
         let Some(DriveEffect::ListSessions {
             generation,
@@ -313,21 +394,23 @@ impl SwitchboardTransport {
             budget,
             self.backend.list_sessions(arguments),
         )
-        .await;
+        .await
+        .map(crate::client_selection::with_machine_labels);
         self.update_screen(|state| {
+            let directory = reply
+                .as_ref()
+                .ok()
+                .map(|list| (list.machines.clone(), list.workspaces.clone()));
+            let mut reply = reply;
+            if let Ok(list) = &mut reply {
+                self.name_list(state, &mut list.sessions);
+            }
             state.core.apply(DriveEvent::SessionListAnswered {
                 generation,
-                reply: reply.map_err(|e| e.to_string()),
+                reply: reply.map_err(|e| {
+                    agstui_projection::router_reason_words::request_reason(&e.to_string())
+                }),
             });
-            if let Some(a) = &state.attachment
-                && let Some(title) = a.projection.title()
-            {
-                state.core.apply_confirmed_title(&a.target, title);
-            }
-            // The list and a provider replay can both carry a stale title. The user's wins.
-            for (target, title) in &state.manual_titles {
-                state.core.apply_confirmed_title(target, title);
-            }
             let SessionListViewState::Loaded {
                 sessions,
                 partial,
@@ -340,31 +423,20 @@ impl SwitchboardTransport {
             if *current != generation {
                 return Err(refusal(409, "superseded list"));
             }
-            let rows: Vec<_> = sessions
-                .iter()
-                .map(|s| session_info(s, state.executions.get(&s.session_id)))
-                .collect();
-            state.archived.extend(
-                sessions
-                    .iter()
-                    .filter(|s| s.session_state.as_deref() == Some("ended"))
-                    .filter_map(|s| {
-                        Some(SessionRef {
-                            endpoint: s.endpoint.clone()?,
-                            session_id: s.session_id.clone(),
-                        })
-                    }),
-            );
-            for row in &rows {
-                self.emit(
-                    "session.created",
-                    json!({
-                        "sessionID":row.get("id"), "projectID":"switchboard",
-                        "location":{"directory":UNREPORTED_FOLDER}, "slug":row.get("id"),
-                        "title":row.get("title"), "version":"1"
-                    }),
-                );
+            if let Some((machines, workspaces)) = directory {
+                state.selection.machines = machines;
+                state.selection.workspaces = workspaces;
             }
+            let rows: Vec<_> = sessions.iter().map(|s| state.listed_info(s)).collect();
+            for target in crate::session_catalog::archived_targets(sessions) {
+                state
+                    .chats
+                    .entry(target)
+                    .or_default()
+                    .change(AvailabilityEvent::Archived);
+            }
+            state.directory_dirty = true;
+            self.emit("switchboard.sessions.updated", json!({"sessions":rows}));
             Ok(json_response(
                 200,
                 json!({"data":rows,"cursor":{},"partial":partial}),
@@ -373,12 +445,17 @@ impl SwitchboardTransport {
     }
 
     // OpenCode also reads metadata for sessions outside the active view.
-    async fn session_metadata(&self, id: &str) -> Reply {
+    pub(crate) async fn session_metadata(&self, id: &str) -> Reply {
+        let resolved = self.lock().selection.resolve(id);
+        let id = resolved.as_str();
         self.wait_for_focus(id).await;
         // Only a list refresh makes the catalog unreadable. Don't queue unrelated
         // metadata behind a foreground focus RPC that also uses session_navigation.
         let snapshot = {
             let state = self.lock();
+            if let Some(row) = state.focused_row(id) {
+                return Ok(json_response(200, json!({"data":state.listed_info(row)})));
+            }
             (!matches!(
                 state.core.session_list(),
                 SessionListViewState::Loading { .. }
@@ -399,20 +476,30 @@ impl SwitchboardTransport {
     }
 
     pub(crate) fn listed_info(&self, session: &ListedSession) -> Value {
-        session_info(session, self.lock().executions.get(&session.session_id))
+        self.lock().listed_info(session)
     }
 
-    async fn focus(&self, id: &str) -> Reply {
+    async fn focus(&self, id: &str, navigation: &FocusNavigation) -> Reply {
         let (target, session) = self.listed(id)?;
         const MAX_FOCUS_CATCHUP: usize = 3;
         let mut effect = {
             let mut state = self.lock();
+            // Home can take over while this request waits for the navigation lock.
+            if !Arc::ptr_eq(&self.screen, &navigation.screen)
+                || state.focus_sequence != navigation.sequence
+                || !state
+                    .pending_focus
+                    .as_ref()
+                    .is_some_and(|(target, seq)| target == id && *seq == navigation.sequence)
+            {
+                return Err(refusal(409, "focus unavailable"));
+            }
             // Reopening an accepted session must not hide its approvals.
             if state.focused.as_ref() == Some(&target)
                 && state.core.active_focus() == Some(&target)
                 && matches!(state.core.focus_result(), Some(Ok(result)) if result.accepted)
             {
-                let info = session_info(&session, state.executions.get(id));
+                let info = state.listed_info(&session);
                 return Ok(json_response(200, json!({"data":info})));
             }
             state
@@ -423,7 +510,7 @@ impl SwitchboardTransport {
                 .pop()
         };
         for attempt in 0..MAX_FOCUS_CATCHUP {
-            let Some(DriveEffect::FocusSession { arguments, budget }) = effect else {
+            let Some(DriveEffect::FocusSession { arguments, budget }) = effect.take() else {
                 return Err(refusal(409, "focus unavailable"));
             };
             let switch_number = arguments.switch_number;
@@ -434,77 +521,61 @@ impl SwitchboardTransport {
             )
             .await
             .map_err(|error| error.to_string());
-            let mut state = self.lock();
-            state.core.apply(DriveEvent::FocusAnswered {
-                switch_number,
-                result: result.clone(),
-            });
-            if state.core.active_focus() != Some(&target)
-                || state.core.focus_result() != Some(&result)
-            {
-                return Err(refusal(409, "focus unavailable"));
-            }
-            match result {
-                Ok(reply) if reply.accepted && reply.current_switch_number == switch_number => {
-                    if state.focused.as_ref() != Some(&target) {
-                        self.detach_locked(&mut state);
-                        state.focused = Some(target);
-                    }
-                    drop(state);
-                    self.notify_change();
-                    return Ok(json_response(
-                        200,
-                        json!({"data":self.listed_info(&session)}),
-                    ));
-                }
-                // Another pane can advance the gateway's counter between attempts.
-                Ok(reply)
-                    if !reply.accepted
-                        && reply.current_switch_number >= switch_number
-                        && attempt + 1 < MAX_FOCUS_CATCHUP =>
+            let accepted = {
+                let mut state = self.lock();
+                state.core.apply(DriveEvent::FocusAnswered {
+                    switch_number,
+                    result: result.clone(),
+                });
+                if state.core.active_focus() != Some(&target)
+                    || state.core.focus_result() != Some(&result)
                 {
-                    effect = state
-                        .core
-                        .apply(DriveEvent::FocusSession {
-                            target: target.clone(),
-                        })
-                        .pop();
-                }
-                _ => {
-                    drop(state);
-                    self.notify_change();
                     return Err(refusal(409, "focus unavailable"));
                 }
+                match result {
+                    Ok(reply) if reply.accepted && reply.current_switch_number == switch_number => {
+                        if state.focused.as_ref() != Some(&target) {
+                            self.detach_locked(&mut state);
+                            state.selection.current = None;
+                            state.selection.catalog_notice = None;
+                            state.selection.mode = None;
+                            state.selection.workspace = session.workspace_id.clone();
+                            state.selection.folder = None;
+                            state.selection.last = Some(session.clone());
+                            state.focused = Some(target.clone());
+                        }
+                        true
+                    }
+                    // Another pane can advance the gateway's counter between attempts.
+                    Ok(reply)
+                        if !reply.accepted
+                            && reply.current_switch_number >= switch_number
+                            && attempt + 1 < MAX_FOCUS_CATCHUP =>
+                    {
+                        effect = state
+                            .core
+                            .apply(DriveEvent::FocusSession {
+                                target: target.clone(),
+                            })
+                            .pop();
+                        false
+                    }
+                    _ => {
+                        drop(state);
+                        self.notify_change();
+                        return Err(refusal(409, "focus unavailable"));
+                    }
+                }
+            };
+            if accepted {
+                self.notify_change();
+                return Ok(json_response(
+                    200,
+                    json!({"data":self.listed_info(&session)}),
+                ));
             }
         }
         Err(refusal(409, "focus unavailable"))
-    }
-
-    async fn dispatch(&self, request: Request) -> Reply {
-        let body = request.body.as_deref().unwrap_or_default();
-        match route(request.method, request.url.path()) {
-            Route::Static(response) => Ok(response),
-            Route::Events => Ok(self.event_stream()),
-            Route::Sessions => self.sessions().await,
-            Route::ActiveSessions => self.active_sessions(),
-            Route::SessionMetadata(id) => self.session_metadata(id).await,
-            Route::View(id) => self.view_session(id, body),
-            Route::Messages(id) => {
-                let (MessageRoute::Page(session) | MessageRoute::Message(session, _)) = &id;
-                self.wait_for_focus(session).await;
-                // Only explicit navigation changes focus. The page checks the active session.
-                self.page(id, PageQuery::from_url(&request.url)).await
-            }
-            Route::SwitchAgent => Ok(switch_agent(body)),
-            Route::SwitchModel => Ok(switch_model(body)),
-            Route::Prompt(id) => self.command(id, Some(body)).await,
-            Route::Inbox(id) => self.inbox(id),
-            Route::Action(id, action) => self.session_action(id, action, body).await,
-            Route::Approvals { form } => self.approvals(form).await,
-            Route::FormAnswer { session, request } => {
-                self.answer_form(session, request, body).await
-            }
-        }
     }
 }
 impl Transport for SwitchboardTransport {

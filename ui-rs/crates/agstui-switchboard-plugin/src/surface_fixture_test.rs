@@ -25,17 +25,29 @@ pub fn active() -> ActiveSession {
     ActiveSession {
         target,
         approvals: None,
-        approvals_fenced: false,
+        connection: Default::default(),
+        live_revision: 0,
+        transcript_ready: true,
         pending: vec![],
         commands: vec![],
+        catalog_notice: None,
+
+        closed: false,
+        archived: false,
+        approvals_slow: false,
+
+        unreadable_waiting: None,
         waiting_prompts: vec![],
         queue_paused: None,
+        turn_unresolved: false,
         running_turn_id: None,
         newer_trimmed: false,
+        newest_too_large: false,
     }
 }
 
 pub struct Fixture {
+    pub now: Arc<std::sync::atomic::AtomicU64>,
     pub screen: Arc<Mutex<ScreenSnapshot>>,
     pub registry: Registered,
     pub handle: PluginHandle,
@@ -47,21 +59,33 @@ impl Fixture {
         let screen = Arc::new(Mutex::new(screen));
         let read = screen.clone();
         let (send, actions) = mpsc::channel();
-        let handle = PluginHandle::new(SwitchboardPluginState::new(
-            move || read.lock().unwrap().clone(),
-            move |a| send.send(a).unwrap(),
-        ));
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let reader = now.clone();
+        let handle = PluginHandle::new(
+            SwitchboardPluginState::new(
+                move || read.lock().unwrap().clone(),
+                move |a| send.send(a).unwrap(),
+            )
+            .with_clock(move || reader.load(std::sync::atomic::Ordering::SeqCst)),
+        );
         let plugin = plugin();
         let mut registry = Registered::new(plugin.id, None);
         with_bound_state(handle.clone(), || (plugin.setup)(&mut registry.setup())).unwrap();
         Self {
+            now,
             screen,
             registry,
             handle,
             actions,
         }
     }
-    pub fn view(&self, name: &str, (width, height): (u16, u16)) -> Node {
+    pub fn view(&self, name: &str, grid: (u16, u16)) -> Node {
+        let frame = self.view_now(name, grid);
+        // Ordinary interaction cases act after reading. Timing cases use view_now.
+        self.now.fetch_add(700, std::sync::atomic::Ordering::SeqCst);
+        frame
+    }
+    pub fn view_now(&self, name: &str, (width, height): (u16, u16)) -> Node {
         let surface = self
             .registry
             .surfaces()
@@ -106,6 +130,21 @@ impl Fixture {
     }
     pub fn key(&self, name: &str, key: &str) -> Handled {
         self.event(name, json!({"type":"key","key":key}))
+    }
+    pub fn tap(&self, name: &str, node: &str) {
+        self.event(name,json!({"type":"pointer","kind":"down","button":"left","node":node,"x":0,"y":0,"screen_x":0,"screen_y":0}));
+    }
+    pub fn tap_and_confirm(&self, name: &str, choice: &str) {
+        self.event(
+            name,
+            json!({"type":"pointer","kind":"down","button":"left",
+            "node":format!("choice-{choice}"),"x":0,"y":0,"screen_x":0,"screen_y":0}),
+        );
+        assert!(
+            self.actions.try_recv().is_err(),
+            "tap submitted without Enter"
+        );
+        self.key(name, "enter");
     }
     pub fn command(&self, name: &str) -> Handled {
         let (_, run) = self

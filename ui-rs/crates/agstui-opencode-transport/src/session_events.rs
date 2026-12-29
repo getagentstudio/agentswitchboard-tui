@@ -1,29 +1,25 @@
 use crate::{
     SwitchboardTransport,
+    approval_reads::{ApprovalBaseline, ApprovalTrigger},
     assistant_content::{LivePart, live_part},
     execution_record::ExecutionSignal,
-    transcript_rows::message_row,
 };
-use adapter_api::{
-    generated::{
-        SessionMessageAssistantFinish, SessionStepEndedData, SessionTextEndedData,
-        SessionTextStartedData, TokenUsageInfo,
-    },
-    transport::Response,
-};
+use adapter_api::transport::Response;
 use agentstudio_gateway_contract::{
     observation_records::{Cursor, EndReason, SessionObservation as Event, TranscriptEvent},
-    session_contract::SessionRef,
     session_read_wire::DecimalPosition,
 };
-use agstui_driving_core::{METADATA_CALL_BUDGET, run_with_budget};
+use agstui_driving_core::METADATA_CALL_BUDGET;
 use agstui_projection::{MessageIdentity, ObservationDelta, ProjectedMessage};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
-use tokio::sync::{broadcast::error::RecvError, watch};
+use tokio::sync::broadcast::error::RecvError;
+
+#[path = "session_follow.rs"]
+mod session_follow;
 
 pub(crate) const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -50,9 +46,12 @@ struct AssistantGroup {
 #[derive(Deserialize)]
 struct BodyKind {
     kind: String,
+    #[serde(rename = "sourceKind")]
+    source: Option<Value>,
 }
 
 pub(crate) fn prior_message_row(
+    labels: &crate::answer_labels::AnswerLabels,
     messages: &[ProjectedMessage],
     observation: &Event,
     fallback_ms: u64,
@@ -76,15 +75,23 @@ pub(crate) fn prior_message_row(
             })
         }
         // Usage can join the preceding answer without changing its visible content.
-        "session" if address.body.body.is_some_and(|body| body.kind == "usage") => messages
-            .iter()
-            .rfind(|m| m.position < address.order)
-            .filter(|m| matches!(m.identity, MessageIdentity::AssistantGroup { .. })),
+        "session"
+            if address.body.body.is_some_and(|body| {
+                body.kind == "usage"
+                    || (body.kind == "other"
+                        && body.source.as_ref().and_then(Value::as_str) == Some("usage"))
+            }) =>
+        {
+            messages
+                .iter()
+                .rfind(|m| m.position < address.order)
+                .filter(|m| matches!(m.identity, MessageIdentity::AssistantGroup { .. }))
+        }
         _ => None,
     })?;
     Some((
         message.stable_id.clone(),
-        message_row(message, fallback_ms)?,
+        labels.message_row(message, fallback_ms)?,
     ))
 }
 
@@ -98,7 +105,12 @@ impl SwitchboardTransport {
         let hello = self.event("server.connected", json!({}));
         let mut updates = self.attached.subscribe();
         updates.mark_changed();
-        let receiver = self.events.subscribe();
+        let (receiver, pending) = self.subscribe_start();
+        let opening = stream::iter(
+            std::iter::once(hello)
+                .chain(pending.into_iter().flatten())
+                .map(Ok),
+        );
         let transport = self.clone();
         // The stream owns the observation future. Multiple listeners share one
         // subscription and the last listener dropping cancels the relay read.
@@ -116,6 +128,8 @@ impl SwitchboardTransport {
                         Ok(frame) => frame,
                         // Only this receiver missed events. Keep its observation alive.
                         Err(RecvError::Lagged(skipped)) => {
+                            rx=rx.resubscribe();
+                            transport.store_lagged();
                             transport.event("switchboard.events.lagged", json!({"skipped": skipped}))
                         }
                         Err(RecvError::Closed) => return Ok(None),
@@ -129,79 +143,8 @@ impl SwitchboardTransport {
         Response {
             status: 200,
             headers: vec![("content-type".into(), "text/event-stream".into())],
-            body: Box::pin(stream::once(async move { Ok(hello) }).chain(events)),
+            body: Box::pin(opening.chain(events)),
         }
-    }
-
-    async fn follow_sessions(
-        &self,
-        mut updates: watch::Receiver<Option<(u64, SessionRef)>>,
-    ) -> Result<(), String> {
-        while updates.changed().await.is_ok() {
-            let mut next = updates.borrow_and_update().clone();
-            while let Some((generation, target)) = next {
-                if self
-                    .lock()
-                    .attachment
-                    .as_ref()
-                    .is_some_and(|a| a.unavailable_reason.is_some())
-                {
-                    break;
-                }
-                tokio::select! {
-                    changed = updates.changed() => {
-                        changed.map_err(|e| e.to_string())?;
-                        next = updates.borrow_and_update().clone();
-                    }
-                    result = self.observe_session(generation, target.clone()) => {
-                        if let Err(error) = result {
-                            let mut state = self.lock();
-                            if state.generation == generation
-                                && let Some(a) = state.attachment.as_mut()
-                                && a.target == target && !a.projection.revoked()
-                                && a.unavailable_reason.is_none()
-                            {
-                                a.mark_unavailable(&error);
-                                drop(state);
-                                self.apply_event(generation, Event::Ended(EndReason::Lost))?;
-                            }
-                        }
-                        next = None;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-    async fn observe_session(&self, generation: u64, target: SessionRef) -> Result<(), String> {
-        let mut stream = run_with_budget(
-            self.clock.as_ref(),
-            METADATA_CALL_BUDGET,
-            self.backend.observe(target),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        while let Some(item) = stream.next().await {
-            match item.map_err(|e| e.to_string())? {
-                Event::Result { epoch, records, .. } => {
-                    for record in records {
-                        self.apply_event(
-                            generation,
-                            Event::Live {
-                                cursor: Cursor {
-                                    epoch,
-                                    sequence: record.sequence,
-                                },
-                                record,
-                            },
-                        )?;
-                    }
-                    self.apply_event(generation, Event::Ended(EndReason::Completed))?;
-                }
-                observation => self.apply_event(generation, observation)?,
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn apply_event(&self, generation: u64, observation: Event) -> Result<(), String> {
@@ -209,15 +152,48 @@ impl SwitchboardTransport {
         if state.generation != generation {
             return Ok(());
         }
-        let Some(a) = state.attachment.as_mut() else {
+        let screen = &mut *state;
+        let Some(a) = screen.attachment.as_mut() else {
             return Ok(());
         };
+        if matches!(
+            observation,
+            Event::Ended(EndReason::Lost | EndReason::NotAdmitted) | Event::Gap { .. }
+        ) {
+            screen.connection.lose(
+                self.clock.now_unix_ms(),
+                agstui_driving_core::LossCause::Link,
+            );
+            screen.focus_revision = Default::default();
+            screen.selection.change.take();
+            a.approval_wake = None;
+            a.pending_approval_read = None;
+            a.approval_slow = false;
+            a.abandon_page();
+        }
+        let settings_hint = matches!(&observation,Event::Live{record,..} if matches!(&record.event,TranscriptEvent::SessionItem{item}
+            if serde_json::from_str::<ItemAddress>(item.as_str()).is_ok_and(|address|address.body.kind=="session" && address.body.body.is_some_and(|body|body.kind=="settingChange"))));
+        let changed_message = matches!(&observation,Event::Live{record,..} if matches!(record.event,TranscriptEvent::SessionItem{..}));
+        if changed_message && a.projection.in_flight().is_some() {
+            a.live_during_page = true;
+        }
+        let refresh_refused = changed_message
+            && a.projection.newest_too_large()
+            && a.projection.in_flight().is_none();
+        if refresh_refused {
+            a.replace_history = true;
+        }
         let first_page_change = a.change_first_page(&observation);
         let was_stale = a.projection.needs_fresh_cut();
-        let projection = &mut a.projection;
         let fallback_ms = a.opened_at_ms;
         let live = matches!(observation, Event::Live { .. });
-        let prior_row = prior_message_row(projection.messages(), &observation, fallback_ms);
+        let baseline = matches!(&observation, Event::History { record,.. }|Event::Live { record,.. } if matches!(record.event, TranscriptEvent::TurnBaseline {..}));
+        if baseline && live {
+            a.queue_approval_refresh();
+        }
+        let projection = &mut a.projection;
+        let prior_row =
+            prior_message_row(&a.labels, projection.messages(), &observation, fallback_ms);
         let prior_parts = if matches!(observation, Event::LivePiece { .. }) {
             projection
                 .live_parts()
@@ -231,6 +207,7 @@ impl SwitchboardTransport {
         } else {
             std::collections::HashMap::new()
         };
+        let previous_turn = projection.running_turn_id().map(str::to_owned);
         let was_trimmed = projection.newer_trimmed();
         let delta = projection
             .apply_observation(generation, observation)
@@ -240,7 +217,33 @@ impl SwitchboardTransport {
         }
         a.release_settled_page();
         let projection = &a.projection;
-        let signal = ExecutionSignal::of(&delta, live, projection.running_turn_id().is_some());
+        if !projection.revoked()
+            && (baseline
+                || matches!(
+                    delta,
+                    ObservationDelta::RunningTurnChanged { .. }
+                        | ObservationDelta::SnapshotEnded { .. }
+                        | ObservationDelta::StreamEnded { .. }
+                        | ObservationDelta::NeedsFreshCut { .. }
+                ))
+        {
+            self.update_tool_activity(a, screen.connection);
+        } else if projection.revoked() {
+            a.labels.pending_rows.take();
+            screen
+                .recovery
+                .recent
+                .retain(|check| check.args.target != a.target);
+            if screen.recovery.worker {
+                screen.recovery.changed.notify_one();
+            }
+        }
+        let projection = &a.projection;
+        let signal = if baseline && projection.running_turn_id().is_none() {
+            ExecutionSignal::Unchanged
+        } else {
+            ExecutionSignal::of(&delta, live, projection.running_turn_id().is_some())
+        };
         let session_id = a.target.session_id.clone();
         if projection.revoked()
             || matches!(
@@ -263,7 +266,27 @@ impl SwitchboardTransport {
         }
         // Stream termination can clear the running turn or revoke the session.
         // Text deltas alone do not change the plugin's controls.
-        let controls_changed = was_trimmed != projection.newer_trimmed()
+        let refresh = if live
+            && projection.running_turn_id().is_some()
+            && previous_turn.as_deref() != projection.running_turn_id()
+        {
+            if !baseline && let Some(turn) = projection.running_turn_id() {
+                let caps = screen
+                    .selection
+                    .current
+                    .as_ref()
+                    .filter(|(target, _)| target == &a.target)
+                    .map(|(_, caps)| caps);
+                a.labels.observe_start(turn, caps);
+            }
+            Some(a.target.clone())
+        } else if settings_hint && !projection.revoked() {
+            Some(a.target.clone())
+        } else {
+            None
+        };
+        let controls_changed = matches!(delta, ObservationDelta::SnapshotEnded { .. })
+            || was_trimmed != projection.newer_trimmed()
             || matches!(
                 delta,
                 ObservationDelta::RunningTurnChanged { .. }
@@ -278,30 +301,45 @@ impl SwitchboardTransport {
         {
             self.emit_message_change(
                 id,
+                &a.labels,
                 &change.message,
                 Some(&change.previous),
                 false,
                 fallback_ms,
             );
         }
+        let item_applied = matches!(delta, ObservationDelta::ItemApplied { .. });
         match delta {
             ObservationDelta::QueueChanged => {}
+            ObservationDelta::ApprovalsChanged => {
+                if live
+                    && let Some(wake) = a.approval_wake.as_ref().and_then(std::sync::Weak::upgrade)
+                {
+                    // The mutex also covers manual and form reads. Never wait for
+                    // it here: a reply that lands after this hint is ambiguous.
+                    let idle = a.pending_approval_read.is_none()
+                        && self.approval_refresh.try_lock().is_ok();
+                    let before = ApprovalBaseline::at_hint(screen.core.approvals(&a.target), idle);
+                    a.pending_approval_read = Some(ApprovalTrigger::Hint(before));
+                    wake.notify_one();
+                }
+            }
             ObservationDelta::TitleChanged => {
                 let title = projection
                     .title()
                     .map(agstui_projection::SanitizedText::sanitize);
                 let target = a.target.clone();
-                // A provider replays its own title on later prompts. A rename made here stays.
-                if let Some(safe) = title
-                    && !state.manual_titles.contains_key(&target)
-                {
-                    self.emit(
-                        "session.renamed",
-                        json!({"sessionID":target.session_id,"title":safe.as_str()}),
+                if let Some(safe) = title {
+                    self.learn_name(
+                        &mut state,
+                        &target,
+                        crate::session_names::NameSource::Reported(safe.as_str()),
                     );
-                    state.core.apply_confirmed_title(&target, safe.as_str());
                 }
             }
+            ObservationDelta::ItemApplied {
+                usage_only: true, ..
+            } => {}
             ObservationDelta::ItemApplied {
                 message_stable_id, ..
             } => {
@@ -315,7 +353,14 @@ impl SwitchboardTransport {
                         .filter(|(stable_id, _)| stable_id == &message_stable_id)
                         .map(|(_, row)| row);
                     let streaming = a.started_live_messages.remove(&message_stable_id);
-                    self.emit_message_change(id, message, previous, streaming, fallback_ms);
+                    self.emit_message_change(
+                        id,
+                        &a.labels,
+                        message,
+                        previous,
+                        streaming,
+                        fallback_ms,
+                    );
                 }
             }
             ObservationDelta::LivePieceUpdated { item_id, part_id } => {
@@ -339,7 +384,7 @@ impl SwitchboardTransport {
                             if matches!(row.identity, MessageIdentity::AssistantGroup { .. })
                                 && a.started_live_messages.insert(message.clone())
                             {
-                                self.start_step(id, message);
+                                self.start_step(id, row, &a.labels);
                                 if let LivePart::Text { ordinal } = place {
                                     self.start_text(id, message, ordinal);
                                 }
@@ -386,132 +431,39 @@ impl SwitchboardTransport {
             ),
             ObservationDelta::SnapshotEnded { .. } | ObservationDelta::Ignored => {}
         }
-        self.track_execution(&mut state, &session_id, signal);
+        let named = item_applied && self.name_from_history(&mut state);
+        if state.connection.live() || matches!(signal, ExecutionSignal::LinkLost) {
+            self.track_execution(&mut state, &session_id, signal);
+        }
+        let refresh = refresh.map(|target| (target, state.selection.choices_read.clone()));
         drop(state);
-        if controls_changed {
+        if let Some((target, gate)) = refresh
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let owner = self.clone();
+            runtime.spawn(async move {
+                owner.read_choices(target, false, gate).await;
+            });
+        }
+        if controls_changed || named || refresh_refused {
             self.notify_change();
         }
         Ok(())
     }
-
-    fn start_step(&self, session: &str, id: &str) {
-        self.emit(
-            "session.step.started",
-            json!({
-                "sessionID":session, "assistantMessageID":id,
-                "agent":"switchboard","model":{"id":"gateway","providerID":"switchboard"},
-                "started":self.clock.now_unix_ms()
-            }),
-        );
-    }
-
-    fn start_text(&self, session: &str, id: &str, ordinal: i64) {
-        self.emit(
-            "session.text.started",
-            json!(SessionTextStartedData {
-                session_id: session.into(),
-                assistant_message_id: id.into(),
-                ordinal,
-            }),
-        );
-    }
-
-    /// OpenCode writes a finished text to the answer's last text part.
-    fn finish_last_text(&self, session: &str, id: &str, content: &[Value], started: bool) {
-        let texts = content
-            .iter()
-            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|part| part.get("text").and_then(Value::as_str));
-        let Some((ordinal, text)) = (0..).zip(texts).last() else {
-            return;
-        };
-        if !started {
-            self.start_text(session, id, ordinal);
-        }
-        self.emit(
-            "session.text.ended",
-            json!(SessionTextEndedData {
-                session_id: session.into(),
-                assistant_message_id: id.into(),
-                ordinal,
-                text: text.to_owned(),
-                native: None,
-            }),
-        );
-    }
-
-    fn finish_step(&self, session: &str, id: &str) {
-        self.emit(
-            "session.step.ended",
-            json!(SessionStepEndedData {
-                session_id: session.into(),
-                assistant_message_id: id.into(),
-                finish: SessionMessageAssistantFinish::Stop,
-                raw_finish: None,
-                native: None,
-                cost: 0.0,
-                tokens: TokenUsageInfo::default(),
-                snapshot: None,
-                files: None,
-            }),
-        );
-    }
-
-    pub(crate) fn emit_message_change(
-        &self,
-        session: &str,
-        message: &ProjectedMessage,
-        previous: Option<&Value>,
-        streaming: bool,
-        fallback_ms: u64,
-    ) {
-        let Some(row) = message_row(message, fallback_ms) else {
-            return;
-        };
-        if !streaming && previous == Some(&row) {
-            return;
-        }
-        let id = &message.stable_id;
-        if let Some(content) = row.get("content").and_then(Value::as_array) {
-            if !streaming && previous.is_none() {
-                self.start_step(session, id);
-            }
-            self.finish_last_text(session, id, content, streaming);
-            self.finish_step(session, id);
-            self.emit(
-                "session.message.content.updated",
-                json!({
-                    "sessionID":session,"messageID":id,"content":content
-                }),
-            );
-        } else if previous.is_none() && row.get("type").and_then(Value::as_str) == Some("system") {
-            // An inbox synthetic item can carry the saved notice ID across a reload.
-            self.emit("session.inbox.enqueued",json!({
-                "sessionID":session,"inboxID":id,
-                "item":{"type":"synthetic","delivery":"steer","payload":{"text":row.get("text"),"description":row.get("description")}}
-            }));
-            self.emit(
-                "session.inbox.delivered",
-                json!({"sessionID":session,"inboxID":id}),
-            );
-        } else if previous.is_none() && row.get("type").and_then(Value::as_str) == Some("user") {
-            // OpenCode moves a delivered prompt to the tail. Only new prompts belong there.
-            self.emit(
-                "session.inbox.enqueued",
-                json!({
-                    "sessionID":session, "inboxID":id,
-                    "item":{"type":"user","delivery":"steer","payload":{"text":row.get("text")}}
-                }),
-            );
-            self.emit(
-                "session.inbox.delivered",
-                json!({"sessionID":session,"inboxID":id}),
-            );
-        } else {
-            self.emit(
-                "switchboard.transcript.updated",
-                json!({"sessionID":session,"message":row}),
-            );
-        }
-    }
 }
+
+#[cfg(test)]
+#[path = "observation_retry_test.rs"]
+mod retry_tests;
+
+#[cfg(test)]
+#[path = "refused_page_test.rs"]
+mod refused_page_tests;
+
+#[cfg(test)]
+#[path = "renewal_history_test.rs"]
+mod renewal_history;
+
+#[cfg(test)]
+#[path = "return_history_test.rs"]
+mod return_history;

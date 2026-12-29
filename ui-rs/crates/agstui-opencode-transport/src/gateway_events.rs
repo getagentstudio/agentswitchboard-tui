@@ -237,8 +237,11 @@ pub(crate) fn observations(
                     "ended" => Event::Ended(parse::<Ended>(&data)?.reason),
                     "result" => order.result(decode_result(data.as_bytes(), &id)?, &target)?,
                     "protocolError" => {
-                        let ProtocolErrorFrame { message, .. } = parse(&data)?;
-                        return Err(transport(format!("gateway protocol error: {message}")));
+                        let ProtocolErrorFrame { code, message } = parse(&data)?;
+                        if code != "frameTooLarge" {
+                            return Err(transport(format!("gateway protocol error: {message}")));
+                        }
+                        Event::Ended(EndReason::StartAgain)
                     }
                     _ => return Err(transport("unknown or invalid gateway event")),
                 };

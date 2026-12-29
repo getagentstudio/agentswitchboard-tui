@@ -531,7 +531,11 @@ fn gateway_directory_allows_shared_agentstudio_but_keeps_tui_and_socket_private(
     let tui = studio.join("tui");
     fs::create_dir_all(&tui).unwrap();
     let socket = tui.join("gateway.sock");
-    let _listener = UnixListener::bind(&socket).unwrap();
+    // Bind under the short name first. A long temporary root can leave
+    // too few bytes for the full gateway pathname in sockaddr_un.
+    let short = home.path().join("s");
+    let _listener = UnixListener::bind(&short).unwrap();
+    fs::rename(short, &socket).unwrap();
     let chmod = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
     let opens = || super::open_gateway_directory(home.path()).is_ok();
     for (studio_mode, tui_mode, socket_mode, accepted) in [

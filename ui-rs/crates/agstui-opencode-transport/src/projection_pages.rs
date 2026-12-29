@@ -7,7 +7,6 @@ use crate::{
     page_cursors::PageQuery,
     page_in_flight::PagePurpose,
     page_steps::{PageGoal, PageJob, PageStep, retired_pin},
-    transcript_rows::message_row,
 };
 use adapter_api::{error::TaggedError, generated::MessageNotFoundError, transport::Response};
 use agstui_driving_core::DriveEvent;
@@ -32,8 +31,24 @@ pub(crate) fn decode_path_segment(segment: &str) -> Option<String> {
 
 impl SwitchboardTransport {
     pub(crate) fn detach_locked(&self, state: &mut Screen) {
+        state.store_lagged = false;
+        state.selection.admission_alias = None;
+        state.selection.mention_search = None;
+        state.selection.files.cancel();
+        state.selection.effort = Default::default();
+        state.selection.model = Default::default();
+        state.selection.choices_read = Default::default();
+        state.selection.codex_probe = Default::default();
         state.focus_revision = Default::default();
+        if !state.connection.relay_closed() {
+            state.connection = Default::default();
+        }
         if let Some(a) = state.attachment.take() {
+            if !a.projection.revoked() && !a.labels.turns.is_empty() {
+                state
+                    .detached_models
+                    .insert(a.target.clone(), a.labels.turns);
+            }
             let target = a.projection.detach();
             state.core.apply(DriveEvent::SessionDetached { target });
             self.attached.send_replace(None);
@@ -74,6 +89,8 @@ impl SwitchboardTransport {
             .filter(|t| t.session_id == id)
             .cloned()
             .ok_or_else(|| refusal(409, "session is not focused"))?;
+        let blocked = state.selection.send_block(&target);
+        let state_missing_catalog = state.selection.current.is_none();
         if let Some(a) = state.attachment.as_mut() {
             if a.target != target || a.projection.revoked() {
                 return Err(refusal(403, "attachment unavailable"));
@@ -84,6 +101,11 @@ impl SwitchboardTransport {
                 return Ok((job, step));
             }
             let mut job = PageJob::new(PageGoal::Newest);
+            if let Some(reason) = blocked
+                && state_missing_catalog
+            {
+                return Ok((job, PageStep::Ready(a.unavailable_page(reason))));
+            }
             if let Some(reason) = &a.unavailable_reason {
                 let page = a.unavailable_page(reason);
                 return Ok((job, PageStep::Ready(page)));
@@ -110,9 +132,28 @@ impl SwitchboardTransport {
             SessionProjection::open(target.clone(), state.generation, self.limits)
                 .map_err(|_| refusal(409, "invalid attachment"))?;
         let mut attachment = Attachment::new(target.clone(), projection, self.clock.now_unix_ms());
+        if let Some(turns) = state.detached_models.remove(&target) {
+            attachment.labels.turns = turns;
+        }
+        attachment.fork_row = state
+            .forks
+            .get(&target)
+            .map(|origin| origin.row(attachment.opened_at_ms));
+        if let Some(reason) = blocked
+            && state_missing_catalog
+        {
+            attachment.projection.cancel_in_flight(ticket);
+            let response = attachment.unavailable_page(reason);
+            state.attachment = Some(attachment);
+            return Ok((PageJob::new(PageGoal::Newest), PageStep::Ready(response)));
+        }
         let request = attachment.send_page((ticket, args), PagePurpose::Transcript);
         state.attachment = Some(attachment);
-        self.attached.send_replace(Some((state.generation, target)));
+        // Show existing history without waiting on the model picker. An
+        // unprobed Codex session may have no Router log to follow.
+        if state.action_block(&target).is_none() && !state.selection.awaiting_codex(&target) {
+            self.attached.send_replace(Some((state.generation, target)));
+        }
         Ok((PageJob::new(PageGoal::Newest), PageStep::Read(request)))
     }
 
@@ -141,7 +182,13 @@ impl SwitchboardTransport {
                     .flat_map(|first| first.messages.messages()),
             )
             .find(|message| message.stable_id == message_id)
-            .and_then(|message| message_row(message, attachment.opened_at_ms))
+            .and_then(|message| {
+                let mut row = attachment
+                    .labels
+                    .message_row(message, attachment.opened_at_ms)?;
+                attachment.labels.label(&mut row, message);
+                Some(row)
+            })
         else {
             return Err(json_response(
                 404,
@@ -161,6 +208,7 @@ impl SwitchboardTransport {
             MessageRoute::Message(id, message_id) => self.message(id, message_id),
             MessageRoute::Page(id) => {
                 if let PageQuery::Oldest { limit } = query
+                    && !self.codex_disconnected(id)
                     && let Some(reply) = self.first_page(id, limit).await
                 {
                     return reply;
@@ -199,11 +247,27 @@ impl PageJob {
                     },
                 ));
             };
+            if answer.is_err() && matches!(self.goal, PageGoal::Newest) {
+                let probe = {
+                    let screen = transport.lock();
+                    shown(&screen) && screen.selection.awaiting_codex(&target)
+                };
+                if probe {
+                    transport.load_focused_choices(&target.session_id).await;
+                }
+            }
             // Taken after the pending read, which locks the screen itself as it ends.
             let mut state = transport.lock();
             if !shown(&state) {
                 return Err(refusal(409, "session changed"));
             }
+            let codex_disconnected = state.selection.send_block(&target).is_some();
+            let archived = state.is_archived(&target);
+            let can_follow = !archived
+                && !codex_disconnected
+                && !state.selection.awaiting_codex(&target)
+                && !state.connection.relay_closed();
+            let live = state.connection.live();
             let a = state
                 .attachment
                 .as_mut()
@@ -214,30 +278,51 @@ impl PageJob {
             let reply = match answer {
                 Ok(reply) => reply,
                 Err(err) => {
+                    let cause = crate::follow_recovery::loss_cause(&err);
                     let error = err.to_string();
-                    let failed = a
-                        .projection
-                        .fail_in_flight(pending.ticket.clone(), error.clone());
+                    let failed = a.projection.fail_in_flight(pending.ticket.clone(), error);
                     if matches!(failed, WindowDelta::IgnoredStale) {
                         return Err(refusal(409, "superseded page"));
                     }
                     if a.projection.as_of().is_some() || !matches!(self.goal, PageGoal::Newest) {
                         return Err(refusal(502, "page unavailable"));
                     }
-                    a.mark_unavailable(&error);
-                    let response =
-                        a.unavailable_page(a.unavailable_reason.as_deref().unwrap_or_default());
-                    let lost = a.projection.observation_lost();
-                    transport.attached.send_replace(None);
+                    if archived {
+                        let reason =
+                            agstui_projection::router_reason_words::ARCHIVED_HISTORY_UNAVAILABLE;
+                        a.unavailable_reason = Some(reason.into());
+                        return Ok(a.unavailable_page(reason));
+                    }
+                    let reason = if codex_disconnected {
+                        agstui_projection::router_reason_words::CODEX_DISCONNECTED
+                    } else {
+                        crate::READ_FAILED
+                    };
+                    if !codex_disconnected {
+                        a.unavailable_reason = Some(reason.into());
+                    }
+                    let response = a.unavailable_page(reason);
+                    let lost = !live;
+                    if codex_disconnected {
+                        transport.attached.send_replace(None);
+                    } else if can_follow && transport.attached.borrow().is_none() {
+                        transport
+                            .attached
+                            .send_replace(Some((open_id, target.clone())));
+                    }
                     drop(state);
-                    if !lost {
-                        transport.apply_event(open_id, agentstudio_gateway_contract::observation_records::SessionObservation::Ended(
-                            agentstudio_gateway_contract::observation_records::EndReason::Lost
-                        )).map_err(|_|refusal(502,"invalid attachment"))?;
+                    if !lost
+                        && !codex_disconnected
+                        && let Some(cause) = cause
+                    {
+                        transport.restart_after_loss(&target, cause);
+                    } else if !lost && !codex_disconnected {
+                        transport.mark_link_down(&target);
                     }
                     return Ok(response);
                 }
             };
+            let was_blocked = a.projection.newest_too_large();
             let was_trimmed = a.projection.newer_trimmed();
             let needed_fresh_cut = a.projection.needs_fresh_cut();
             let next = if let Some(reason) = retired_pin(&pending.ticket, &reply) {
@@ -258,14 +343,19 @@ impl PageJob {
                     Err(refused) => Err(refused.response()),
                 }
             };
+            let blocked_changed = was_blocked || a.projection.newest_too_large();
             let newer_trimmed = a.projection.newer_trimmed();
             let restart_follow = needed_fresh_cut && !a.projection.needs_fresh_cut();
-            if restart_follow {
+            if can_follow
+                && live
+                && (restart_follow || transport.attached.borrow().is_none() && next.is_ok())
+            {
                 // The page replaces messages. Only a fresh observation replays the paused queue.
                 transport.attached.send_replace(Some((open_id, target)));
             }
+            let named = transport.name_from_history(&mut state);
             drop(state);
-            if restart_follow || was_trimmed != newer_trimmed {
+            if named || blocked_changed || restart_follow || was_trimmed != newer_trimmed {
                 transport.notify_change();
             }
             step = next?;

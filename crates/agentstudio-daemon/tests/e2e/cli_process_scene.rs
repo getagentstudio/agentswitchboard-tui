@@ -151,7 +151,16 @@ impl CliProcessScene {
         pinned: PinnedKey,
         configure: impl FnOnce(&mut RemoteLinkConfig),
     ) -> Self {
-        Self::launch_in(pinned, configure, tempfile::tempdir_in("/tmp").unwrap()).await
+        Self::launch_in(
+            pinned,
+            configure,
+            tempfile::Builder::new()
+                .prefix("gw")
+                .rand_bytes(6)
+                .tempdir()
+                .unwrap(),
+        )
+        .await
     }
 
     pub async fn launch_in(
@@ -236,7 +245,11 @@ impl CliProcessScene {
                 .raw_public_key()
                 .to_vec(),
         };
-        let socket = directory.path().join("gateway.sock");
+        // Keep the ordinary launcher name when it fits Darwin's sockaddr_un.
+        let mut socket = directory.path().join("gateway.sock");
+        if socket.as_os_str().len() >= 104 {
+            socket = directory.path().join("g");
+        }
         let endpoint = target(FORTY).endpoint;
         let mut gateway_config = RemoteLinkConfig {
             extra_endpoints: vec![],

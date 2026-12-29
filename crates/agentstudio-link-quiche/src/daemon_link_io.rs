@@ -222,10 +222,16 @@ impl DaemonLink {
             DaemonCommand::AnswerPage { read, page } => self.answer_page(read, page),
             DaemonCommand::LiveOn { follow, event } => self.live_on(&follow, event),
             DaemonCommand::PieceOn { follow, frame } => self.piece_on(&follow, frame),
-            DaemonCommand::EndFollowOn { follow, end } => self.end_follow_on(&follow, end),
+            DaemonCommand::BindingRevokedOn { follow } => {
+                self.end_follow_on(&follow, agentstudio_link_wire::FollowEnd::NotAdmitted)
+            }
+            DaemonCommand::EndFollowOn { follow, end } => {
+                self.end_follow_on(&follow, self.follow_ending(follow.stream_id, end))
+            }
             DaemonCommand::Live { session, event } => self.live(&session, event),
             DaemonCommand::EndFollow { session, end } => {
                 if let Some((stream_id, _)) = self.follow_lanes.remove(&session) {
+                    let end = self.follow_ending(stream_id, end);
                     let bytes = self.encode(LinkMessage::FollowEnd(end));
                     self.offers.enqueue(stream_id, bytes);
                     self.finish_after_drain.insert(stream_id);

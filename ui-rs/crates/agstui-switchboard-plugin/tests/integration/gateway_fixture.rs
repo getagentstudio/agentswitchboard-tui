@@ -6,8 +6,7 @@ use agentstudio_gateway_contract::session_command_wire::{
     SessionCommandResult, SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-    SessionCreateReply,
+    SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
@@ -22,7 +21,7 @@ use agentstudio_gateway_contract::observation_records::{
 };
 use agstui_driving_core::{BackendError, GatewayBackendPort, ObservationStream};
 
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use serde_json::json;
 use std::sync::{
     Mutex,
@@ -31,11 +30,15 @@ use std::sync::{
 
 #[derive(Default)]
 pub struct Gateway {
+    pub directory_rows: AtomicUsize,
+    pub watches: AtomicUsize,
     pub decisions: Mutex<Vec<ApprovalDecideArguments>>,
     pub sent: Mutex<Vec<String>>,
     pub submitted_actions: Mutex<Vec<serde_json::Value>>,
+    pub finish_follow: std::sync::Arc<tokio::sync::Notify>,
     pub turn: Mutex<Option<String>>,
     pub pages: AtomicUsize,
+    pub empty_next_list: std::sync::atomic::AtomicBool,
 }
 
 pub fn payload() -> String {
@@ -53,8 +56,17 @@ impl GatewayBackendPort for Gateway {
         &self,
         _: SessionListArguments,
     ) -> BoxFuture<'_, Result<SessionListReply, BackendError>> {
-        Box::pin(async {
-            Ok(serde_json::from_value(json!({"sessions":[{"sessionId":"ses_demo","machineId":"m","endpoint":target().endpoint,"title":"Demo"}],"partial":true})).unwrap())
+        Box::pin(async move {
+            let count = self.directory_rows.load(Ordering::SeqCst).max(1);
+            let sessions = (0..count)
+                .map(|index| {
+                    json!({
+                        "sessionId":if index==0{"ses_demo".to_owned()}else{format!("ses_{index}")},
+                        "machineId":"m","endpoint":target().endpoint,"title":"Demo"
+                    })
+                })
+                .collect::<Vec<_>>();
+            Ok(serde_json::from_value(json!({"sessions":sessions,"partial":true})).unwrap())
         })
     }
     fn focus_session(
@@ -107,6 +119,16 @@ impl GatewayBackendPort for Gateway {
     ) -> BoxFuture<'_, Result<ObservationStream, BackendError>> {
         Box::pin(async move {
             assert_eq!(session, target());
+            if self.watches.fetch_add(1, Ordering::SeqCst) > 0 {
+                let returned: ObservationStream =
+                    stream::iter([Ok(SessionObservation::SnapshotEnd(Cursor {
+                        epoch: 1,
+                        sequence: 1,
+                    }))])
+                    .chain(stream::pending())
+                    .boxed();
+                return Ok(returned);
+            }
             let turn = SessionObservation::Live {
                 cursor: Cursor {
                     epoch: 1,
@@ -120,10 +142,13 @@ impl GatewayBackendPort for Gateway {
                     },
                 },
             };
-            let events: ObservationStream = Box::pin(stream::iter([
-                Ok(turn),
-                Ok(SessionObservation::Ended(EndReason::Continue)),
-            ]));
+            let finish = self.finish_follow.clone();
+            let events: ObservationStream = stream::iter([Ok(turn)])
+                .chain(stream::once(async move {
+                    finish.notified().await;
+                    Ok(SessionObservation::Ended(EndReason::Continue))
+                }))
+                .boxed();
             Ok(events)
         })
     }
@@ -133,6 +158,15 @@ impl GatewayBackendPort for Gateway {
     ) -> BoxFuture<'_, Result<SessionApprovalsReply, BackendError>> {
         Box::pin(async move {
             assert_eq!(args.target, target());
+            if self.directory_rows.load(Ordering::SeqCst) > 0 {
+                return Ok(SessionApprovalsReply::Ready{items:serde_json::from_value(json!([{
+                    "kind":"providerQuestion","requestId":"release-label","prompt":"What release label should I use?",
+                    "fields":[{"kind":"text","fieldId":1,"label":"Release label","required":true}]
+                }])).unwrap()});
+            }
+            if self.empty_next_list.swap(false, Ordering::SeqCst) {
+                return Ok(SessionApprovalsReply::Ready { items: vec![] });
+            }
             let items = json!([{"kind":"providerApproval","title":"Read","subject":payload(),"requestId":"per_demo","options":[{"id":4,"label":"Once","effect":"allow","lasts":"thisRequest","allowAlways":false}]}]);
             Ok(SessionApprovalsReply::Ready {
                 items: serde_json::from_value(items).unwrap(),
@@ -228,8 +262,9 @@ impl GatewayBackendPort for Gateway {
     }
     fn session_capabilities(
         &self,
-        _: SessionCapabilitiesArguments,
-    ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
-        panic!("unexpected capabilities")
+        args: SessionCapabilitiesArguments,
+    ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
+        assert_eq!(args.target, target());
+        Box::pin(async { Ok(Err("storeUnavailable".into())) })
     }
 }

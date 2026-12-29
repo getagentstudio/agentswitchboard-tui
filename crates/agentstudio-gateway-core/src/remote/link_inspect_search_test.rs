@@ -54,6 +54,7 @@ pub(crate) fn inspect_reply(session_id: &str, readiness: router::SessionReadines
     let reply: router::InspectResponse = router::SessionCallResponse::Ok {
         address: address(session_id),
         waiting_prompts: Vec::new(),
+        unreadable_waiting: None,
         body: router::InspectBody { readiness },
     };
     serde_json::to_string(&reply).unwrap()

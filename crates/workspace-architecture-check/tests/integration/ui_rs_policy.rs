@@ -95,6 +95,7 @@ fn ui_rs_crate_layer_boundaries() {
                 deps,
                 BTreeSet::from([
                     "opencode-plugin-abi",
+                    "state-machine-core",
                     "agstui-driving-core",
                     "agstui-projection",
                     "agentstudio-gateway-contract"

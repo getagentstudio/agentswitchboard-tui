@@ -32,6 +32,8 @@ pub enum DaemonCommand {
         follow: FollowKey,
         frame: RouterFrame,
     },
+    /// A complete directory withdrew this follow's workspace binding.
+    BindingRevokedOn { follow: FollowKey },
     /// The session stream ends one connection's follow.
     EndFollowOn { follow: FollowKey, end: FollowEnd },
     /// A live event for a followed session.

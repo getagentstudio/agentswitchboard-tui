@@ -1,7 +1,10 @@
 #!/usr/bin/env bun
 // Run the signed native UI through a fixture relay on one real PTY. All observations
 // come from current terminal cells, the private gateway log or the tracked processes.
+import { shownForDecision } from "./approval-dialog-rows.ts";
+import { driverNow } from "./driver-clock.ts";
 import assert from "node:assert/strict";
+import { hasNewPromptReceipt } from "./prompt-receipt.ts";
 import { chromePath, usage } from "./native-journey-options.ts";
 import { driveSessionActions } from "./session-action-journeys.ts";
 import {
@@ -36,6 +39,7 @@ import {
 } from "./native-tui-harness.ts";
 import { findDeveloperIdHash } from "./stage1-signing.ts";
 import { encodeTerminalKeys } from "./wterm-key-encoder.ts";
+import { terminalTap } from "./terminal-tap.ts";
 import { renderOriginal } from "./wterm-original-capture.ts";
 import { ManagedPty } from "./wterm-pty-session.ts";
 import {
@@ -46,7 +50,7 @@ import {
   snapshotGrid,
 } from "./wterm-terminal-core.ts";
 
-const picker = "Sessions  F6";
+const picker = "Sessions";
 const search = "Search sessions";
 const prompt = "Verify native wterm prompt roundtrip";
 const scripted = "Scripted live SSE update #521";
@@ -54,10 +58,6 @@ const initial = parseGridDimensions(ADOPTED_TUI_GRIDS[0]);
 
 function saveJson(path: string, data: unknown): void {
   writeFileSync(path, JSON.stringify(data, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-}
-
-function terminalFlags(terminal: Bun.Terminal): readonly number[] {
-  return [terminal.inputFlags, terminal.outputFlags, terminal.localFlags, terminal.controlFlags];
 }
 
 interface RunContext {
@@ -75,7 +75,6 @@ class NativeJourney {
   readonly completed: string[] = [];
   readonly captures: string[] = [];
   readonly childPid: number;
-  readonly initialFlags: readonly number[];
   readonly evidence: Record<string, unknown> = {};
 
   constructor(
@@ -83,7 +82,10 @@ class NativeJourney {
     readonly context: RunContext,
   ) {
     this.childPid = pty.proc.pid;
-    this.initialFlags = terminalFlags(pty.pty);
+  }
+
+  private tap(label: string): void {
+    this.send("-l", terminalTap(this.currentScreen(label), label));
   }
 
   private send(...keys: string[]): void {
@@ -210,9 +212,9 @@ class NativeJourney {
   }
 
   async searchJump(): Promise<void> {
-    this.send("C-f");
+    this.send("-l", "/search", "Enter");
     await this.visible("search", search);
-    this.send("Tab", "-l", searchNeedle);
+    this.send("-l", searchNeedle);
     await this.visible("query", search, searchNeedle);
     this.send("Enter");
     await this.visible("result", search, "Historical checkpoint #120");
@@ -223,19 +225,18 @@ class NativeJourney {
         !screen.includes(search) && screen.includes(searchNeedle) && screen.includes("#120"),
     );
     assertSearchJumpAnchored(frame, searchNeedle, 120, "jump");
-    this.send("C-f");
+    this.send("-l", "/search", "Enter");
     await this.visible("reload", search, trimLabel);
-    this.send("C-l");
+    this.tap("Reload live tail");
     await this.observe(
       "reloaded",
-      (screen: string): boolean => screen.includes(search) && !screen.includes(trimLabel),
+      (screen: string): boolean => !screen.includes(search) && !screen.includes(trimLabel),
     );
-    this.send("Escape");
     const restored = await this.observe(
       "restored",
       (screen: string): boolean => !screen.includes(search) && screen.includes("#520"),
     );
-    assertTailRestored(restored, 520, "Ctrl+L");
+    assertTailRestored(restored, 520, "Reload live tail");
     this.completed.push("3 search jump and reload");
   }
 
@@ -251,15 +252,15 @@ class NativeJourney {
   }
 
   async submitPrompt(): Promise<void> {
-    const offset = this.gatewayLog().length;
     this.send("-l", prompt);
     await this.visible("composed", prompt);
+    const offset = this.gatewayLog().length;
     this.send("Enter");
     await this.observe(
       "submitted",
       (frame: string): boolean =>
         frame.includes(prompt) &&
-        /fixture-command .*action=autoPrompt receipt=521\b/.test(this.gatewayLog().slice(offset)),
+        hasNewPromptReceipt(this.gatewayLog(), offset),
     );
     // drive_fixture records only a user message. The assistant comes from the scripted batch.
     await this.publish(scripted, "scripted");
@@ -270,59 +271,58 @@ class NativeJourney {
   }
 
   async approvals(): Promise<void> {
-    const waiting = await this.visible("requests", "F7 Review requests");
+    const waiting = await this.visible("requests", "Review requests");
     assert(!waiting.includes("Permission required"), "a second prompt shows the approval");
-    this.send("F7");
+    this.tap("Review requests");
     const first = await this.visible(
       "first",
       "Approval 1/3",
       "Run the test suite",
-      "[a] Allow once",
+      "Allow once",
     );
     assert(!first.includes("Allow always"), "unverified persistent permission offered");
-    this.send("Right");
+    this.tap("Next");
     await this.visible("second", "Approval 2/3", "Edit the agent settings");
-    this.send("Right");
+    this.tap("Next");
     await this.visible(
       "form",
-      "Question 3/3",
+      "Question 1 of 5",
       "How should the release go out?",
       "Release name",
-      "Build number",
-      "Publish now",
-      "Channel",
-      "Colours",
-      "Tab edit #1",
+      "Tab next",
     );
-    this.send("Left");
-    await this.visible("back-second", "Approval 2/3");
-    this.send("Left");
-    await this.visible("back-first", "Approval 1/3", "Run the test suite", "[a] Allow once");
-    this.send("a");
-    await this.visible("decided", "Approval 1/2", "Edit the agent settings", "[a] Allow once");
-    this.send("a");
-    await this.visible("question", "Question 1/1", "How should the release go out?", "Tab edit #1");
-    this.send("Tab", "-l", "v1.0");
-    await this.visible("release-name", "Tab edit #1", "v1.0");
+    this.tap("Next");
+    await this.visible("back-first", "Approval 1/3", "Run the test suite", "Allow once");
+    await this.observe("read-first", shownForDecision("Approval 1/3", driverNow));
+    this.tap("Allow once");
     this.send("Enter");
-    await this.visible("build-number", "Tab edit #2");
+    await this.visible("decided", "Approval 1/2", "Edit the agent settings", "Allow once");
+    await this.observe("read-second", shownForDecision("Approval 1/2", driverNow));
+    this.tap("Allow once");
     this.send("Enter");
-    await this.visible("publish-now", "Tab edit #3");
+    await this.visible("question", "Question 1 of 5", "How should the release go out?", "Release name");
+    await this.observe("read-form", shownForDecision("Question 1 of 5", driverNow));
+    this.send("-l", "v1.0");
+    await this.visible("release-name", "Question 1 of 5", "v1.0");
     this.send("Enter");
-    await this.visible("channel", "Tab edit #4");
-    // The same answer input keeps focus. The option list itself already contains "1".
-    this.send("-l", "1", "Enter");
-    await this.visible("colours", "Tab edit #5", "Enter send");
+    await this.visible("build-number", "Question 2 of 5", "Build number");
     this.send("Enter");
-    await this.visible("resolved", "No waiting requests");
-    this.send("Escape");
+    await this.visible("publish-now", "Question 3 of 5", "Publish now");
+    this.send("Enter");
+    await this.visible("channel", "Question 4 of 5", "Channel");
+    this.send("Right", "Enter");
+    await this.visible("colours", "Question 5 of 5", "Colours", "Enter confirm");
+    this.send("Enter");
+    await this.visible("review", "Review answers", "v1.0", "Enter send");
+    this.send("Enter");
+    await this.observe("resolved", (frame) => !frame.includes("Review answers") && !frame.includes("No waiting requests"));
     const tail = await this.observe(
       "dismissed",
       (frame: string): boolean =>
         frame.includes("Wterm assistant reply #520") &&
         !frame.includes("No waiting requests") &&
         !frame.includes("Permission required") &&
-        !frame.includes("F7 Review requests"),
+        !frame.includes("Review requests"),
     );
     assertTailRestored(tail, 520, "after approvals");
     this.completed.push("5 resolved both permissions and question form");
@@ -348,7 +348,7 @@ class NativeJourney {
   }
 
   async grids(): Promise<void> {
-    this.send("F6");
+    this.send("-l", "/sessions", "Enter");
     await this.visible("active-primary", picker, "> Daily fixture", "Second daily session");
     this.send("Down");
     await this.visible("selected", picker, "> Second daily session");
@@ -380,7 +380,7 @@ class NativeJourney {
         "UI child replaced",
       );
       await this.capture(grid + "-transcript");
-      this.send("F6");
+      this.send("-l", "/sessions", "Enter");
       const dialog = await this.visible(
         grid + "-picker",
         picker,
@@ -422,11 +422,11 @@ class NativeJourney {
       return undefined;
     });
     const exitCode = await pty.exitReceipt;
-    const finalFlags = terminalFlags(pty.pty);
+    const finalFlags = pty.terminalFlags();
     this.evidence.exit = {
       exitCode,
       signal: pty.proc.signalCode,
-      initialFlags: this.initialFlags,
+      initialFlags: pty.initialFlags,
       finalFlags,
       alternateScreen: pty.core?.usingAltScreen(),
       terminalClosed: pty.pty.closed,
@@ -435,7 +435,7 @@ class NativeJourney {
     assert.equal(pty.proc.signalCode, null);
     assert.equal(pty.core?.usingAltScreen(), false, "alternate screen not restored");
     assert(!pty.pty.closed, "termios unavailable after PTY closure");
-    assert.deepEqual(finalFlags, this.initialFlags, "terminal flags changed");
+    assert.deepEqual(finalFlags, pty.initialFlags, "terminal flags changed");
     assert(!existsSync(join(context.home, ".cache/agentswitchboard-tui")), "profile created");
   }
 }

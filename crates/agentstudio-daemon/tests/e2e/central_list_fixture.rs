@@ -101,6 +101,8 @@ fn listed(sessions: &[ListedSession], query: &str) -> String {
         .cloned()
         .collect();
     serde_json::to_string(&SessionListReply {
+        machines: None,
+        workspaces: None,
         sessions,
         partial: false,
         workspace_filter_applied: None,

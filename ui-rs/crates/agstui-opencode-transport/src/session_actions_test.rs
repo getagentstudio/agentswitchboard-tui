@@ -6,6 +6,92 @@ use agentstudio_gateway_contract::{
     session_command_wire::SessionCommandOutcome,
 };
 
+#[tokio::test]
+async fn uncertain_prompt_repeated_enter_keeps_one_operation_until_refusal() {
+    use agentstudio_gateway_contract::session_command_wire::{
+        SessionCommandResult, SessionCommandStatusArguments,
+    };
+    let (transport, backend) = setup_with_backend(Backend {
+        command_reply: Some((SessionCommandOutcome::CannotTellYet, None)),
+        ..Default::default()
+    });
+    open(&transport).await;
+    for id in ["msg_first", "msg_next"] {
+        let response = send(
+            &transport,
+            "session/ses_demo/prompt",
+            Some(json!({"text":"same draft","id":id})),
+        )
+        .await;
+        assert_eq!(response.status, 409);
+        assert_eq!(
+            backend.commands.lock().unwrap().len(),
+            1,
+            "no second submission while delivery is unknown"
+        );
+    }
+    let first = backend.commands.lock().unwrap()[0].clone();
+    let command_id = first.request["requestId"].as_str().unwrap().to_owned();
+    *backend.status_reply.lock().unwrap() = Some(SessionCommandResult {
+        command_id: command_id.clone(),
+        outcome: SessionCommandOutcome::NotAdmitted,
+        returned_text: None,
+        router_reply: None,
+    });
+    transport
+        .check_status(SessionCommandStatusArguments {
+            command_id,
+            target: first.target,
+        })
+        .await;
+    assert_eq!(
+        transport.take_undelivered("ses_demo").unwrap().0,
+        "same draft"
+    );
+    assert!(transport.take_undelivered("ses_demo").is_none());
+    assert_eq!(
+        send(
+            &transport,
+            "session/ses_demo/prompt",
+            Some(json!({"text":"same draft"}))
+        )
+        .await
+        .status,
+        409
+    );
+    assert_eq!(backend.commands.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn archive_and_another_session_cannot_consume_a_return() {
+    let (t, _) = setup_with_backend(Backend {
+        extra_sessions: 1,
+        ..Default::default()
+    });
+    open(&t).await;
+    let target = t.lock().focused.clone().unwrap();
+    t.offer_return(&target, "return-1", "private".into());
+    let item = t.waiting_writing(Some("ses_demo")).unwrap();
+    let previous = t.lock().chats.get(&target).cloned().unwrap_or_default();
+    assert!(
+        t.lock()
+            .change_availability(&target, agstui_projection::AvailabilityEvent::Archived)
+    );
+    assert!(t.waiting_writing(Some("ses_demo")).is_none());
+    assert!(!t.confirm_writing(&item, "private"));
+    assert!(t.open_session("ses_1").await);
+    assert!(t.waiting_writing(Some("ses_1")).is_none());
+    assert!(!t.confirm_writing(&item, "private"));
+    // Archive is terminal. Simulate a new accessible projection of the same chat.
+    t.lock().chats.insert(target.clone(), previous);
+    assert!(t.open_session("ses_demo").await);
+    get(&t, "session/ses_demo/message").await;
+    let same = t.waiting_writing(Some("ses_demo")).unwrap();
+    assert_eq!(item.revision, same.revision);
+    assert!(t.confirm_writing(&same, "private"));
+    assert!(t.waiting_writing(Some("ses_demo")).is_none());
+}
+
 #[path = "fork_errors_test.rs"]
 mod fork_errors;
 
@@ -97,7 +183,7 @@ async fn rewind_always_requests_a_refusal_and_never_changes_history() {
     ] {
         let (status, body) = action(&t, method, path, Value::Null).await;
         assert_eq!(status, 409);
-        assert_eq!(body["error"], "RewindUnsupported");
+        assert_eq!(body["error"], "Undo isn't available for this agent yet.");
         assert_eq!(
             t.with_projection(|p| p.messages().to_vec()).unwrap(),
             before
@@ -136,7 +222,7 @@ async fn rename_and_fork_only_publish_confirmed_results() {
     .await;
     let (status, reply) = action(&t, "POST", "/fork", json!({"cut_item_id":"user-item"})).await;
     assert_eq!(status, 400);
-    assert_eq!(reply["error"], "ForkUnsupported");
+    assert_eq!(reply["error"], "This agent can't copy a session.");
     assert_eq!(
         b.commands.lock().unwrap()[0].request["action"]["cutItemId"],
         "user-item"
@@ -168,7 +254,12 @@ async fn native_fork_refusal_displays_the_declared_reason() {
         })
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("ForkUnsupported"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("This agent can't copy a session."),
+        "{error}"
+    );
     assert_eq!(error.declared().unwrap().status, 400);
 }
 
@@ -222,7 +313,9 @@ async fn follow_notices_update_title_and_inbox_without_placing_messages() {
 async fn fresh_cut_after_resync_reopens_follow_and_restores_paused_inbox() {
     use futures_util::{FutureExt, stream};
 
-    let (t, backend) = setup();
+    let (mut t, backend) = setup();
+    let clock = Arc::new(ManualLinkClock::new());
+    t.clock = clock.clone();
     open(&t).await;
     let snapshot = |turn: &str, version: u64| {
         let queue = serde_json::from_value(json!({
@@ -277,20 +370,33 @@ async fn fresh_cut_after_resync_reopens_follow_and_restores_paused_inbox() {
     })
     .unwrap();
 
-    *backend.observation.lock().unwrap() =
-        Some(snapshot("second", 8).chain(stream::pending()).boxed());
+    *backend.observation.lock().unwrap() = Some(
+        snapshot("second", 8)
+            .chain(stream::iter([Ok(SessionObservation::SnapshotEnd(
+                Cursor {
+                    epoch: 9,
+                    sequence: 2,
+                },
+            ))]))
+            .chain(stream::pending())
+            .boxed(),
+    );
     let changes = Arc::new(AtomicU64::new(0));
     let counter = changes.clone();
     t.set_on_change(Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
     }));
-    get(&t, "session/ses_demo/message").await;
+    assert!(!t.connection().live());
+    event(&mut events, "switchboard.observation.ended").await;
+    let before = backend.page_calls.load(Ordering::SeqCst);
+    clock.advance(Duration::from_secs(1));
+    while let Some(Some(frame)) = events.body.next().now_or_never() {
+        frame.unwrap();
+    }
+    assert!(t.connection().live());
+    assert_eq!(backend.page_calls.load(Ordering::SeqCst), before + 1);
     assert_eq!(t.with_projection(|p| p.needs_fresh_cut()), Some(false));
     assert!(changes.load(Ordering::SeqCst) > 0);
-    // The SSE reader drives follow. Both the new snapshot and turn are ready now.
-    event(&mut events, "switchboard.turn.changed")
-        .now_or_never()
-        .expect("follow did not consume the replacement stream");
     assert!(backend.observation.lock().unwrap().is_none());
     t.with_projection(|p| {
         assert_eq!(p.running_turn_id(), Some("second"));
@@ -384,11 +490,11 @@ async fn queue_commands_bind_the_selected_version_and_never_edit_a_snapshot_loca
         } else {
             json!({"action":verb})
         };
+        let (status, changed) = action(&t, method, &format!("/inbox/{id}:6"), body.clone()).await;
+        assert_eq!(status, 409);
         assert_eq!(
-            action(&t, method, &format!("/inbox/{id}:6"), body.clone())
-                .await
-                .0,
-            409
+            changed["message"],
+            "This prompt changed meanwhile. The list is up to date now."
         );
         assert!(b.commands.lock().unwrap().is_empty());
         let (status, reply) = action(&t, method, &format!("/inbox/{id}:7"), body).await;
@@ -397,9 +503,9 @@ async fn queue_commands_bind_the_selected_version_and_never_edit_a_snapshot_loca
             assert_eq!(
                 reply["error"],
                 if change == "beingDelivered" {
-                    "BeingDelivered"
+                    "This prompt is being sent right now."
                 } else {
-                    "AlreadyPlaced"
+                    "This prompt was already sent."
                 }
             );
             assert!(reply.get("data").is_none());
@@ -473,126 +579,5 @@ async fn the_latest_rename_made_here_outlives_provider_title_replays() {
     assert_eq!(titles, [("ses_demo", "Beta"), ("ses_1", "Demo")]);
 }
 
-#[tokio::test]
-async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
-    for (kind, method, path, body, wire, ending, response) in [
-        (
-            "closeSession",
-            "POST",
-            "/close",
-            json!({}),
-            json!({"kind":"closeSession"}),
-            json!({"kind":"closed"}),
-            json!({"closed":true}),
-        ),
-        (
-            "archiveSession",
-            "POST",
-            "/archive",
-            json!({}),
-            json!({"kind":"archiveSession"}),
-            json!({"kind":"archived"}),
-            json!({"archived":true}),
-        ),
-        (
-            "sideChat",
-            "POST",
-            "/side-chat",
-            json!({"question":"next?","sideChatId":"thread"}),
-            json!({"kind":"sideChat","question":"next?","sideChatId":"thread"}),
-            json!({"kind":"sideChatAnswered","sideChatId":"thread","answerMarkdown":"**two**"}),
-            json!({"sideChatId":"thread","answer":"**two**"}),
-        ),
-        (
-            "closeSideChat",
-            "DELETE",
-            "/side-chat/thread",
-            Value::Null,
-            json!({"kind":"closeSideChat","sideChatId":"thread"}),
-            json!({"kind":"sideChatClosed"}),
-            json!({"closed":true}),
-        ),
-    ] {
-        let (t, b) = ready(kind, ending).await;
-        assert_eq!(
-            action(&t, method, path, body.clone()).await,
-            (200, json!({"data":response}))
-        );
-        assert_eq!(b.commands.lock().unwrap()[0].request["action"], wire);
-        if kind == "archiveSession" {
-            assert_eq!(
-                action(&t, "POST", "/prompt", json!({"text":"no write"}))
-                    .await
-                    .0,
-                409
-            );
-            assert_eq!(action(&t, "POST", "/compact", json!({})).await.0, 409);
-            assert_eq!(b.commands.lock().unwrap().len(), 1);
-            assert!(get(&t, "session/ses_demo/message").await["data"].is_array());
-        }
-        let (t, _) = ready(kind, json!({"kind":"mayHaveHappened"})).await;
-        let (status, unknown) = action(&t, method, path, body.clone()).await;
-        assert_eq!(status, 409);
-        assert!(
-            unknown["message"]
-                .as_str()
-                .unwrap()
-                .contains("outcome unknown")
-        );
-        let (t, _) = ready(kind, json!({"kind":"received"})).await;
-        assert_eq!(action(&t, method, path, body).await.0, 409);
-    }
-    let (t, _) = ready(
-        "compactSession",
-        json!({"kind":"compactionStarted","turnId":"turn"}),
-    )
-    .await;
-    let (status, body) = action(&t, "POST", "/compact", json!({"id":"msg_one"})).await;
-    assert_eq!(status, 200);
-    assert_eq!(body["data"]["compacted"], true);
-    assert_eq!(body["data"]["turnId"], "turn");
-    let compact: adapter_api::generated::SessionCompactOutput =
-        serde_json::from_value(body["data"].clone()).unwrap();
-    assert_eq!(compact.id.as_str(), "msg_one");
-    assert_eq!(compact.session_id.as_str(), "ses_demo");
-    let (t, _) = ready("compactSession", json!({"kind":"mayHaveHappened"})).await;
-    let (status, unknown) = action(&t, "POST", "/compact", json!({})).await;
-    assert_eq!(status, 409);
-    assert!(
-        unknown["message"]
-            .as_str()
-            .unwrap()
-            .contains("outcome unknown")
-    );
-}
-
-#[tokio::test]
-async fn side_chat_rejects_malformed_input_before_dispatch_and_preserves_refusals() {
-    let (t, b) = ready(
-        "sideChat",
-        json!({"kind":"refused","reason":"sideChatUnsupported"}),
-    )
-    .await;
-    for body in [
-        json!({"question":"a","extra":0}),
-        json!({"question":"a","sideChatId":null}),
-        json!({"question":" "}),
-        json!(["hi"]),
-    ] {
-        assert_eq!(action(&t, "POST", "/side-chat", body).await.0, 400);
-    }
-    assert!(b.commands.lock().unwrap().is_empty());
-    let (status, reply) = action(&t, "POST", "/side-chat", json!({"question":"hi"})).await;
-    assert_eq!(status, 409);
-    assert_eq!(reply["error"], "SideChatUnsupported");
-    for (reason, display) in [
-        ("compactUnsupported", "CompactUnsupported"),
-        ("turnRunning", "TurnRunning"),
-        ("stopNotSettled", "StopNotSettled"),
-    ] {
-        let (t, _) = ready("compactSession", json!({"kind":"refused","reason":reason})).await;
-        let (status, reply) = action(&t, "POST", "/compact", json!({})).await;
-        assert_eq!(status, 409);
-        assert_eq!(reply["error"], display);
-    }
-}
+#[path = "daily_actions_test.rs"]
+mod daily_actions;

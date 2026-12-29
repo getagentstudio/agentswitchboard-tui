@@ -13,12 +13,12 @@ use agentstudio_link_core::{
 use agentstudio_link_wire::wire_limits::GATEWAY_PAGE_ASKS_IN_FLIGHT;
 use agentstudio_link_wire::{
     ApplicationTag, ConnectionNumber, FollowStart, LinkFrameDecoder, LinkMessage, OfferClass,
-    PageQuery, PageRequest, RequestId, RouterReadTool, StreamHeader, StreamKind,
+    PageQuery, RequestId, RouterReadTool, StreamHeader, StreamKind,
 };
 
 use super::{
     ConnectionStreams, GatewayFollow, GatewayLink, GatewayStream, HELD_FLOOR_REFUSALS_MAX,
-    HeldPageCommand, HelloState, UpwardSend,
+    HeldPageCommand, HelloState, PageAsk, UpwardSend,
 };
 use crate::link_transport::{BIDI_STREAM_STEP, LinkTransport, first_local_bidi_stream};
 use crate::shim_messages::{GatewayCommand, GatewayOutput};
@@ -268,12 +268,17 @@ impl GatewayLink {
     /// Takes one page ask, or hands it back when it is at the floor and the
     /// most floor refusals are already held: its refusal is owed, so it
     /// waits until the screen takes them (R14, R17).
-    fn take_ask(
-        &mut self,
-        number: ConnectionNumber,
-        request: PageRequest,
-    ) -> Result<(), PageRequest> {
-        let id = request.request_id;
+    fn take_ask(&mut self, number: ConnectionNumber, request: PageAsk) -> Result<(), PageAsk> {
+        let id = request.id();
+        if self.version.0 == 1 && request.requires_v2() {
+            self.emit(GatewayOutput::PageEnded {
+                request: id,
+                end: agentstudio_link_wire::PageEnd::Refused {
+                    reason: agentstudio_link_wire::PageRefusalReason::BadRequest,
+                },
+            });
+            return Ok(());
+        }
         // The number is classified before the asks in flight are counted: a
         // replay stays silent and a number at the floor is told why, however
         // many asks are in flight.
@@ -294,22 +299,30 @@ impl GatewayLink {
         }
         // A Router call counts as the kind of read it is: a newer search
         // stops the older one whichever way it was asked (R30).
-        let kind = match request.query {
-            PageQuery::History { .. }
-            | PageQuery::RouterCall {
-                tool: RouterReadTool::Page,
-                ..
-            } => PageKind::History,
-            PageQuery::Search { .. }
-            | PageQuery::RouterCall {
-                tool: RouterReadTool::Search,
-                ..
-            } => PageKind::Search,
-            PageQuery::Inspect { .. }
-            | PageQuery::RouterCall {
-                tool: RouterReadTool::Inspect | RouterReadTool::WaitingApprovals,
-                ..
-            } => PageKind::Inspect,
+        let kind = match &request {
+            PageAsk::Start(..) => PageKind::Inspect,
+            PageAsk::Session(request) => match request.query {
+                PageQuery::History { .. }
+                | PageQuery::RouterCall {
+                    tool: RouterReadTool::Page,
+                    ..
+                } => PageKind::History,
+                PageQuery::Search { .. }
+                | PageQuery::RouterCall {
+                    tool: RouterReadTool::Search,
+                    ..
+                } => PageKind::Search,
+                PageQuery::Inspect { .. }
+                | PageQuery::RouterCall {
+                    tool:
+                        RouterReadTool::Inspect
+                        | RouterReadTool::WaitingApprovals
+                        | RouterReadTool::Capabilities
+                        | RouterReadTool::StartOptions
+                        | RouterReadTool::FilesFind,
+                    ..
+                } => PageKind::Inspect,
+            },
         };
         let effects = self.pages.ask(id, kind, self.now());
         // Only an accepted ask installs its body: a refused duplicate never
@@ -349,9 +362,10 @@ impl GatewayLink {
     /// the held line names.
     fn ask_is_held(&self, id: RequestId) -> bool {
         !self.pages.open_requests().any(|open| open == id)
-            && self.held_page_commands.iter().any(
-                |held| matches!(held, HeldPageCommand::Ask(request) if request.request_id == id),
-            )
+            && self
+                .held_page_commands
+                .iter()
+                .any(|held| matches!(held, HeldPageCommand::Ask(request) if request.id() == id))
     }
 
     fn run_commands(&mut self, number: ConnectionNumber) {
@@ -372,10 +386,23 @@ impl GatewayLink {
                         ) =>
                 {
                     self.held_page_commands
-                        .push_back(HeldPageCommand::Ask(request));
+                        .push_back(HeldPageCommand::Ask(PageAsk::Session(request)));
+                }
+                GatewayCommand::RequestStartOptions {
+                    request_id,
+                    arguments,
+                } => {
+                    let ask = PageAsk::Start(request_id, arguments);
+                    if !self.held_page_commands.is_empty()
+                        && !matches!(self.pages.classify_ask(request_id), AskClass::Replay)
+                    {
+                        self.held_page_commands.push_back(HeldPageCommand::Ask(ask));
+                    } else if let Err(ask) = self.take_ask(number, ask) {
+                        self.held_page_commands.push_back(HeldPageCommand::Ask(ask));
+                    }
                 }
                 GatewayCommand::RequestPage(request) => {
-                    if let Err(request) = self.take_ask(number, request) {
+                    if let Err(request) = self.take_ask(number, PageAsk::Session(request)) {
                         self.held_page_commands
                             .push_back(HeldPageCommand::Ask(request));
                     }

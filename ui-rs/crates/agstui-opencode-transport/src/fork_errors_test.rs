@@ -22,12 +22,24 @@ async fn fork_errors_distinguish_an_unknown_outcome_from_an_unlisted_child() {
     for (ending, reason) in [
         (
             json!({"kind":"mayHaveHappened"}),
-            "Command outcome unknown. Check status before retrying.",
+            agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
         ),
-        (json!({"kind":"received"}), "command not confirmed"),
-        (json!({"kind":"queueChanged"}), "command not confirmed"),
-        (json!({"kind":"sideChatAnswered"}), "command not confirmed"),
-        (json!({"kind":"forked"}), "command not confirmed"),
+        (
+            json!({"kind":"received"}),
+            "It may have been sent. Look at the session before you send it again.",
+        ),
+        (
+            json!({"kind":"queueChanged"}),
+            "It may have been sent. Look at the session before you send it again.",
+        ),
+        (
+            json!({"kind":"sideChatAnswered"}),
+            "It may have been sent. Look at the session before you send it again.",
+        ),
+        (
+            json!({"kind":"forked"}),
+            "It may have been sent. Look at the session before you send it again.",
+        ),
         (
             json!({"kind":"forked","child":{"sessionId":"missing"}}),
             "Fork created, refresh sessions to open it",
@@ -44,7 +56,11 @@ async fn fork_errors_cover_missing_focus_and_failed_submission() {
     assert_fork_error(transport, "session is not focused").await;
     let (transport, backend) = ready("forkSession", json!({})).await;
     backend.fail.store(true, Ordering::SeqCst);
-    assert_fork_error(transport, "command outcome unknown").await;
+    assert_fork_error(
+        transport,
+        agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -63,4 +79,30 @@ async fn fork_errors_preserve_revocation_and_reject_invalid_input_before_submiss
         .unwrap();
     assert_eq!(action(&transport, "POST", "/fork", json!({})).await.0, 403);
     assert!(backend.commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_a_definite_refusal_restores_the_side_command_once_to_its_parent() {
+    for refused in [true, false] {
+        let ending = if refused {
+            json!({"kind":"refused","reason":"forkUnsupported"})
+        } else {
+            json!({"kind":"mayHaveHappened","reason":"unknown"})
+        };
+        let (source, backend) = ready("forkSession", ending).await;
+        let parent = source.lock().focused.clone().unwrap();
+        let outcome = source.ask_side_question(&parent, "which file?").await;
+        assert_eq!(backend.commands.lock().unwrap().len(), 1);
+        assert!(source.take_undelivered("ses_1").is_none());
+        if refused {
+            assert!(matches!(outcome, crate::SideQuestion::Refused(_)));
+            assert_eq!(
+                source.take_undelivered("ses_demo").unwrap(),
+                ("/btw which file?".to_owned(), None)
+            );
+        } else {
+            assert!(matches!(outcome, crate::SideQuestion::Unknown));
+        }
+        assert!(source.take_undelivered("ses_demo").is_none());
+    }
 }

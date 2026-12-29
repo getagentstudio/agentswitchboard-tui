@@ -240,7 +240,7 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
         GatewayServer::bind_for_endpoint_with_read_limits(
             &launch.socket,
             source.clone(),
-            fixture_target().endpoint,
+            source.listed_target().endpoint,
             limits,
         )
         .await?
@@ -248,7 +248,7 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
         GatewayServer::bind_with_read_limits(
             &launch.socket,
             source.clone(),
-            fixture_target(),
+            source.listed_target(),
             limits,
         )
         .await?
@@ -268,8 +268,14 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
             primary
         }
     } else {
-        FixtureApprovalSource::empty(fixture_target())
+        source.scripted_approvals()
     };
+    let changes = source.clone();
+    let approvals = approvals.with_changes(Arc::new(move |target| {
+        if let Err(error) = changes.approvals_changed(target) {
+            eprintln!("fixture approval hint failed: {error}");
+        }
+    }));
     let server = server.with_fixture_peer().with_approval_source(approvals);
     let server = if launch.daily_use {
         let workspace = FixtureWorkspaceExt::new(source.clone(), clock.clone())?;

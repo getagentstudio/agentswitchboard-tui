@@ -23,6 +23,7 @@ use agentstudio_link_wire::{OfferClass, ScreenFocus, SessionRef, StreamKind, Str
 /// Which kind of data a lane carries on the daemon side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaneKind {
+    MachinePage,
     Control,
     /// One command call's reply (M4): rank 1, whatever the screen shows.
     Command,
@@ -193,7 +194,8 @@ impl OfferMachine {
             (StreamKind::Control, _) => LaneKind::Control,
             (StreamKind::LiveFollow, Some(session)) => LaneKind::Live { session },
             (StreamKind::Page, Some(session)) => LaneKind::Page { session },
-            (StreamKind::LiveFollow | StreamKind::Page, None) => {
+            (StreamKind::Page, None) => LaneKind::MachinePage,
+            (StreamKind::LiveFollow, None) => {
                 return Err(StreamRefusal::UnknownApplication);
             }
         };
@@ -270,13 +272,15 @@ impl OfferMachine {
             LaneKind::Live { session } | LaneKind::Page { session } if on_screen(session) => {
                 OfferClass::OnScreen
             }
-            LaneKind::Live { .. } | LaneKind::Page { .. } => OfferClass::Background,
+            LaneKind::MachinePage | LaneKind::Live { .. } | LaneKind::Page { .. } => {
+                OfferClass::Background
+            }
         }
     }
 
     fn take_offer(&mut self, stream_id: u64, class: OfferClass) -> Option<OfferWrite> {
         let lane = self.lanes.get_mut(&stream_id)?;
-        let history = matches!(lane.kind, LaneKind::Page { .. });
+        let history = matches!(lane.kind, LaneKind::MachinePage | LaneKind::Page { .. });
         let mut bytes = lane.pending.pop_front()?;
         lane.front_partial = false;
         if history && bytes.len() > OFFER_PIECE_BYTES {
@@ -301,7 +305,7 @@ impl OfferMachine {
                 (
                     *stream_id,
                     self.class_of(lane),
-                    matches!(lane.kind, LaneKind::Page { .. }),
+                    matches!(lane.kind, LaneKind::MachinePage | LaneKind::Page { .. }),
                 )
             })
             .collect()

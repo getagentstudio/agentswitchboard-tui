@@ -13,7 +13,7 @@
 //! What it does not stand in for: deadlines, pass-on, destinations and admission.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use agentstudio_gateway_contract::local_approval_wire::{
     ApprovalDecideReply, GatewayApprovalAnswer, GatewayWaitingApproval,
@@ -35,8 +35,16 @@ struct SavedOperation {
     reply: ApprovalDecideReply,
 }
 
+struct PendingApproval {
+    request: RequestView,
+    clock: Arc<dyn agentstudio_link_core::LinkClock>,
+    visible_at: Option<agentstudio_link_core::LinkInstant>,
+    fail_first: bool,
+}
+
 #[derive(Default)]
 struct FixtureApprovals {
+    pending: Option<PendingApproval>,
     /// Waiting requests in the order they were raised.
     waiting: Vec<RequestView>,
     /// Requests already answered.
@@ -46,11 +54,43 @@ struct FixtureApprovals {
 }
 
 /// Each session owns its queue, answer history and operation replays.
+#[derive(Clone)]
 pub struct FixtureApprovalSource {
-    sessions: HashMap<SessionRef, Mutex<FixtureApprovals>>,
+    sessions: Arc<Mutex<HashMap<SessionRef, FixtureApprovals>>>,
+    changed: Option<ChangeListener>,
 }
 
+type ChangeListener = Arc<dyn Fn(&SessionRef) + Send + Sync>;
+
 impl FixtureApprovalSource {
+    #[must_use]
+    pub fn with_changes(mut self, notify: ChangeListener) -> Self {
+        self.changed = Some(notify);
+        self
+    }
+
+    // The first list after a hint sees Central before the handoff. Start
+    // the delay there so even a slow first reader exercises the race.
+    pub(crate) fn delay_until_after_hint(
+        &self,
+        session: &SessionRef,
+        request: RequestView,
+        clock: Arc<dyn agentstudio_link_core::LinkClock>,
+        fail_first: bool,
+    ) -> Option<()> {
+        let mut sessions = self.sessions.lock().ok()?;
+        let state = sessions.entry(session.clone()).or_default();
+        if state.pending.is_some() {
+            return None;
+        }
+        state.pending = Some(PendingApproval {
+            request,
+            clock,
+            visible_at: None,
+            fail_first,
+        });
+        Some(())
+    }
     /// No request waits on any session.
     #[must_use]
     pub fn empty(session: SessionRef) -> Self {
@@ -60,19 +100,17 @@ impl FixtureApprovalSource {
     /// `requests` wait on `session`, in this order.
     #[must_use]
     pub fn with_requests(session: SessionRef, requests: Vec<RequestView>) -> Self {
-        let state = Mutex::new(FixtureApprovals {
+        let state = FixtureApprovals {
             waiting: requests,
             ..FixtureApprovals::default()
-        });
+        };
         Self {
-            sessions: HashMap::from([(session, state)]),
+            sessions: Arc::new(Mutex::new(HashMap::from([(session, state)]))),
+            changed: None,
         }
     }
 
-    pub fn with_secondary_request(
-        mut self,
-        secondary: SessionRef,
-    ) -> Result<Self, serde_json::Error> {
+    pub fn with_secondary_request(self, secondary: SessionRef) -> Result<Self, serde_json::Error> {
         let request = serde_json::from_value(json!({
             "kind": "providerApproval",
             "requestId": "01938a3e-7c2d-7a11-8b22-3344556678b1",
@@ -89,12 +127,14 @@ impl FixtureApprovalSource {
             "state": {"kind":"waiting","status":"pending"},
             "window": {"raisedAt":"2026-12-11T10:00:00Z","deadline":"2026-12-11T11:00:00Z"}
         }))?;
-        self.sessions.entry(secondary).or_insert_with(|| {
-            Mutex::new(FixtureApprovals {
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(secondary)
+            .or_insert_with(|| FixtureApprovals {
                 waiting: vec![request],
                 ..Default::default()
-            })
-        });
+            });
         Ok(self)
     }
 
@@ -176,19 +216,27 @@ impl FixtureApprovalSource {
             ..Default::default()
         };
         Ok(Self {
-            sessions: HashMap::from([(session, Mutex::new(state))]),
+            sessions: Arc::new(Mutex::new(HashMap::from([(session, state)]))),
+            changed: None,
         })
     }
 
     fn decide_now(
-        approvals: &Mutex<FixtureApprovals>,
+        &self,
+        session: &SessionRef,
         decision: ApprovalDecision,
     ) -> Result<ApprovalDecideReply, ApprovalSourceError> {
-        let mut state = approvals
+        let mut sessions = self
+            .sessions
             .lock()
             .map_err(|_| ApprovalSourceError::Unavailable {
                 reason: "the fixture's approvals are unusable".to_owned(),
             })?;
+        let Some(state) = sessions.get_mut(session) else {
+            return Ok(ApprovalDecideReply::Invalid {
+                reason: "this approval belongs to another session".to_owned(),
+            });
+        };
         if let Some(saved) = state.operations.get(&decision.operation_id) {
             return Ok(
                 if saved.request_id == decision.request_id && saved.answer == decision.answer {
@@ -201,7 +249,7 @@ impl FixtureApprovalSource {
                 },
             );
         }
-        let reply = Self::first_answer_wins(&mut state, &decision);
+        let reply = Self::first_answer_wins(state, &decision);
         state.operations.insert(
             decision.operation_id,
             SavedOperation {
@@ -210,6 +258,12 @@ impl FixtureApprovalSource {
                 reply: reply.clone(),
             },
         );
+        drop(sessions);
+        if matches!(reply, ApprovalDecideReply::SavedDecision {})
+            && let Some(notify) = &self.changed
+        {
+            notify(session);
+        }
         Ok(reply)
     }
 
@@ -260,28 +314,49 @@ impl SessionApprovalSource for FixtureApprovalSource {
         &'call self,
         session: &'call SessionRef,
     ) -> BoxFuture<'call, Result<Vec<GatewayWaitingApproval>, ApprovalSourceError>> {
-        let listed = if let Some(approvals) = self.sessions.get(session) {
-            approvals
-                .lock()
-                .map(|state| {
-                    state
-                        .waiting
-                        .iter()
-                        .filter_map(waiting_approval)
-                        .chain(state.unknown_request.iter().map(|request_id| {
-                            GatewayWaitingApproval::NotShown {
-                                request_id: request_id.clone(),
-                            }
-                        }))
-                        .collect()
-                })
-                .map_err(|_| ApprovalSourceError::Unavailable {
-                    reason: "the fixture's approvals are unusable".to_owned(),
-                })
-        } else {
-            Ok(Vec::new())
-        };
-        Box::pin(async move { listed })
+        Box::pin(async move {
+            let mut sessions =
+                self.sessions
+                    .lock()
+                    .map_err(|_| ApprovalSourceError::Unavailable {
+                        reason: "the fixture's approvals are unusable".to_owned(),
+                    })?;
+            let Some(state) = sessions.get_mut(session) else {
+                return Ok(Vec::new());
+            };
+            if let Some(mut pending) = state.pending.take() {
+                let now = pending.clock.now();
+                if pending.visible_at.is_some_and(|at| now >= at) {
+                    state.waiting.push(pending.request);
+                    eprintln!("fixture-approval-visible session={}", session.session_id);
+                } else {
+                    let fail = pending.visible_at.is_none() && pending.fail_first;
+                    pending
+                        .visible_at
+                        .get_or_insert_with(|| now.after(std::time::Duration::from_millis(500)));
+                    state.pending = Some(pending);
+                    eprintln!(
+                        "fixture-approval-early session={} failed={fail}",
+                        session.session_id
+                    );
+                    if fail {
+                        return Err(ApprovalSourceError::Unavailable {
+                            reason: "Central unavailable".to_owned(),
+                        });
+                    }
+                }
+            }
+            Ok(state
+                .waiting
+                .iter()
+                .filter_map(waiting_approval)
+                .chain(state.unknown_request.iter().map(|request_id| {
+                    GatewayWaitingApproval::NotShown {
+                        request_id: request_id.clone(),
+                    }
+                }))
+                .collect())
+        })
     }
 
     fn decide_approval<'call>(
@@ -289,14 +364,7 @@ impl SessionApprovalSource for FixtureApprovalSource {
         session: &'call SessionRef,
         decision: ApprovalDecision,
     ) -> BoxFuture<'call, Result<ApprovalDecideReply, ApprovalSourceError>> {
-        let reply = if let Some(approvals) = self.sessions.get(session) {
-            Self::decide_now(approvals, decision)
-        } else {
-            Ok(ApprovalDecideReply::Invalid {
-                reason: "this approval belongs to another session".to_owned(),
-            })
-        };
-        Box::pin(async move { reply })
+        Box::pin(async move { self.decide_now(session, decision) })
     }
 }
 

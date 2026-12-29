@@ -24,12 +24,14 @@ use serde_json::{Map, Number, Value, json};
 /// The answer's times. The Router reports none for a single call.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct CallTime {
+    pub inactive: Option<&'static str>,
+    pub compact: bool,
     pub created: f64,
     pub completed: f64,
 }
 
-/// OpenCode's name for a tool it has no view for, when the agent's own name can't be used.
-const UNNAMED_TOOL: &str = "tool";
+/// Generic label when the agent gives no usable name.
+const UNNAMED_TOOL: &str = "Agent action";
 const NO_OUTPUT: &str = "no output reported";
 
 type Fields = Vec<(String, Value)>;
@@ -74,7 +76,9 @@ pub(crate) fn tool_parts(call: &ProjectedToolCall, time: CallTime) -> Vec<Part> 
         output_so_far: output,
     } = &call.state
         && matches!(call.action, Action::SubAgent { .. })
-        && let Some(output) = output.as_ref().and_then(reported)
+        && let Some(output) = output
+            .as_ref()
+            .and_then(|text| displayed_output(text, !matches!(call.state, State::Running { .. })))
     {
         drawn.notes.push(format!("Sub-agent output:\n{output}"));
     }
@@ -86,7 +90,70 @@ pub(crate) fn tool_parts(call: &ProjectedToolCall, time: CallTime) -> Vec<Part> 
                 .and_then(|title| cut_note("The title", title)),
         );
     }
-    let state = part_state(&call.state, drawn.input, drawn.metadata);
+    // The store fixes a tool's view on first sight. The typed execute
+    // call uses the shell's running line for its label until the command
+    // arrives. This is display input only, never a command submission.
+    let waiting_shell = matches!(call.state, State::Pending | State::Running { .. })
+        && call.kind == agstui_projection::ToolKind::Execute
+        && call
+            .source_name
+            .as_ref()
+            .is_some_and(|name| name.text.as_str() == "Bash")
+        && (matches!(call.action, Action::Shell { .. })
+            || (drawn.input.is_empty()
+                && matches!(call.action, Action::NotReported | Action::Other { .. })));
+    if time.compact && drawn.name == UNNAMED_TOOL && matches!(call.state, State::Completed { .. }) {
+        drawn.name = "Compacted".into();
+    }
+    if waiting_shell && time.inactive.is_some() && drawn.input.is_empty() {
+        drawn.input.push(field(
+            "command",
+            std::mem::replace(&mut drawn.name, "shell".into()),
+        ));
+    }
+    let state = if let Some(label) = time.inactive
+        && matches!(call.state, State::Pending | State::Running { .. })
+    {
+        let content = match &call.state {
+            State::Running {
+                output_so_far: Some(output),
+            } => reported(output).map(|text| vec![text_content(text)]),
+            _ => None,
+        };
+        PartState::Error(SessionMessageToolStateError {
+            input: unique_names(drawn.input).into_iter().collect(),
+            content,
+            error: SessionStructuredError {
+                r#type: "tool.execution".into(),
+                message: label.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    } else if waiting_shell {
+        let label = if let Action::Shell { command, .. } = &call.action {
+            // A second opening of this very item carries the command.
+            // Preserve spaces inside quotes and mark a shortened preview.
+            let mut chars = command
+                .text
+                .as_str()
+                .chars()
+                .map(|ch| if ch.is_whitespace() { ' ' } else { ch });
+            let mut line: String = chars.by_ref().take(35).collect();
+            if command.cut || chars.next().is_some() {
+                line.push('…');
+            }
+            line
+        } else {
+            std::mem::replace(&mut drawn.name, "shell".into())
+        };
+        PartState::Running(SessionMessageToolStateRunning {
+            input: [field("command", label)].into_iter().collect(),
+            ..Default::default()
+        })
+    } else {
+        part_state(&call.state, drawn.input, drawn.metadata)
+    };
     let part = tool_part(&call.item_id, drawn.name, state, time);
     title
         .map(text_part)
@@ -103,7 +170,7 @@ fn title_line(call: &ProjectedToolCall, shown: &[String]) -> Option<String> {
     let repeated = shown
         .iter()
         .any(|words| !words.is_empty() && (bare.contains(words) || words.contains(&bare)));
-    (!bare.is_empty() && !repeated).then(|| title.to_owned())
+    (!bare.is_empty() && !bare.eq_ignore_ascii_case("tool") && !repeated).then(|| title.to_owned())
 }
 
 fn drawn_call(call: &ProjectedToolCall) -> Call {
@@ -230,7 +297,48 @@ fn named_call(call: &ProjectedToolCall, mut input: Fields) -> Call {
         .map(|name| name.text.as_str().split_whitespace().collect::<Vec<_>>())
         .map(|words| words.join(" "))
         .unwrap_or_default();
-    let mut drawn = if name.is_empty() {
+    let active = matches!(call.state, State::Pending | State::Running { .. });
+    let title = call
+        .title
+        .as_ref()
+        .map_or("", |title| title.text.as_str().trim());
+    let mut drawn = if active
+        || (!title.is_empty()
+            && !title.eq_ignore_ascii_case("tool")
+            && (name.is_empty()
+                || name.eq_ignore_ascii_case("tool")
+                || ToolKind::of_ignore_ascii_case(&name) != ToolKind::Other))
+    {
+        // Streaming parts expose only their name. Keep the call generic even
+        // when the source uses the name of an OpenCode built-in.
+        let mut label = if name.eq_ignore_ascii_case("tool") {
+            String::new()
+        } else {
+            name.clone()
+        };
+        if !title.is_empty() && title != label && !title.eq_ignore_ascii_case("tool") {
+            if title.starts_with(&format!("{label} ")) {
+                label.clear();
+            }
+            if !label.is_empty() {
+                label.push_str(" · ");
+            }
+            label.push_str(&title.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        if label.is_empty() {
+            label.push_str(UNNAMED_TOOL);
+        } else if ToolKind::of_ignore_ascii_case(&label) != ToolKind::Other {
+            label.insert_str(0, "Using ");
+        }
+        let mut drawn = Call::new(&label, input);
+        drawn.shown.push(title.replace('`', ""));
+        drawn.notes.extend(
+            call.title
+                .as_ref()
+                .and_then(|title| cut_note("The title", title)),
+        );
+        drawn
+    } else if name.is_empty() || name.eq_ignore_ascii_case("tool") {
         Call::new(UNNAMED_TOOL, input)
     } else if ToolKind::of_ignore_ascii_case(&name) == ToolKind::Other {
         Call::new(&name, input)
@@ -307,8 +415,47 @@ fn unique_names(fields: impl IntoIterator<Item = (String, Value)>) -> Fields {
     unique
 }
 
+/// Only unwrap a single complete block. An earlier matching delimiter
+/// means two blocks or trailing prose, which must stay literal.
+fn fenced_body(text: &str) -> Option<&str> {
+    let block = text.trim_matches(['\r', '\n']);
+    let (opening, rest) = block.split_once('\n')?;
+    let opening = opening.strip_suffix('\r').unwrap_or(opening);
+    let language = opening.trim_start_matches('`');
+    let marks = opening.strip_suffix(language)?;
+    if marks.len() < 3
+        || !language
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return None;
+    }
+    let prefix = rest.strip_suffix(marks)?;
+    if prefix.is_empty() {
+        return Some("");
+    }
+    let body = prefix.strip_suffix('\n')?;
+    let body = body.strip_suffix('\r').unwrap_or(body);
+    (!body.lines().any(|line| line == marks)).then_some(body)
+}
+
+fn displayed_output(text: &ProjectedBoundedText, finished: bool) -> Option<String> {
+    let raw = text.text.as_str();
+    // A running response can still grow a second block, even if its
+    // current suffix looks like a closing delimiter.
+    let words = if finished && !text.cut {
+        fenced_body(raw).unwrap_or(raw)
+    } else {
+        raw
+    };
+    with_cut_note(text, words.trim_end())
+}
+
 fn reported(text: &ProjectedBoundedText) -> Option<String> {
-    let words = text.text.as_str().trim_end();
+    with_cut_note(text, text.text.as_str().trim_end())
+}
+
+fn with_cut_note(text: &ProjectedBoundedText, words: &str) -> Option<String> {
     let note = text
         .full_bytes
         .filter(|_| text.cut)
@@ -335,7 +482,7 @@ fn part_state(state: &State, input: Fields, mut metadata: Fields) -> PartState {
     let output_content = |output: &Option<ProjectedBoundedText>| -> Vec<ToolContent> {
         output
             .as_ref()
-            .and_then(reported)
+            .and_then(|text| displayed_output(text, true))
             .map(text_content)
             .into_iter()
             .collect()
@@ -390,6 +537,7 @@ fn part_state(state: &State, input: Fields, mut metadata: Fields) -> PartState {
                     content.extend(exit.map(text_content));
                     message
                 }
+                None if !content.is_empty() && exit.is_none() => "Failed".into(),
                 None => exit.unwrap_or_else(|| "Failed; no reason reported".to_owned()),
             };
             refused("tool.execution", message, content, metadata)
@@ -441,3 +589,7 @@ pub(crate) fn plan_part(item_id: &str, entries: &[ProjectedPlanEntry], time: Cal
     let state = part_state(&state, vec![field("todos", todos)], vec![]);
     tool_part(item_id, "todowrite".to_owned(), state, time)
 }
+
+#[cfg(test)]
+#[path = "tool_parts_test.rs"]
+mod tests;

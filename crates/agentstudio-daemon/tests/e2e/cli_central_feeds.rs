@@ -40,13 +40,12 @@ async fn read_newest(scene: &CentralFeedsScene, name: &str) -> Value {
 
 /// Picker metadata the gateway derives for every row Central's fixture lists:
 /// `central_link_fixture` sends `sessionState: "active"` and
-/// `registeredAt: "2026-12-10T00:00:00.000Z"`, and each row's machine is the
-/// gateway's own, which it labels `this-mac`.
+/// `registeredAt: "2026-12-10T00:00:00.000Z"`, and the gateway reaches each
+/// listed machine through a static remote peer.
 const LISTED_SESSION_STATE: &str = "active";
 const LISTED_REGISTERED_AT_MS: u64 = 1_796_860_800_000;
-const OWN_MACHINE_LABEL: &str = "this-mac";
 
-/// One `session_list` row for a session Central lists for this gateway's machine.
+/// One `session_list` row for a session Central lists for the remote Mac.
 fn listed_row(scene: &CentralFeedsScene, session_id: &str, title: &str) -> Value {
     json!({
         "machineId": scene.central.machine_text(),
@@ -56,7 +55,6 @@ fn listed_row(scene: &CentralFeedsScene, session_id: &str, title: &str) -> Value
         "title": title,
         "sessionState": LISTED_SESSION_STATE,
         "registeredAtMs": LISTED_REGISTERED_AT_MS,
-        "machineLabel": OWN_MACHINE_LABEL,
     })
 }
 

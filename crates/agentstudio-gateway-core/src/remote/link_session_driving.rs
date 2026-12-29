@@ -47,7 +47,7 @@ impl<S: crate::ports::task_spawner::TaskSpawner> LinkSessionSource<S> {
         connection: Option<ConnectionNumber>,
     ) -> Self {
         let owner = LinkCommandOwner::new(self.commands.clone(), clock, connection)
-            .with_structured_staging(false)
+            .with_structured_staging(self.version.0 == 2)
             .start(&self.spawner);
         // Set once: a source given a second clock keeps its first owner.
         let _ = self.driving.set(owner);
@@ -72,6 +72,19 @@ impl<S: crate::ports::task_spawner::TaskSpawner> LinkSessionSource<S> {
                         CommandNotTakenReason::BadRequest,
                     ));
                 };
+                if self.version.0 == 1
+                    && (request
+                        .get("action")
+                        .and_then(|a| a.get("kind"))
+                        .and_then(serde_json::Value::as_str)
+                        == Some("compactSession")
+                        || matches!(&read.kind,DrivingKind::Prompt(prompt) if !prompt.attachments.is_empty()))
+                {
+                    return Ok(not_taken(
+                        named_command_id(&request),
+                        CommandNotTakenReason::OlderRouter,
+                    ));
+                }
                 // Only a stop can jump the line (R49).
                 if interrupt && read.kind != DrivingKind::Interrupt {
                     return Ok(not_taken(
@@ -115,7 +128,20 @@ impl<S: crate::ports::task_spawner::TaskSpawner> LinkSessionSource<S> {
                 (parsed, waiting, AnswerWhen::Asked)
             }
         };
-        Ok(answer_within_bound(owner, command_id, waiting, when).await)
+        let reply = answer_within_bound(owner, command_id, waiting, when).await;
+        if reply
+            .router_reply
+            .as_ref()
+            .and_then(|r| r.get("kind"))
+            .and_then(serde_json::Value::as_str)
+            == Some("olderRouter")
+        {
+            return Ok(not_taken(
+                &reply.command_id,
+                CommandNotTakenReason::OlderRouter,
+            ));
+        }
+        Ok(reply)
     }
 }
 

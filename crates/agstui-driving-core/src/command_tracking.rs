@@ -36,15 +36,25 @@ fn command_progress(entry: &TrackedCommand) -> Progress {
             | Outcome::Refused { .. }
             | Outcome::Cancelled
             | Outcome::Read
-            | Outcome::UnknownCommand
             | Outcome::NotTaken { .. } => Progress::Settled,
             Outcome::Waiting | Outcome::InFlight | Outcome::Staging | Outcome::CheckingStatus => {
                 Progress::Active
             }
-            Outcome::Unknown { .. } | Outcome::CannotTellYet | Outcome::Unreachable => {
-                Progress::Pollable
-            }
+            Outcome::UnknownCommand
+            | Outcome::Unknown { .. }
+            | Outcome::CannotTellYet
+            | Outcome::Unreachable => Progress::Pollable,
         },
+    }
+}
+
+impl TrackedCommand {
+    pub fn stopping_turn(&self, target: &SessionRef, turn: Option<&str>) -> bool {
+        self.kind == CommandKind::Interrupt
+            && self.target == *target
+            && turn.is_some()
+            && self.turn_id.as_deref() == turn
+            && is_unresolved(self)
     }
 }
 
@@ -63,6 +73,11 @@ fn pulled_back_text(router_reply: Option<&serde_json::Value>) -> Option<String> 
     }
     let mut text = String::new();
     for part in change.get("parts")?.as_array()? {
+        if part.get("kind")?.as_str()? == "attachment" {
+            part.get("attachmentId")?.as_str()?;
+            part.get("name")?.as_str()?;
+            continue;
+        }
         if part.get("kind")?.as_str()? != "text" {
             return None;
         }

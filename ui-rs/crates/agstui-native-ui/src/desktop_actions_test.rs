@@ -15,7 +15,9 @@ impl Drop for Running {
 /// words changed.
 #[test]
 fn a_newer_search_and_a_cancel_each_drop_the_request_before() {
+    crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
     let (ended, endings) = mpsc::channel();
     let search = SearchOnItsWay::default();
     let request = |words| {

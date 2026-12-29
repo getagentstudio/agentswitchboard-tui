@@ -1,4 +1,4 @@
-use super::{CHECK, LATEST, RECONNECT, RESTORE, STOP, label, recoverable};
+use super::{CHECK, LATEST, RECONNECT, RESTORE, STOP, command_status::label, recoverable};
 use crate::{
     PluginAction, ScreenSnapshot,
     fixture::{Fixture, active},
@@ -65,16 +65,14 @@ fn side_chat_commands_never_replace_or_inflate_the_main_turn_status() {
 }
 
 #[test]
-fn compact_status_keeps_the_recorded_refusal_ahead_of_running_state() {
-    for (reason, expected) in [
-        ("forkUnsupported", "Refused: forkUnsupported"),
-        ("turnRunning", "Refused: turnRunning"),
-        ("\x1b[31m   ", "Refused"),
-        (
-            "abcdefghijklmnopqrstuvwxyz",
-            "Refused: abcdefghijklmnopqrstuvwx",
-        ),
+fn status_shows_running_state_while_the_notice_owns_the_reason() {
+    for reason in [
+        "forkUnsupported",
+        "turnRunning",
+        "\x1b[31m   ",
+        "abcdefghijklmnopqrstuvwxyz",
     ] {
+        let expected = "Running";
         let mut last = command(Life::Wire(Outcome::OnRecord { receipt: 3 }));
         last.router_reply = Some(json!({"ending":{"kind":"refused","reason":reason}}));
         let mut session = active();
@@ -120,16 +118,16 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
         ),
         (
             Life::Wire(Outcome::CannotTellYet),
-            "Status pending",
-            "Pending",
+            "Not known yet",
+            "Not known yet",
             true,
         ),
         (Life::Wire(Outcome::Unreachable), "Offline", "Offline", true),
         (
             Life::Wire(Outcome::UnknownCommand),
-            "Command not found",
-            "Unknown ID",
-            false,
+            "Not known yet: look at the chat before you send it again",
+            "Not known yet",
+            true,
         ),
         (
             Life::Wire(Outcome::NotTaken {
@@ -223,7 +221,7 @@ fn restored_draft_and_interrupt_are_bound_to_the_actual_outcome_and_turn() {
 }
 
 #[test]
-fn lag_and_ended_require_explicit_refresh() {
+fn late_end_events_cannot_override_the_current_connection() {
     let fixture = Fixture::new(ScreenSnapshot {
         active: Some(active()),
         ..Default::default()
@@ -237,11 +235,8 @@ fn lag_and_ended_require_explicit_refresh() {
             .find(|(types, _)| types.iter().any(|s| s == kind))
             .unwrap();
         handler(Registered::new("host", None).setup().host(), &event);
-        assert_eq!(fixture.command(RECONNECT), Handled::Consume);
-        assert!(
-            matches!(fixture.actions.try_recv(),Ok(PluginAction::Reconnect(t)) if t==active().target)
-        );
-        fixture.handle.state().finish_reconnect(&active().target);
+        assert_eq!(fixture.command(RECONNECT), Handled::Pass);
+        assert!(fixture.actions.try_recv().is_err());
     }
 }
 
@@ -278,6 +273,13 @@ use opencode_plugin_abi::{
 struct RestoreHost(std::cell::RefCell<Option<ComposerEdit>>);
 
 impl Read for RestoreHost {
+    fn composer(&self) -> Option<opencode_plugin_abi::Composer> {
+        let text = match self.0.borrow().as_ref() {
+            Some(ComposerEdit::Set { text }) => text.clone(),
+            _ => String::new(),
+        };
+        Some(serde_json::from_value(json!({"text":text,"cursor":0,"focused":true})).unwrap())
+    }
     fn theme_mode(&self) -> ThemeMode {
         ThemeMode::Dark
     }
@@ -341,13 +343,9 @@ fn prompt_restore_sets_only_terminal_safe_text() {
 #[test]
 fn recorded_state_distinguishes_refusal_queue_running_and_only_counts_pending() {
     for (ending, running, expected) in [
-        (
-            json!({"kind":"refused","reason":"busy"}),
-            true,
-            "Refused: busy",
-        ),
+        (json!({"kind":"refused","reason":"busy"}), true, "Running"),
         (json!({"kind":"queued"}), true, "Running"),
-        (json!({"kind":"queued"}), false, "Queued"),
+        (json!({"kind":"queued"}), false, "Ready"),
         (json!({"kind":"started"}), false, "Ready"),
     ] {
         let mut session = active();
@@ -381,7 +379,38 @@ fn recorded_state_distinguishes_refusal_queue_running_and_only_counts_pending() 
 }
 
 #[test]
-fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
+fn an_ended_observation_cannot_offer_to_reconnect_a_dead_relay() {
+    let mut session = active();
+    session
+        .connection
+        .lose(0, agstui_driving_core::LossCause::Relay);
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(session),
+        ..Default::default()
+    });
+    assert_eq!(fixture.command(RECONNECT), Handled::Pass);
+    assert!(fixture.actions.try_recv().is_err());
+}
+
+#[test]
+fn waiting_bar_owns_the_queued_label() {
+    let mut session = active();
+    session.unreadable_waiting = std::num::NonZeroU32::new(1);
+    let mut last = command(Life::Wire(Outcome::OnRecord { receipt: 1 }));
+    last.router_reply = Some(json!({"ending":{"kind":"queued"}}));
+    session.commands.push(last);
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(session),
+        ..Default::default()
+    });
+    assert_eq!(
+        crate::fixture::text(&fixture.view("switchboard.status", (48, 24))),
+        ""
+    );
+}
+
+#[test]
+fn unreadable_list_warns_in_the_requests_slot_until_recovery_unless_disconnected() {
     use agentstudio_gateway_contract::local_approval_wire::GatewayWaitingApproval;
     use agstui_driving_core::{ApprovalListState, ApprovalSlot};
     use opencode_plugin_abi::{Node, Render};
@@ -415,10 +444,10 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
             _ => panic!("unexpected slot"),
         }
     };
-    let update = |state, fenced| {
+    let update = |state, fenced: bool| {
         let mut screen = fixture.screen.lock().unwrap();
         let session = screen.active.as_mut().unwrap();
-        session.approvals_fenced = fenced;
+        session.transcript_ready = !fenced;
         session.approvals.as_mut().unwrap().state = state;
     };
     let failed = |reason: &str| ApprovalListState::Unavailable {
@@ -429,14 +458,46 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
     update(failed("this gateway reads no approvals"), false);
     assert!(labels().is_empty());
     update(failed("Central's reply could not be read"), false);
-    assert_eq!(labels(), ["F7 Requests not readable"]);
+    assert_eq!(labels(), ["Requests not readable"]);
+    let loss = |at: Option<u64>| {
+        fixture
+            .screen
+            .lock()
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap()
+            .connection = at.map_or(agstui_driving_core::ChatConnection::Live, |since| {
+            agstui_driving_core::ChatConnection::Lost {
+                since,
+                cause: agstui_driving_core::LossCause::Link,
+            }
+        })
+    };
+    loss(Some(0));
+    let disconnected = labels();
+    assert!(disconnected[0].starts_with("Connection lost"));
+    assert!(
+        !disconnected
+            .iter()
+            .any(|label| label.contains("not readable"))
+    );
+    loss(None);
     update(failed("Too many requests"), true);
     assert!(labels().is_empty());
     update(failed("timeout"), false);
-    fixture.handle.state().interaction().reconnect = Some(active().target);
-    assert_eq!(labels(), ["Refresh · Reconnect"]);
-    fixture.handle.state().finish_reconnect(&active().target);
-    assert_eq!(labels(), ["F7 Requests not readable"]);
+    fixture
+        .screen
+        .lock()
+        .unwrap()
+        .active
+        .as_mut()
+        .unwrap()
+        .connection
+        .returning(0);
+    assert_eq!(labels(), [crate::connection_notice::RETURNING]);
+    loss(None);
+    assert_eq!(labels(), ["Requests not readable"]);
     update(
         ApprovalListState::Ready {
             generation: 1,
@@ -447,7 +508,36 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
         },
         false,
     );
-    assert_eq!(labels(), ["F7 Review requests"]);
+    assert_eq!(labels(), ["Review requests"]);
+    let generation = |next| {
+        fixture
+            .screen
+            .lock()
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap()
+            .approvals
+            .as_mut()
+            .unwrap()
+            .latest_generation = next
+    };
+    generation(2);
+    assert_eq!(
+        labels(),
+        ["Review requests"],
+        "a refresh must not hide the waiting request"
+    );
+    generation(1);
+    loss(Some(0));
+    let rows = labels();
+    assert!(rows[0].starts_with("Connection lost"));
+    assert!(
+        !rows
+            .iter()
+            .any(|l| l.contains("Review requests") || l.contains("Requests not readable"))
+    );
+    loss(None);
     update(
         ApprovalListState::Ready {
             generation: 1,
@@ -457,3 +547,26 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
     );
     assert!(labels().is_empty());
 }
+
+#[test]
+fn lost_link_hides_ready_and_running_until_observed_again() {
+    for turn in [None, Some("active".to_owned())] {
+        let mut session = active();
+        session
+            .connection
+            .lose(480_000, agstui_driving_core::LossCause::Link);
+        session.running_turn_id = turn;
+        session.commands = vec![command(Life::Wire(Outcome::OnRecord { receipt: 1 }))];
+        let fixture = Fixture::new(ScreenSnapshot {
+            active: Some(session),
+            ..Default::default()
+        });
+        assert_eq!(
+            crate::fixture::text(&fixture.view("switchboard.status", (80, 30))),
+            ""
+        );
+    }
+}
+
+#[path = "chat_status_test.rs"]
+mod chat_status;

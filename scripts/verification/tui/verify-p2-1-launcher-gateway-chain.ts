@@ -113,7 +113,7 @@ async function exercise(policy: string, socket: string): Promise<void> {
   const app = executable(ui, parameter("PICKER_UI_SHA"));
   const harness = new TerminalHarness(app, dirname(socket), join(root, "screens"));
   const panes: { home: string; pane: Terminal }[] = [];
-  const picker = "Sessions  F6";
+  const picker = "Sessions";
   const waitForPage = async (pane: Terminal, session: "s-forty" | "s-quiet"): Promise<void> => {
     const last = session === "s-forty" ? 40 : 3;
     const title = session === "s-forty" ? "parser fix" : "release notes";
@@ -143,7 +143,7 @@ async function exercise(policy: string, socket: string): Promise<void> {
     assert(left && right);
     harness.sendKeys(left.pane, "Enter");
     await waitForPage(left.pane, "s-forty");
-    harness.sendKeys(left.pane, "F6");
+    harness.sendKeys(left.pane, "-l", "/sessions", "Enter");
     await harness.visible(left.pane, "switch", picker, "parser fix", "release notes");
     harness.sendKeys(left.pane, "Down");
     await harness.visible(left.pane, "selected", "> release notes");

@@ -22,8 +22,8 @@ use agentstudio_link_core::{
 };
 use agentstudio_link_wire::{
     CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, FramingError, LinkFrame, LinkFrameDecoder,
-    LinkMessage, PageQuery, PageRequest, PageStreamReader, RequestId, ScreenFocus, SessionRef,
-    WireVersion, WorkspaceTicketBytes, encode_link_frame,
+    LinkMessage, PageStreamReader, RequestId, ScreenFocus, SessionRef, WireVersion,
+    WorkspaceTicketBytes, encode_link_frame,
 };
 pub use gateway_command_streams::{COMMAND_SENDS_HELD_MAX, command_stream_urgency};
 use gateway_command_streams::{UpwardSend, owed_output_bytes};
@@ -183,7 +183,7 @@ pub const HELD_FLOOR_REFUSALS_MAX: usize = GATEWAY_PAGE_ASKS_IN_FLIGHT;
 /// replay floor waits for room among the floor refusals held.
 #[derive(Debug)]
 enum HeldPageCommand {
-    Ask(PageRequest),
+    Ask(PageAsk),
     /// A cancel of an ask still held: it keeps its place after that ask,
     /// which has opened nothing yet, so nothing waits to be released.
     Cancel(RequestId),
@@ -206,7 +206,7 @@ const _: () = assert!(
 /// twice over for the map's nodes, plus its session names and its search
 /// text or Router call arguments, whichever it carries.
 const REQUEST_BODY_RECORD_MAX_BYTES: usize = 2
-    * (std::mem::size_of::<RequestId>() + std::mem::size_of::<PageRequest>())
+    * (std::mem::size_of::<RequestId>() + std::mem::size_of::<PageAsk>())
     + 2 * MAX_SESSION_ID_BYTES
     + if MAX_ROUTER_CALL_ARGUMENTS_BYTES > MAX_SEARCH_TEXT_BYTES {
         MAX_ROUTER_CALL_ARGUMENTS_BYTES
@@ -238,19 +238,9 @@ const _: () = assert!(
         <= GATEWAY_TRACKED_MEMORY_BYTES
 );
 
-/// A kept request body's tracked memory: its entry and its strings.
-fn request_body_bytes(request: &PageRequest) -> usize {
-    let search = match &request.query {
-        PageQuery::Search { text } => text.len(),
-        PageQuery::RouterCall { arguments, .. } => arguments.as_bytes().len(),
-        PageQuery::History { .. } | PageQuery::Inspect { .. } => 0,
-    };
-    2 * (std::mem::size_of::<RequestId>() + std::mem::size_of::<PageRequest>())
-        + request.session.session_id.len()
-        + request.focus.session.session_id.len()
-        + search
-}
-
+#[path = "gateway_page_ask.rs"]
+mod gateway_page_ask;
+use gateway_page_ask::{PageAsk, request_body_bytes};
 /// Outputs the link owes the screen and never drops: a request's ending
 /// (R17, R18), an ask refused at the replay floor (R17) and a lost
 /// connection. An `AsksInFlight` refusal is not owed: it is dropped and
@@ -275,7 +265,7 @@ pub struct GatewayLink {
     version: WireVersion,
     connection: ConnectionMachine,
     pages: PageTable,
-    requests: BTreeMap<RequestId, PageRequest>,
+    requests: BTreeMap<RequestId, PageAsk>,
     paused_pages: BTreeSet<RequestId>,
     follow: Option<GatewayFollow>,
     focus: Option<ScreenFocus>,
@@ -338,6 +328,9 @@ impl GatewayLink {
     }
 
     /// Speak another wire version (V6: a gateway the daemon does not serve).
+    pub fn wire_version(&self) -> WireVersion {
+        self.version
+    }
     pub fn set_wire_version(&mut self, version: WireVersion) {
         self.version = version;
     }

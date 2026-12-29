@@ -1,10 +1,12 @@
+import { commands } from "./command-titles.ts";
 // Phase 2 P2-2 and J3, J5, J6 on the signed native UI: hostile approval text at three grids,
 // the size and content limits this repository enforces (Lead ruling L3), queued prompts,
 // approvals of two sessions kept apart, and repeated attaches.
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { addPage, agentText, dialogRows, unattributedRows } from "./approval-dialog-rows.ts";
+import { driverNow } from "./driver-clock.ts";
+import { shownForDecision, addPage, agentText, dialogRows, unattributedRows } from "./approval-dialog-rows.ts";
 import { fixtureOf, itemLimitBytes, numberedHistory } from "./closure-fixtures.ts";
 import {
   callGatewayTool,
@@ -56,11 +58,12 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
       await rig.startGateway([...twoSessions, "--approvals-fixture", "--daily-use-spoof-approval"]);
       const screen = await rig.openScreen("ui", grid);
       await screen.pickSession(primaryTitle);
-      await screen.visible("waiting", "F7 Review requests");
+      await screen.visible("waiting", "Review requests");
+      await screen.settle("waiting-settled");
       const outside = screen.flat();
       const beforeReading = rig.gatewayLog().length;
-      screen.send("F7");
-      await screen.visible("dialog", approvalHeading, "[a] Allow once", "[d] Decline");
+      screen.tap("Review requests");
+      await screen.visible("dialog", approvalHeading, "Allow once", "Decline");
       await rig.capture(screen, "approval-spoof");
       let rows: readonly string[] = [];
       let locked = 0;
@@ -72,9 +75,10 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
           adopted(shown !== undefined, "the dialog has no divider before the choices");
           rows = addPage(rows, shown.body);
           if (shown.below === 0) break;
-          adopted(screen.flat().includes("[a] Allow once ·"), "Allow is offered before the end");
+          adopted(screen.flat().includes("Allow once ·"), "Allow is offered before the end");
           locked++;
-          screen.send("-l", "a");
+          screen.tap("Allow once");
+          screen.send("Enter");
           screen.send("PageDown");
           await screen.observe(
             `page-${page}`,
@@ -83,7 +87,7 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
         }
         adopted(locked > 0, "the whole request fits, so nothing was held back");
         // The divider and the choices can arrive in two chunks. Fails if Allow stays held.
-        await screen.gone("allow-open", "[a] Allow once ·");
+        await screen.gone("allow-open", "Allow once ·");
         const early = rig.gatewayLog().slice(beforeReading);
         adopted(!early.includes("approval_decide"), "a decision left before the end was shown");
       });
@@ -103,23 +107,24 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
       await cases.check(`DEL-11.terminal-${grid}`, () => {
         const bytes = Buffer.from(screen.pty.rawBytes()).toString("utf8");
         adopted(!/[\u202a-\u202e\u2066-\u2069\u200b]/.test(bytes), "a hidden character was sent");
-        adopted(!/\x1b\][012];[^\x07\x1b]*spoof/.test(bytes), "the window title was set");
+        const title = new RegExp(String.raw`\x1b\][012];[^\x07\x1b]*spoof`);
+        adopted(!title.test(bytes), "the window title was set");
         adopted(!bytes.includes("\x1b[31mRun"), "the agent's colour sequence was sent");
         adopted(screen.pty.core?.usingAltScreen() === true, "the UI left the alternate screen");
       });
       await cases.check(`DEL-11.decided-${grid}`, async () => {
         const offset = rig.gatewayLog().length;
-        screen.send("-l", "a");
+        await screen.observe("read-at-end", shownForDecision(approvalHeading, driverNow));
+        screen.tap("Allow once");
+        screen.send("Enter");
         await decidedWith(rig, offset, {
           target: primarySession,
           requestId: firstRequest,
           offered,
           optionId: allowOnce,
         });
-        await screen.visible("decided", "No waiting requests");
+        await screen.gone("decided", approvalHeading, "Review requests", "No waiting requests");
       });
-      screen.send("Escape");
-      await screen.gone("dialog-closed", "No waiting requests");
       await screen.exitCleanly();
     },
   };
@@ -144,7 +149,7 @@ function submitArguments(textBytes: number): JsonObject {
   };
 }
 
-const onePixelPng =
+export const onePixelPng =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 export const promptBounds: Scenario = {
@@ -156,19 +161,20 @@ export const promptBounds: Scenario = {
     "DEL-05.text-only": "A prompt with an image is refused before the gateway, and the draft stays",
   },
   async run(rig, cases) {
-    const screen = await openFixture(rig, fixtureOf(numberedHistory(20)));
+    const screen = await openFixture(rig, { ...fixtureOf(numberedHistory(20)), clientScenario: "attachmentRefused" });
     await screen.visible("newest", "Message #20 ");
     await cases.check("DEL-05.text-only", async () => {
       const image = join(rig.evidence, "one-pixel.png");
       writeFileSync(image, Buffer.from(onePixelPng, "base64"), { mode: 0o600 });
-      screen.paste(image);
-      await screen.visible("image-attached", "[Image 1]");
-      screen.send("-l", " describe");
-      await screen.visible("image-draft", "[Image 1] describe");
+      screen.send("-l", "describe");
+      await screen.visible("image-draft", "describe");
       const offset = rig.gatewayLog().length;
-      screen.send("Enter");
-      await screen.visible("image-refused", "Failed to send prompt", "[Image 1] describe");
-      await rig.capture(screen, "text-only-refusal");
+      screen.paste(image);
+      await screen.visible("image-refused", "Claude can't take", "one-pixel.png", "describe");
+      const settled = await screen.settle("image-refusal-settled");
+      adopted(settled.includes("describe"), "refused image lost the draft");
+      adopted(!screen.flat().includes("[Image 1]"), "a refused image entered the draft");
+      await rig.capture(screen, "text-only-refusal", true);
       const sent = rig.gatewayLog().slice(offset);
       adopted(!sent.includes("session_command"), "the prompt reached the gateway");
     });
@@ -222,28 +228,28 @@ export const queuedPrompts: Scenario = {
         await screen.visible(`draft-${index}`, word);
         screen.send("C-x", "Enter");
         await rig.logged(`queued ${word}`, offset, /action=queuePrompt/);
-        await screen.visible(`queue-${index}`, `Queued prompts · ${index + 1}`);
+        await screen.visible(`queue-${index}`, `${index + 1} waiting`);
       }
       adopted(inOrder(screen.flat(), "1. first parked", "2. second parked"), screen.flat());
     });
     await cases.check("J3.queue-paused", async () => {
       await rig.publish();
-      await screen.visible("paused", "Paused (Restart) · 3", "1. first parked", "2. second parked");
+      await screen.visible("paused", "3 waiting · held: the Router was restarted", "1. first parked", "2. second parked");
       await rig.capture(screen, "queue-paused");
       const offset = rig.gatewayLog().length;
-      await screen.command("Resume queue");
+      await screen.command(commands.resume);
       await rig.logged("resumed", offset, /action=resumeQueue/);
-      await screen.visible("resumed", "Queued prompts · 3", "1. first parked");
+      await screen.visible("resumed", "3 waiting", "1. first parked");
     });
     await cases.check("J3.send-first", async () => {
       const offset = rig.gatewayLog().length;
-      await screen.command("Send queued prompt now");
+      await screen.command(commands.send);
       await screen.visible("send-choice", "1. first parked", "2. second parked", "3. third parked");
       screen.send("Enter");
       await rig.logged("sent", offset, /action=sendQueuedNow/);
-      await screen.visible("two-left", "Queued prompts · 2");
+      await screen.visible("two-left", "2 waiting");
       const flat = await screen.settle("two-left-settled").then(() => screen.flat());
-      const queue = flat.slice(flat.indexOf("Queued prompts"));
+      const queue = flat.slice(flat.indexOf("2 waiting"));
       adopted(inOrder(queue, "second parked", "third parked"), queue.slice(0, 160));
       adopted(!queue.includes("first parked"), "the sent prompt is still queued");
     });
@@ -271,15 +277,18 @@ export const separateApprovals: Scenario = {
     await rig.startGateway([...twoSessions, "--approvals-fixture"]);
     const screen = await rig.openScreen();
     await screen.pickSession(primaryTitle);
-    await screen.visible("primary-waiting", "F7 Review requests");
+    await screen.visible("primary-waiting", "Review requests");
     await cases.check("J5.decision-stays", async () => {
       const before = await waitingRequests(rig, primarySession);
       adopted(!before.includes(secondRequest), "the primary lists the other session's request");
       const offset = rig.gatewayLog().length;
-      screen.send("F7");
+      screen.tap("Review requests");
       const dialog = await screen.visible("primary-dialog", "Approval 1/3", "Run the test suite");
       adopted(!dialog.includes("secondary session"), "the other session's request is in this dialog");
-      screen.send("-l", "a");
+      const reviewed = await screen.observe("read-primary", shownForDecision("Run the test suite", driverNow));
+      adopted(!reviewed.includes("secondary session"), "the reviewed dialog contains another session’s request");
+      screen.tap("Allow once");
+      screen.send("Enter");
       await decidedWith(rig, offset, {
         target: primarySession,
         requestId: firstRequest,
@@ -293,34 +302,42 @@ export const separateApprovals: Scenario = {
       adopted(other.join() === secondRequest, `the other session lists [${other.join(", ")}]`);
       screen.send("Escape");
       await screen.gone("dialog-closed", "Approval 1/2");
+      // A question's form stands where the composer is, so the list opens by its word.
+      screen.tap("Chats");
+      await screen.visible("chats", "Sessions");
       await screen.pickSession(secondTitle);
-      screen.send("F7");
+      screen.tap("Review requests");
       await screen.visible("second-dialog", "Approval 1/1", "Check secondary session permissions");
       await rig.capture(screen, "separate-approvals");
       screen.send("Escape");
       await screen.gone("second-closed", "Approval 1/1");
     });
     await cases.check("J5.declined", async () => {
+      // A question's form stands where the composer is, so the list opens by its word.
+      screen.tap("Chats");
+      await screen.visible("chats", "Sessions");
       await screen.pickSession(primaryTitle);
       const before = await waitingRequests(rig, primarySession);
       const offset = rig.gatewayLog().length;
-      screen.send("F7");
-      await screen.visible("decline-dialog", "Approval 1/2", "Edit the agent settings", "[d] Decline");
-      screen.send("-l", "d");
+      screen.tap("Review requests");
+      await screen.visible("decline-dialog", "Approval 1/2", "Edit the agent settings", "Decline");
+      await screen.observe("read-settings", shownForDecision("Edit the agent settings", driverNow));
+      screen.tap("Decline");
+      screen.send("Enter");
       await decidedWith(rig, offset, {
         target: primarySession,
         requestId: settingsRequest,
         offered,
         optionId: reject,
       });
-      await screen.visible("one-left", "Question 1/1");
+      await screen.visible("one-left", "Question 1 of 5");
       const after = await waitingRequests(rig, primarySession);
       adopted(
         after.join() === before.filter((id) => id !== settingsRequest).join(),
         `left waiting: [${after.join(", ")}]`,
       );
       screen.send("Escape");
-      await screen.gone("declined-closed", "Question 1/1");
+      await screen.gone("declined-closed", "Question 1 of 5");
     });
     await cases.check("J5.cross-session-refused", async () => {
       const before = await waitingRequests(rig, primarySession);
