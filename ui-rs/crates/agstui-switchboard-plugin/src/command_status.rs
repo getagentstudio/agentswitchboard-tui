@@ -1,4 +1,4 @@
-use super::{CommandRefusalCause, Life, Outcome, TrackedCommand};
+use super::{ActiveSession, CommandRefusalCause, Life, Outcome, TrackedCommand};
 pub(super) fn label(lifecycle: &Life, compact: bool) -> &'static str {
     let (full, short) = match lifecycle {
         Life::Submitting => ("Sending…", "Sending"),
@@ -64,17 +64,23 @@ pub(super) fn pending(life: &Life) -> bool {
         )
 }
 
-pub(super) fn command_label(command: &TrackedCommand, running: bool, compact: bool) -> String {
+pub(super) fn command_label(
+    command: &TrackedCommand,
+    active: &ActiveSession,
+    compact: bool,
+) -> String {
     if matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. })) {
-        let ending = command
-            .router_reply
-            .as_ref()
-            .and_then(|value| value.get("ending"));
-        let kind = ending.and_then(|value| value.get("kind")?.as_str());
-        if running {
+        if active.running_turn_id.is_some() {
             return "Running".into();
         }
-        if kind == Some("queued") {
+        // The receipt survives the turn. Only the live list still knows what waits.
+        if active.has_waiting_prompts()
+            && command
+                .router_reply
+                .as_ref()
+                .and_then(|reply| reply.pointer("/ending/kind")?.as_str())
+                == Some("queued")
+        {
             return "Queued".into();
         }
     }

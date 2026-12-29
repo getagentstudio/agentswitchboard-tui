@@ -345,7 +345,7 @@ fn recorded_state_distinguishes_refusal_queue_running_and_only_counts_pending() 
     for (ending, running, expected) in [
         (json!({"kind":"refused","reason":"busy"}), true, "Running"),
         (json!({"kind":"queued"}), true, "Running"),
-        (json!({"kind":"queued"}), false, "Queued"),
+        (json!({"kind":"queued"}), false, "Ready"),
         (json!({"kind":"started"}), false, "Ready"),
     ] {
         let mut session = active();

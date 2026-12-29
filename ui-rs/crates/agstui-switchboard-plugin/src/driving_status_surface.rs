@@ -413,7 +413,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 .rev()
                 .find(|c| c.stopping_turn(&active.target, active.running_turn_id.as_deref()))
                 .map_or_else(
-                    || command_label(command, running, cols <= 48),
+                    || command_label(command, &active, cols <= 48),
                     |c| {
                         if pollable(&c.lifecycle) {
                             "stopping… (not confirmed)".into()
@@ -422,9 +422,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         }
                     },
                 );
-            if lifecycle == "Queued"
-                && (!active.waiting_prompts.is_empty() || active.unreadable_waiting.is_some())
-            {
+            if lifecycle == "Queued" && active.has_waiting_prompts() {
                 return v2::Node::column(vec![])
                     .with_id("switchboard.status")
                     .visible(false);

@@ -101,6 +101,13 @@ impl relay_server::Script for Peer {
             }
             "session_command_submit" => {
                 self.submitted.store(true, Ordering::SeqCst);
+                if args["request"]["action"]["kind"] == "queuePrompt" {
+                    assert_eq!(args["request"]["action"]["parts"][0]["text"], "next");
+                    assert!(self.proxy.send(relay_server::PromptSeen(1)).is_ok());
+                    return Some(json!({"commandId":args["request"]["requestId"],
+                        "outcome":{"kind":"onRecord","receipt":1},
+                        "routerReply":{"kind":"answered","ending":{"kind":"queued"}}}));
+                }
                 json!({"commandId":args["request"]["requestId"],"outcome":{"kind":"onRecord","receipt":1}})
             }
             "session_approvals_list" => {
@@ -115,6 +122,106 @@ impl relay_server::Script for Peer {
             _ => return None,
         })
     }
+}
+
+#[test]
+fn queued_prompt_returns_to_ready_after_both_turns_end() {
+    crate::shell_schedule::one_worker!();
+    let app = crate::shell_schedule::default_app();
+    let (ui, relay) = UnixStream::pair().unwrap();
+    let page = super::list_order::ListGate::page_after_follow(&app);
+    let mut peer = Peer {
+        page: page.clone(),
+        proxy: app.proxy(),
+        subscribed: false,
+        submitted: Arc::default(),
+        waiting: Arc::default(),
+        lists: 0,
+    };
+    let server = std::thread::spawn(move || {
+        relay_server::serve_ordered(
+            relay,
+            Arc::default(),
+            false,
+            None,
+            Some(&mut peer),
+            Some(page),
+        );
+    });
+    let stream = Rc::new(RefCell::new(None));
+    let opened = stream.clone();
+    app.on_message(move |cx, follow: &Follow| {
+        opened.replace(Some(Follow {
+            id: follow.id,
+            relay: follow.relay.try_clone().unwrap(),
+            sequence: follow.sequence,
+        }));
+        cx.app().request_redraw();
+    });
+    let queued = relay_server::prompt_count(&app);
+    let done = Rc::new(Cell::new(false));
+    let seen = done.clone();
+    run_with_stream(
+        app,
+        ui,
+        CliOptions {
+            machine: None,
+            session: Some(SESSION.parse().unwrap()),
+            workspace: Some(WORKSPACE.parse().unwrap()),
+        },
+        Arc::new(ManualLinkClock::new()),
+        None,
+        |tui| {
+            let mut phase = 0;
+            tui.app.on_headless_frame(move |cx, frame| {
+                let screen = frame.text();
+                let mut stream = stream.borrow_mut();
+                let Some(follow) = stream.as_mut() else { return };
+                let keys: &[&str] = match phase {
+                    0 if screen.contains("Ready") && screen.contains("Stopped") => {
+                        follow.send(json!({"kind":"turnActivity","activity":"running","turnId":"first"}));
+                        &[]
+                    }
+                    1 if screen.contains("Running") && screen.contains("Interrupt turn") =>
+                        &["n","e","x","t","ctrl+p","q","u","e","u","e","space","p","r","o","m","p","t"],
+                    2 if screen.contains("Queue prompt") => &["enter"],
+                    3 if queued.get() == 1 => {
+                        follow.send(json!({"kind":"queueSnapshot","paused":null,"entries":[
+                            {"entryId":WORKSPACE,"state":"queued","version":1,"order":1,"preview":"next"}]}));
+                        &[]
+                    }
+                    4 if screen.contains("1 waiting") && screen.contains("Running") => {
+                        follow.send(json!({"kind":"turnActivity","activity":"ended","turnId":"first"}));
+                        &[]
+                    }
+                    5 if screen.contains("1 waiting") && !screen.contains("Interrupt turn") && !screen.contains("Running") => {
+                        assert!(!screen.contains("Queued"), "{screen}");
+                        follow.send(json!({"kind":"queueSnapshot","paused":null,"entries":[]}));
+                        follow.send(json!({"kind":"turnActivity","activity":"running","turnId":"second"}));
+                        &[]
+                    }
+                    6 if screen.contains("Running") && screen.contains("Interrupt turn") && !screen.contains("1 waiting") => {
+                        follow.send(json!({"kind":"turnActivity","activity":"ended","turnId":"second"}));
+                        &[]
+                    }
+                    7 if !screen.contains("Interrupt turn") && (screen.contains("Ready") || screen.contains("Queued")) => {
+                        assert!(screen.contains("Ready") && !screen.contains("Queued"), "{screen}");
+                        seen.set(true);
+                        cx.quit();
+                        return;
+                    }
+                    _ => return,
+                };
+                phase += 1;
+                cx.app().defer(move |cx| for key in keys {
+                    cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                });
+            });
+            install_watchdog(tui);
+        },
+    ).unwrap();
+    server.join().unwrap();
+    assert!(done.get());
 }
 
 // Drag across the two printed rows and inspect OpenCode's copy payload
@@ -262,17 +369,21 @@ fn live_claude_reopens_before_output_shows_requests_and_returns_to_ready() {
                         cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
                     });
                 });
-                let _watchdog = tui.app.set_timeout(Duration::from_secs(8), |cx| {
-                    let frame = cx.app().capture().unwrap();
-                    for y in 0..frame.height {
-                        eprintln!("{}", frame.row(y));
-                    }
-                    cx.quit();
-                });
+                install_watchdog(tui);
             },
         );
         assert_eq!(result, Ok(()));
         assert!(server.join().unwrap() >= 3);
         assert!(done.get(), "{width}");
     }
+}
+
+fn install_watchdog(tui: &opencode_tui::Tui) {
+    let _watchdog = tui.app.set_timeout(Duration::from_secs(8), |cx| {
+        let frame = cx.app().capture().unwrap();
+        for y in 0..frame.height {
+            eprintln!("{}", frame.row(y));
+        }
+        cx.quit();
+    });
 }

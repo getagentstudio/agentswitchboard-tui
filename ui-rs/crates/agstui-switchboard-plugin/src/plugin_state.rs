@@ -551,6 +551,10 @@ impl SwitchboardPluginState {
     }
 }
 impl ActiveSession {
+    pub(crate) fn has_waiting_prompts(&self) -> bool {
+        !self.waiting_prompts.is_empty() || self.unreadable_waiting.is_some()
+    }
+
     pub fn approvals_paused(&self) -> bool {
         !self.connection.live() || !self.transcript_ready
     }

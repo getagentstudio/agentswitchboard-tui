@@ -51,7 +51,7 @@ fn enabled(active: &ActiveSession, name: &str) -> bool {
         REOPEN => active.closed && !active.archived,
         CLOSE => !active.closed && !active.archived,
         RENAME | FORK | REWIND | ARCHIVE => registered(name) && !active.archived,
-        WAITING => !active.waiting_prompts.is_empty() || active.unreadable_waiting.is_some(),
+        WAITING => active.has_waiting_prompts(),
         SEND => active.waiting_prompts.iter().any(sendable),
         RESUME => {
             !active.waiting_prompts.is_empty()
