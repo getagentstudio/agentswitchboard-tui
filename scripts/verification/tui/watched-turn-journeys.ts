@@ -89,7 +89,7 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
           const target = fixtureSession(session);
           await rig.logged("early read", offset, created ? /fixture-approval-early .*failed=true/ : /fixture-approval-early .*failed=false/);
           await rig.logged("request visible", offset, /fixture-approval-visible/);
-          await screen.visible("arrived", "Claude asks: Read guide");
+          await screen.visible("arrived", "Claude asks: approval needed");
           await rig.capture(screen, name + "-waiting", true);
           screen.tap("asks:");
           await screen.visible("open-request", "Read guide");
@@ -231,7 +231,7 @@ const returningApproval: Scenario = {
       await rig.publish();
       await screen.visible("running", "esc interrupt");
       await rig.publish();
-      await screen.visible("waiting", "Claude asks: Read guide");
+      await screen.visible("waiting", "Claude asks: approval needed");
       screen.tap("asks:");
       await screen.visible("before-cut", "Read guide", "Allow once");
       const offset = rig.gatewayLog().length;
@@ -246,7 +246,7 @@ const returningApproval: Scenario = {
       await rig.capture(screen, "approval-returned", true);
       screen.send("Escape");
       await screen.gone("box-closed", "Approval 1/1", "Allow once");
-      await screen.visible("still-waiting", "esc interrupt", "Claude asks: Read guide");
+      await screen.visible("still-waiting", "esc interrupt", "Claude asks: approval needed");
     });
     await screen.exitCleanly();
   },
