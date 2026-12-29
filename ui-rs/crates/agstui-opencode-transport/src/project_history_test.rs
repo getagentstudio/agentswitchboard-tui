@@ -7,6 +7,14 @@ use serde_json::json;
 const LEFT: &str = "01938a3e-7c2d-7a11-8b22-334455667741";
 const RIGHT: &str = "01938a3e-7c2d-7a11-8b22-334455667742";
 
+#[tokio::test]
+async fn launch_at_root_does_not_select_a_folder() {
+    let (transport, _) = setup_with_backend(empty_mac(true, false));
+    let transport = transport.with_launch_directory(Some("/".into()));
+    assert_eq!(send(&transport, "session", None).await.status, 200);
+    assert_eq!(transport.start_folder(), None);
+}
+
 #[test]
 fn project_history_keeps_the_next_start_on_the_selected_folder() {
     let mut reach = ReachTracker::new(&[

@@ -169,6 +169,16 @@ impl SwitchboardTransport {
         self.listed_on(&self.lock(), id)
     }
 
+    /// Resolves `session` only on `machine`, so a session with the same ID on another Mac is
+    /// never opened in its place. Other sessions resolve as listed.
+    pub fn with_launch_machine(mut self, session: Option<String>, machine: Option<String>) -> Self {
+        self.set_launch_machine(session, machine);
+        self
+    }
+    pub fn set_launch_machine(&mut self, session: Option<String>, machine: Option<String>) {
+        self.launch_machine = session.zip(machine);
+    }
+
     /// The Mac `--machine` named for this session ID, when `--session` named it.
     fn pinned_machine(&self, id: &str) -> Option<&str> {
         let (session, machine) = self.launch_machine.as_ref()?;

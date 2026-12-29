@@ -157,6 +157,14 @@ fn history(count: usize, folder: bool, returns: bool) {
                     }
                     7 if !returns && screen.contains("Opus isn't offered now") => {
                         assert!(
+                            screen
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                                .contains("use Default."),
+                            "{screen}"
+                        );
+                        assert!(
                             calls
                                 .lock()
                                 .unwrap()

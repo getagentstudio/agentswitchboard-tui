@@ -55,6 +55,12 @@ fn every_client_tool_exports_its_request_and_routed_reply() {
             | "session_attachment_append"
             | "session_attachment_cancel" => ("session_attachment_stage", "StageResponse"),
             "session_attachment_finalize" => (tool, "CommandResponse"),
+            "session_side_question" => (tool, "SideQuestionReply"),
+            "session_side_question_cancel" => (tool, "SideQuestionReply"),
+            "session_side_question_status" => (tool, "SideQuestionReply"),
+            "session_side_fork" => (tool, "SideFork"),
+            "session_side_keep" => (tool, "SideKeep"),
+            "session_side_dispose" => (tool, "SideDispose"),
             _ => panic!("no reply contract for {tool}"),
         };
         let reply = &frames["properties"][key];

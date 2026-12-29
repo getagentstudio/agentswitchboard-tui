@@ -30,6 +30,22 @@ pub use plugin_state::{
     ActiveSession, PluginAction, ScreenSnapshot, StopProgress, SwitchboardPluginState,
 };
 
+/// The host replaces a slot even if a replacement renders nothing.
+/// Activate this claim only while Home has no directory to show.
+pub fn empty_directory_plugin() -> Plugin {
+    Plugin {
+        id: "switchboard.empty-directory",
+        setup: |setup| {
+            use opencode_plugin_abi::{Placement, Render, SlotKind};
+            setup.slot(
+                Placement::new(SlotKind::Replace, "prompt.footer.status"),
+                |_, _, _| Render::Hide,
+            );
+            Ok(())
+        },
+    }
+}
+
 pub const PLUGIN_ID: &str = "switchboard.agstui";
 
 pub fn plugin() -> Plugin {

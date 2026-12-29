@@ -23,6 +23,8 @@ mod reported_choices;
 mod scripted_gateway;
 mod selection_recovery;
 mod selection_relay;
+#[path = "session_lookup_test.rs"]
+mod session_lookup;
 #[path = "stopping_prompt_test.rs"]
 mod stopping_prompt;
 mod turn_footer;

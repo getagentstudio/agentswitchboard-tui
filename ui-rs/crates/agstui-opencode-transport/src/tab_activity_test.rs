@@ -360,3 +360,41 @@ async fn remote_attachment_loss_does_not_pause_local_sampling() {
         Some(&TabMark::Waiting)
     );
 }
+
+#[tokio::test]
+async fn picker_batches_remote_sessions_even_after_an_unavailable_batch() {
+    use agstui_driving_core::SessionListViewState;
+    let sessions = (0..=MAX_ACTIVITY_TARGETS)
+        .map(|i| {
+            serde_json::json!({
+                "title":"Remote","sessionId":format!("ses_{i}"), "machineId":"sunclaw","sessionState":"active",
+                "endpoint":{"serviceId":"remote","endpointId":"codex-local"}
+            })
+        })
+        .collect::<Vec<_>>();
+    let (source, backend) = setup_with_backend(Backend {
+        directory: Some(serde_json::from_value(serde_json::json!({
+            "sessions":sessions, "machines":[{"machineId":"sunclaw","thisMac":false,"reachable":true,"endpoints":[]}]
+        })).unwrap()),
+        ..Default::default()
+    });
+    assert!(source.refresh_sessions().await);
+    let generation = match source.lock().core.session_list() {
+        SessionListViewState::Loaded { generation, .. } => *generation,
+        _ => panic!("directory did not load"),
+    };
+    backend
+        .activity_answers
+        .lock()
+        .unwrap()
+        .extend([None, Some(vec![running(0)])]);
+    let marks = source.picker_activity(generation).await;
+    let calls = backend.samples.lock().unwrap();
+    assert_eq!(
+        calls.iter().map(Vec::len).collect::<Vec<_>>(),
+        [MAX_ACTIVITY_TARGETS, 1]
+    );
+    assert_eq!(marks.len(), MAX_ACTIVITY_TARGETS + 1);
+    assert!(calls[0].iter().all(|id| marks[id] == TabMark::Unknown));
+    assert_eq!(marks[&calls[1][0]], TabMark::Running);
+}

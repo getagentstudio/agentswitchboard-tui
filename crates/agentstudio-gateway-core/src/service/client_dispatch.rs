@@ -62,6 +62,31 @@ pub(super) async fn dispatch(
     }
     let valid = match &tool {
         Tool::SessionStartOptions { .. } => true,
+        Tool::SessionSideQuestion {
+            request_id,
+            question,
+            ..
+        } => {
+            uuid_v7(request_id)
+                && agentstudio_gateway_contract::session_command_wire::valid_side_question(question)
+        }
+        Tool::SessionSideQuestionCancel { request_id, .. }
+        | Tool::SessionSideQuestionStatus { request_id, .. }
+        | Tool::SessionSideFork { request_id, .. } => uuid_v7(request_id),
+        Tool::SessionSideKeep {
+            request_id,
+            lease_id,
+            ..
+        }
+        | Tool::SessionSideDispose {
+            request_id,
+            lease_id,
+            ..
+        } => {
+            uuid_v7(request_id)
+                && !lease_id.trim().is_empty()
+                && !lease_id.chars().any(char::is_control)
+        }
         Tool::SessionFilesFind { query, limit, .. } => {
             (1..=100).contains(limit) && query.len() <= 256 && !query.contains('\0')
         }

@@ -216,6 +216,7 @@ pub(crate) fn watch_session_route(
             transport.cancel_upload();
         }
         let prior = previous.replace(route.clone());
+        crate::shell_assembly::sync_directory_slot(&tui, &transport);
         crate::chat_recovery::park_previous(&tui, &transport, &prior);
         resume.sync(&tui.app, &route);
         let Route::Session { id } = &*route else {
@@ -292,6 +293,7 @@ pub(crate) fn install(
     clock: Arc<dyn LinkClock>,
     handle: PluginHandle,
     resume: Rc<ResumeReport>,
+    search: Result<String, &'static str>,
 ) {
     let show_sessions =
         crate::session_picker_view::install(tui, handle.clone(), transport.clone(), clock.clone());
@@ -301,7 +303,10 @@ pub(crate) fn install(
         let show = show_sessions.clone();
         tui.app.defer(move |_| {
             if let Some(ui) = window.upgrade() {
-                show(&ui);
+                match search {
+                    Ok(query) => show(&ui, &query),
+                    Err(message) => ui.toasts.error(message),
+                };
             }
         });
     }
@@ -331,7 +336,7 @@ pub(crate) fn install(
         let handle = handle.clone();
         let clock = clock.clone();
         match action {
-            PluginAction::ShowSessions => show_sessions(&tui),
+            PluginAction::ShowSessions => show_sessions(&tui, ""),
             PluginAction::OpenQuestion { parent, question } => {
                 crate::fork_question::send(&tui, transport, handle, parent, question)
             }

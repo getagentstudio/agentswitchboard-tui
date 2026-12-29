@@ -127,6 +127,10 @@ impl Row {
             "Running".into()
         } else if info.closed || active.is_some_and(|a| a.closed) {
             "Closed".into()
+        } else if matches!(mark, Some(TabMark::Unknown | TabMark::Elsewhere))
+            || (mark.is_none() && session.session_state.as_deref() == Some("active"))
+        {
+            "Activity unknown".into()
         } else {
             (if folder.is_empty() {
                 &workspace
@@ -145,7 +149,8 @@ impl Row {
             .collect::<Vec<_>>()
             .join(" · ");
         let mut search = format!(
-            "{title} {details} {workspace} {folder} {mac} {} {}",
+            "{title} {details} {workspace} {folder} {mac} {} {} {}",
+            session.session_id,
             clean(info.machine.as_deref().unwrap_or_default()),
             session.session_state.as_deref().unwrap_or_default()
         )

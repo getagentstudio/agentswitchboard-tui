@@ -43,6 +43,7 @@ impl CreatedSession {
 
 #[derive(Clone)]
 pub struct FixtureWorkspaceExt {
+    sides: Arc<Mutex<fixture_sides::SideSessions>>,
     source: Arc<FixtureSessionSource>,
     clock: std::sync::Arc<dyn agentstudio_link_core::LinkClock>,
     settings: Arc<Mutex<BTreeMap<String, client::SessionChoices>>>,
@@ -65,6 +66,7 @@ impl FixtureWorkspaceExt {
             clock,
             settings: Arc::default(),
             uploads: Arc::default(),
+            sides: Arc::default(),
             creates: Arc::default(),
         })
     }
@@ -226,6 +228,7 @@ impl FixtureWorkspaceExt {
             modes: ["code", "plan", "ask"]
                 .into_iter()
                 .map(|id| client::AgentMode {
+                    requires_full_access_approval: false,
                     id: id.into(),
                     name: id.into(),
                 })
@@ -278,6 +281,12 @@ impl FixtureWorkspaceExt {
             return Ok(json!({"kind":"refused"}));
         }
         let reply = match tool {
+            side @ (T::SessionSideQuestion { .. }
+            | T::SessionSideQuestionCancel { .. }
+            | T::SessionSideQuestionStatus { .. }
+            | T::SessionSideFork { .. }
+            | T::SessionSideKeep { .. }
+            | T::SessionSideDispose { .. }) => return self.answer_side(side),
             T::SessionCapabilities { target } => {
                 let mut caps = self.catalog(&target)?;
                 match self.source.client_scenario {
@@ -506,6 +515,7 @@ impl SessionWorkspaceExtSource for FixtureWorkspaceExt {
 #[path = "fixture_directory.rs"]
 mod fixture_directory;
 
+mod fixture_sides;
 #[cfg(test)]
 #[path = "fixture_workspace_ext_test.rs"]
 mod tests;

@@ -140,12 +140,6 @@ impl SwitchboardTransport {
         self.initial_workspace_filter = initial_workspace_filter;
         self
     }
-    /// Resolves `session` only on `machine`, so a session with the same ID on another Mac is
-    /// never opened in its place. Other sessions resolve as listed.
-    pub fn with_launch_machine(mut self, session: Option<String>, machine: Option<String>) -> Self {
-        self.launch_machine = session.zip(machine);
-        self
-    }
     pub fn list_arguments(&self) -> SessionListArguments {
         SessionListArguments {
             workspace_id: self.initial_workspace_filter.clone(),

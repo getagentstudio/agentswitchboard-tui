@@ -79,7 +79,7 @@ fn connection_then_approval_then_hold_then_queue_then_closed_share_one_row() {
     use agstui_driving_core::ApprovalSlot;
     for width in [48, 120] {
         let mut chat = active();
-        chat.closed = true;
+        chat.closed = false;
         chat.connection.lose(0, LossCause::Link);
         chat.unreadable_waiting = std::num::NonZeroU32::new(1);
         chat.approvals = Some(ApprovalSlot {
@@ -117,9 +117,17 @@ fn connection_then_approval_then_hold_then_queue_then_closed_share_one_row() {
         assert_eq!(row(), "Not sent.");
         fixture.screen.lock().unwrap().send_block = None;
         assert_eq!(row(), "1 waiting prompt can't be read");
-        edit(|a| a.unreadable_waiting = None);
+        edit(|a| {
+            a.unreadable_waiting = None;
+            a.closed = true;
+            a.connection.lose(0, LossCause::Link);
+        });
         assert_eq!(row(), "Chat closed. Enter to reopen.");
-        edit(|a| a.archived = true);
+        fixture.screen.lock().unwrap().send_block = Some("This session is archived.");
+        edit(|a| {
+            a.archived = true;
+            a.connection = ChatConnection::Live;
+        });
         assert_eq!(row(), "Chat archived. Read-only.");
         assert_eq!(paint(&fixture, width, "home.footer"), "");
     }

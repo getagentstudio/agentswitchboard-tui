@@ -52,6 +52,8 @@ fn local_name_is_searchable_but_only_remote_names_are_printed() {
         (TabMark::Running, "Running"),
         (TabMark::Waiting, "Needs approval"),
         (TabMark::Idle, "client"),
+        (TabMark::Unknown, "Activity unknown"),
+        (TabMark::Elsewhere, "Activity unknown"),
     ] {
         screen.background.insert(target.clone(), mark);
         let row = Row::new(
@@ -73,5 +75,27 @@ fn local_name_is_searchable_but_only_remote_names_are_printed() {
             row.matches(Filter::Waiting, "approval"),
             mark == TabMark::Waiting
         );
+    }
+}
+
+#[test]
+fn remote_active_sessions_without_activity_are_unknown_across_pages() {
+    for index in 0..=agentstudio_gateway_contract::session_activity::MAX_ACTIVITY_TARGETS {
+        let session=serde_json::from_value(serde_json::json!({
+            "sessionId":format!("ses_{index}"),"title":"Build","machineId":"remote",
+            "machineLabel":"sunclaw.local","endpoint":{"endpointId":"claude-local","serviceId":"svc"},
+            "sessionState":"active"
+        })).unwrap();
+        let row = Row::new(
+            &session,
+            &ScreenSnapshot::default(),
+            agstui_opencode_transport::PickerDetails {
+                local: false,
+                ..Default::default()
+            },
+            0,
+        );
+        assert_eq!(row.details, "Claude · sunclaw · Activity unknown");
+        assert!(row.matches(Filter::All, &format!("ses_{index}")));
     }
 }

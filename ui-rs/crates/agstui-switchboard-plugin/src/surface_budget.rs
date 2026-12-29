@@ -130,6 +130,18 @@ fn session(
         return show(CLOSED, None);
     }
     if let Some(active) = active
+        && active.closed
+        && !active.archived
+        && !active.connection.live()
+    {
+        delay.current = None;
+        return if state.interaction().published_controls.matches(active) {
+            show("Chat closed. Enter to reopen.", None)
+        } else {
+            Render::Hide
+        };
+    }
+    if let Some(active) = active
         && !active.connection.live()
     {
         let was_lost = delay.lost_visible
@@ -184,6 +196,9 @@ fn session(
         return show(message, None);
     }
     if let Some(active) = active {
+        if active.archived {
+            return show("Chat archived. Read-only.", None);
+        }
         if let Some(message) = prompt_notice(state, read, &screen, id, width) {
             return show(&message, None);
         }
@@ -198,9 +213,6 @@ fn session(
                     "switchboard.waiting_prompts",
                 )),
             );
-        }
-        if active.archived {
-            return show("Chat archived. Read-only.", None);
         }
         if active.closed {
             return show("Chat closed. Enter to reopen.", None);

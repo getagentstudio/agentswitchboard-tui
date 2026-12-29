@@ -311,3 +311,69 @@ fn dismiss_question(outcome: &'static str, double: bool, error: Option<&'static 
         assert_eq!(peer.prompts, [json!(if double { "dx" } else { "x" })]);
     }
 }
+
+#[test]
+fn startup_mixed_requests_mount_the_question_at_phone_width() {
+    crate::shell_schedule::one_worker!();
+    struct MixedRequests;
+    impl relay_server::Script for MixedRequests {
+        fn take_hold(&mut self) -> bool {
+            false
+        }
+        fn reply(&mut self, name: &str, _: &Value) -> Option<Value> {
+            if name != "session_approvals_list" {
+                return None;
+            }
+            let approval = |id| {
+                json!({"kind":"providerApproval","requestId":id,"title":"Run the test suite",
+                "options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]})
+            };
+            Some(
+                json!({"status":"ready","items":[approval("one"),approval("two"),
+                {"kind":"providerQuestion","requestId":"frm_question","prompt":"Which notebook?",
+                 "fields":[{"kind":"text","fieldId":1,"label":"Name","required":true}]}]}),
+            )
+        }
+    }
+    let app = opentui::app::App::headless(opentui::app::HeadlessOptions {
+        width: 48,
+        height: 30,
+        ..Default::default()
+    })
+    .unwrap();
+    crate::shell_schedule::schedule_ui(&app);
+    let (ui, relay) = UnixStream::pair().unwrap();
+    let server = std::thread::spawn(move || {
+        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut MixedRequests))
+    });
+    let options = CliOptions {
+        session: Some(SESSION.parse().unwrap()),
+        workspace: Some(WORKSPACE.parse().unwrap()),
+        machine: None,
+    };
+    let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mounted = seen.clone();
+    let result = run_with_stream(
+        app,
+        ui,
+        options,
+        Arc::new(ManualLinkClock::new()),
+        None,
+        |tui| {
+            let weak = tui.weak();
+            tui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                if frame.text().contains("Which notebook?")
+                    && ui.keymap.mode() == opencode_tui::routes::session::form::FORM_MODE
+                {
+                    assert_eq!(ui.data.read(|state| state.forms(SESSION, None).len()), 1);
+                    mounted.set(true);
+                    cx.quit();
+                }
+            });
+        },
+    );
+    assert_eq!(result, Ok(()));
+    server.join().unwrap();
+    assert!(seen.get());
+}

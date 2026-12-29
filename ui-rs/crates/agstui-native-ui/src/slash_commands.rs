@@ -22,7 +22,7 @@ fn typed(tui: &Tui) -> Option<String> {
 
 pub(super) fn home_refusal(ui: &Tui, text: &str) -> Option<String> {
     let name = slash_name(text)?;
-    if name == "usage" {
+    if matches!(name, "usage" | "btw") {
         return Some(format!("Open a chat first, then use /{name}."));
     }
     crate::command_access::reserved_at_home(ui, name)

@@ -277,6 +277,12 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
             }
             tool @ ("session_capabilities"
             | "session_start_options"
+            | "session_side_question"
+            | "session_side_question_cancel"
+            | "session_side_question_status"
+            | "session_side_fork"
+            | "session_side_keep"
+            | "session_side_dispose"
             | "session_settings_change"
             | "session_files_find"
             | "session_attachment_begin"

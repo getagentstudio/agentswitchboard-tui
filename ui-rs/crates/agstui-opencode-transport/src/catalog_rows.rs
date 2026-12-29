@@ -111,6 +111,7 @@ impl Lists {
             self.models.push(json!({"id":model.id,"modelID":model.id,"providerID":id,"name":model.name,"status":"active","enabled":true,"capabilities":{"tools":false,"input":["text"],"output":["text"]},"limit":{"context":0,"output":0},"variants":variants,"time":{"released":0},"cost":[]}));
         }
         let auto = AgentMode {
+            requires_full_access_approval: false,
             id: "auto".into(),
             name: "Auto".into(),
         };
@@ -120,6 +121,7 @@ impl Lists {
             .as_ref()
             .filter(|id| *id != "auto" && !modes.iter().any(|m| m.id == **id))
             .map(|id| AgentMode {
+                requires_full_access_approval: false,
                 id: id.clone(),
                 name: "Current mode".into(),
             });

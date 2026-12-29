@@ -232,7 +232,7 @@ impl SwitchboardTransport {
             });
         let folder = selection.folder.clone().or_else(|| {
             if local {
-                self.launch_directory.clone()
+                self.launch_directory.clone().filter(|path| path != "/")
             } else {
                 None
             }

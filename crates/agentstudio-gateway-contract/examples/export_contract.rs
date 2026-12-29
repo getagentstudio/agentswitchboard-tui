@@ -23,7 +23,7 @@ use agentstudio_gateway_contract::{
     },
     session_commands_ext_wire::{
         ClientTool, CommandResponse, Routed, SessionCapabilitiesArguments, SessionCreateArguments,
-        SessionCreateReply, StageResponse, client,
+        SessionCreateReply, SideDispose, SideFork, SideKeep, StageResponse, client, side_question,
     },
     session_contract::InspectResult,
     session_focus_wire::{
@@ -57,6 +57,12 @@ struct LocalFrameSchemas {
     session_capabilities_arguments: SessionCapabilitiesArguments,
     session_capabilities_reply: Routed<client::CapabilitiesResponse>,
     client_tool: ClientTool,
+    session_side_question: Routed<side_question::SideQuestionResponse>,
+    session_side_question_cancel: Routed<side_question::SideQuestionResponse>,
+    session_side_question_status: Routed<side_question::SideQuestionResponse>,
+    session_side_fork: Routed<client::ClientReply<SideFork>>,
+    session_side_keep: Routed<client::ClientReply<SideKeep>>,
+    session_side_dispose: Routed<client::ClientReply<SideDispose>>,
     session_start_options: Routed<client::StartOptionsResponse>,
     session_files_find: Routed<client::FilesFindResponse>,
     session_settings_change: Routed<client::SettingsChangeResponse>,

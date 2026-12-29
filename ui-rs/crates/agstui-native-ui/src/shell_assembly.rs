@@ -53,7 +53,10 @@ fn mount_with_transport(
         route,
         continue_: false,
         events: true,
-        builtins: vec![opencode_plugin::Builtin::from(plugin())],
+        builtins: vec![
+            opencode_plugin::Builtin::from(plugin()),
+            opencode_plugin::Builtin::from(agstui_switchboard_plugin::empty_directory_plugin()),
+        ],
     };
     let tui = opencode_tui::app::mount_with(
         app,
@@ -80,6 +83,7 @@ fn mount_with_transport(
         tui.plugins.deactivate_all();
         return Err(StartupError::Shell);
     }
+    set_directory_hidden(&tui, matches!(&*tui.route(), Route::Home));
     tui.client_mcp
         .set_connector(Arc::new(RefusingClientMcpConnector));
     tui.terminals.set_connector(Arc::new(RefusingPtyConnector));
@@ -224,7 +228,28 @@ fn project_choice(tui: &Tui, source: Arc<SwitchboardTransport>) -> opentui::keym
     })
 }
 
-pub(super) fn refresh_home(tui: &Tui, home: &SwitchboardTransport) {
+fn set_directory_hidden(tui: &Rc<Tui>, hidden: bool) {
+    let id = agstui_switchboard_plugin::empty_directory_plugin().id;
+    if tui
+        .plugins
+        .entries()
+        .iter()
+        .any(|entry| entry.id == id && (entry.status == opencode_plugin::Status::Active) != hidden)
+    {
+        let host: Rc<dyn opencode_plugin::Host> = tui.clone();
+        tui.plugins.set_active(&host, id, hidden);
+    }
+}
+
+pub(super) fn sync_directory_slot(tui: &Rc<Tui>, home: &SwitchboardTransport) {
+    set_directory_hidden(
+        tui,
+        matches!(&*tui.route(), Route::Home) && home.start_folder().is_none(),
+    );
+}
+
+pub(super) fn refresh_home(tui: &Rc<Tui>, home: &SwitchboardTransport) {
+    sync_directory_slot(tui, home);
     if !tui.dialogs.is_open() && home.start_folder().is_some() {
         home_location(tui, home);
     }
@@ -286,7 +311,7 @@ pub(crate) fn run_shell(
     app: &App,
     transport: Arc<SwitchboardTransport>,
     clock: Arc<dyn LinkClock>,
-    route: Route,
+    route: impl Into<crate::fd3_runtime::InitialView>,
     resume: ResumeReport,
     _guard: &ShutdownGuard,
     mounted: impl FnOnce(&Rc<Tui>),
@@ -306,7 +331,7 @@ fn run_with_adapter(
     app: &App,
     transport: Arc<SwitchboardTransport>,
     clock: Arc<dyn LinkClock>,
-    route: Route,
+    route: impl Into<crate::fd3_runtime::InitialView>,
     resume: ResumeReport,
     adapter: Arc<dyn adapter_api::transport::Transport>,
     mounted: impl FnOnce(&Rc<Tui>),
@@ -329,6 +354,12 @@ fn run_with_adapter(
                 .is_some_and(|ui| ui.keymap.mode() == FORM_MODE)
         },
         || {
+            use crate::fd3_runtime::InitialView;
+            let (route, search) = match route.into() {
+                InitialView::Route(route) => (route, Ok(String::new())),
+                InitialView::Choose(query) => (Route::Home, Ok(query)),
+                InitialView::Missing => (Route::Home, Err("No matching session found.")),
+            };
             let home = route == Route::Home;
             let tui = mount_with_transport(app, adapter, route)?;
             crate::host_commands::expose_guarded_commands(&tui, transport.clone());
@@ -415,7 +446,7 @@ fn run_with_adapter(
                 crate::catalog_loading::load(&tui, transport.clone(), handle.clone());
             }
             let _tabs = crate::tab_indicators::install(&tui, transport.clone(), handle.clone());
-            desktop_actions::install(&tui, transport, clock, handle, resume);
+            desktop_actions::install(&tui, transport, clock, handle, resume, search);
             mounted(&tui);
             let result = app.clone().run().map_err(|_| StartupError::TerminalSetup);
             tui.plugins.deactivate_all();

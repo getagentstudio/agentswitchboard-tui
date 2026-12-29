@@ -70,6 +70,13 @@ impl FixtureWorkspaceExt {
                 )
             }));
         }
+        if let Ok(sides) = self.sides.lock() {
+            sessions.extend(
+                sides
+                    .kept()
+                    .map(|(id, workspace)| row(id, "Kept side chat", Some(workspace.into()))),
+            );
+        }
         if let Some(filter) = filter {
             sessions.retain(|entry| entry.title.contains(filter.as_str()));
         }

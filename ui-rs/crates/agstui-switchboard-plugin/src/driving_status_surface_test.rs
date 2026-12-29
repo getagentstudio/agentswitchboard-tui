@@ -248,6 +248,7 @@ fn late_end_events_cannot_override_the_current_connection() {
 
 #[test]
 fn trimmed_window_offers_live_tail_reload() {
+    assert!(super::COMMANDS.contains(&(LATEST, "Jump to latest")));
     use opencode_plugin_abi::Render;
     let mut session = active();
     session.newer_trimmed = true;

@@ -402,12 +402,17 @@ impl SwitchboardTransport {
                 if *current != generation {
                     return Err(refusal(409, "superseded refresh"));
                 }
-                if matches!(kind, ApprovalRead::Forms) {
-                    for row in items
-                        .iter()
-                        .filter_map(|item| question_form(&target.session_id, item))
-                    {
+                // The location's initial form sync may have finished before focus.
+                // Publish committed questions on follow and refresh too. OpenCode
+                // deduplicates forms by owner and id without replacing the draft.
+                for row in items
+                    .iter()
+                    .filter_map(|item| question_form(&target.session_id, item))
+                {
+                    if !matches!(kind, ApprovalRead::List) {
                         self.emit("form.created", json!({"form":row}));
+                    }
+                    if matches!(kind, ApprovalRead::Forms) {
                         data.push(row);
                     }
                 }

@@ -45,7 +45,7 @@ pub(super) fn install(
     handle: PluginHandle,
     transport: Arc<SwitchboardTransport>,
     clock: Arc<dyn LinkClock>,
-) -> impl Fn(&Rc<Tui>) + use<> {
+) -> impl Fn(&Rc<Tui>, &str) + use<> {
     let current = Rc::new(RefCell::new(None::<Rc<Picker>>));
     let open = current.clone();
     let window = tui.weak();
@@ -113,10 +113,11 @@ pub(super) fn install(
     tui.app.on_resize(move |_, _, _| resize());
     tui.app
         .on_message(move |_, _: &crate::desktop_actions::Refresh| repaint());
-    move |ui| {
+    move |ui, query| {
         let theme = ui.page();
         let app = &ui.app;
         let input = Input::new(app)
+            .set_value(query)
             .height(1)
             .placeholder("Search sessions…")
             .placeholder_color(theme.text.muted)
@@ -160,7 +161,7 @@ pub(super) fn install(
             clock: clock.clone(),
             transport: transport.clone(),
             filter: Cell::default(),
-            query: RefCell::default(),
+            query: RefCell::new(query.to_lowercase()),
             position: Cell::default(),
             generation: Cell::default(),
             rows: RefCell::default(),
@@ -278,7 +279,16 @@ impl Picker {
                     );
                 }
                 for (target, mark) in self.activity.borrow().iter() {
-                    screen.background.entry(target.clone()).or_insert(*mark);
+                    use agstui_driving_core::TabMark;
+                    screen
+                        .background
+                        .entry(target.clone())
+                        .and_modify(|old| {
+                            if matches!(old, TabMark::Unknown | TabMark::Elsewhere) {
+                                *old = *mark;
+                            }
+                        })
+                        .or_insert(*mark);
                 }
                 let now = self.clock.now_unix_ms();
                 for session in sessions {
@@ -329,7 +339,7 @@ impl Picker {
         }
         self.retry
             .set(matches!(screen.sessions, List::Idle | List::Error { .. }));
-        let tabs = View::new(app).row().height(1);
+        let tabs = View::new(app).row().height(1).margin_edge(Edge::Bottom, 1);
         for (filter, title) in [
             (Filter::All, "All"),
             (Filter::Waiting, "Waiting"),
@@ -364,7 +374,7 @@ impl Picker {
             );
         }
         self.body.add(&tabs);
-        let page = usize::from(height).saturating_sub(3 + usize::from(notice.is_some())) / 3;
+        let page = usize::from(height).saturating_sub(4 + usize::from(notice.is_some())) / 3;
         self.page.set(page.max(1));
         if let Some(text) = notice {
             self.body.add(

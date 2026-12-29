@@ -80,7 +80,7 @@ impl ShownChoice {
                 .reset_home_choice(&self.provider)
                 .unwrap_or_else(|| "That choice".into());
             return Err(format!(
-                "{name} isn't offered now. Choose a model, or press Enter to use the agent's own choice."
+                "{name} isn't offered now. Choose a model, or press Enter to use Default."
             ));
         }
         Ok(())

@@ -233,6 +233,8 @@ fn live_query_and_filter_cycle_at_phone_and_desktop_width() {
                             assert!(frame.row(0).trim_end().ends_with("esc"), "{text}");
                             assert!(frame.row(1).contains("Search sessions…"), "{text}");
                             assert!(frame.row(2).contains("Waiting"), "{text}");
+                            assert!(frame.row(3).trim().is_empty(), "{text}");
+                            assert!(frame.row(4).contains("Notebook 0"), "{text}");
                             phase = 1;
                             cx.app().defer(|cx| type_text(cx.app(), "BOOK 11"));
                             return;
