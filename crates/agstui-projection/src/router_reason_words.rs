@@ -86,6 +86,8 @@ pub const UNKNOWN_OUTCOME: &str =
     "It may have been sent. Look at the session before you send it again.";
 pub const RESTART_GATEWAY: &str = "Restart Switchboard on this Mac to use this.";
 pub const ARCHIVED: &str = "This session is archived. You can read it or copy it.";
+pub const ARCHIVED_HISTORY_UNAVAILABLE: &str =
+    "This chat is archived. Its messages can't be read here yet.";
 pub const DISCONNECTED: &str = "Not connected. Your text is still here.";
 pub const FILE_TYPE: &str = "Only images and PDF can be sent. Mention a text file with @.";
 pub const TOO_MANY_FILES: &str = "A prompt takes up to 32 files.";

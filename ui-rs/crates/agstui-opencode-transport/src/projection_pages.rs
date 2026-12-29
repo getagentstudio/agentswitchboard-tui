@@ -262,7 +262,8 @@ impl PageJob {
                 return Err(refusal(409, "session changed"));
             }
             let codex_disconnected = state.selection.send_block(&target).is_some();
-            let can_follow = !state.is_archived(&target)
+            let archived = state.is_archived(&target);
+            let can_follow = !archived
                 && !codex_disconnected
                 && !state.selection.awaiting_codex(&target)
                 && !state.connection.relay_closed();
@@ -285,6 +286,12 @@ impl PageJob {
                     }
                     if a.projection.as_of().is_some() || !matches!(self.goal, PageGoal::Newest) {
                         return Err(refusal(502, "page unavailable"));
+                    }
+                    if archived {
+                        let reason =
+                            agstui_projection::router_reason_words::ARCHIVED_HISTORY_UNAVAILABLE;
+                        a.unavailable_reason = Some(reason.into());
+                        return Ok(a.unavailable_page(reason));
                     }
                     let reason = if codex_disconnected {
                         agstui_projection::router_reason_words::CODEX_DISCONNECTED

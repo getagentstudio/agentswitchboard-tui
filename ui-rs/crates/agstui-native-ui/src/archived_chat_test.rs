@@ -60,6 +60,26 @@ fn submit(app: &App, text: &str) {
 }
 
 fn exercise(entry: Entry) {
+    exercise_history(entry, false);
+}
+
+#[test]
+fn refused_archive_from_list() {
+    exercise_history(Entry::List, true);
+}
+
+#[test]
+fn refused_archive_from_search() {
+    exercise_history(Entry::Search, true);
+}
+
+#[test]
+fn refused_archive_at_launch() {
+    exercise_history(Entry::Launch, true);
+}
+
+fn exercise_history(entry: Entry, refuse_archived_pages: bool) {
+    const NOTICE: &str = "This chat is archived. Its messages can't be read here yet.";
     crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
     crate::shell_schedule::schedule_ui(&app);
@@ -68,6 +88,7 @@ fn exercise(entry: Entry) {
     let calls = Arc::new(std::sync::Mutex::new(TabCalls {
         no_approvals: true,
         archived_first: entry != Entry::List,
+        refuse_archived_pages,
         ..Default::default()
     }));
     let server = runtime.spawn(serve_tabs(relay, calls.clone()));
@@ -129,6 +150,14 @@ fn exercise(entry: Entry) {
             ui.app.on_headless_frame(move |cx, frame| {
                 let ui = weak.upgrade().unwrap();
                 let text = frame.text();
+                if refuse_archived_pages && phase >= 6 {
+                    assert!(
+                        !text.contains("Try again") && !text.contains("Reconnect"),
+                        "{text}"
+                    );
+                    assert!(!text.contains("This match could not be opened"), "{text}");
+                    assert_eq!(source.lost_at_ms(), None);
+                }
                 match phase {
                     0 if text.contains(&format!("Transcript {initial}"))
                         && ui.local.catalog_ready() =>
@@ -184,17 +213,34 @@ fn exercise(entry: Entry) {
                         phase = 6;
                         cx.app().defer(move |_| ui.show_session(FIRST.into()));
                     }
-                    6 if text.contains("Transcript ses_one")
-                        && matches!(&*ui.route(),Route::Session{id} if id.as_str()==FIRST)
-                        && (entry != Entry::Search
-                            || observed
-                                .lock()
-                                .unwrap()
-                                .pages
-                                .iter()
-                                .filter(|id| *id == FIRST)
-                                .count()
-                                >= 2) =>
+                    6 if refuse_archived_pages
+                        && entry == Entry::Search
+                        && ui
+                            .toasts
+                            .current()
+                            .is_some_and(|toast| toast.message == NOTICE) =>
+                    {
+                        phase = 9;
+                        cx.app().defer(move |_| ui.toasts.dismiss());
+                    }
+                    6 | 9
+                        if text.contains(if refuse_archived_pages {
+                            NOTICE
+                        } else {
+                            "Transcript ses_one"
+                        }) && (!refuse_archived_pages
+                            || entry != Entry::Search
+                            || phase == 9)
+                            && matches!(&*ui.route(),Route::Session{id} if id.as_str()==FIRST)
+                            && (entry != Entry::Search
+                                || observed
+                                    .lock()
+                                    .unwrap()
+                                    .pages
+                                    .iter()
+                                    .filter(|id| *id == FIRST)
+                                    .count()
+                                    >= 2) =>
                     {
                         let info = source.focused_info(FIRST).unwrap();
                         assert!(info.title.is_some_and(|name| !name.is_empty()));
@@ -209,6 +255,11 @@ fn exercise(entry: Entry) {
                             ui.textarea.borrow().as_ref().unwrap().text(),
                             "keep this draft"
                         );
+                        if refuse_archived_pages {
+                            phase = 10;
+                            cx.app().defer(move |_| ui.show_session(SECOND.into()));
+                            return;
+                        }
                         phase = 8;
                         cx.app().defer(move |cx| {
                             ui.keymap.dispatch("agent.list", None);
@@ -233,6 +284,20 @@ fn exercise(entry: Entry) {
                         finished.set(true);
                         cx.quit();
                     }
+                    10 if text.contains("Transcript ses_two") && ui.local.catalog_ready() => {
+                        phase = 11;
+                        cx.app().defer(|cx| submit(cx.app(), "send here"));
+                    }
+                    11 if observed
+                        .lock()
+                        .unwrap()
+                        .actions
+                        .last()
+                        .is_some_and(|a| a["kind"] == "autoPrompt") =>
+                    {
+                        finished.set(true);
+                        cx.quit();
+                    }
                     _ => {}
                 }
             });
@@ -243,7 +308,25 @@ fn exercise(entry: Entry) {
     server.abort();
     let calls = calls.lock().unwrap();
     assert!(done.get(), "{calls:?}");
-    assert_eq!(calls.actions.len(), usize::from(entry == Entry::List));
+    assert_eq!(
+        calls.actions.len(),
+        usize::from(entry == Entry::List) + usize::from(refuse_archived_pages)
+    );
+    if refuse_archived_pages {
+        assert_eq!(calls.action_targets.last().unwrap(), SECOND);
+        assert!(
+            calls
+                .actions
+                .last()
+                .unwrap()
+                .to_string()
+                .contains("send here")
+        );
+        assert!(
+            calls.observations.iter().filter(|id| *id == FIRST).count()
+                <= usize::from(entry == Entry::List)
+        );
+    }
     if entry != Entry::List {
         assert!(
             !calls.observations.iter().any(|id| id == FIRST),

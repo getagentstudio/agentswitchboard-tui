@@ -40,6 +40,13 @@ pub(super) async fn serve_tabs(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
                 )
+            } else if calls.refuse_archived_pages
+                && calls.archived_first
+                && rpc["params"]["name"] == "session_read_page"
+                && rpc["params"]["arguments"]["target"]["sessionId"] == super::FIRST
+            {
+                calls.pages.push(super::FIRST.into());
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".into()
             } else if calls.fork_history.is_some()
                 && rpc["params"]["name"] == "session_read_page"
                 && rpc["params"]["arguments"]["target"]["sessionId"] == super::FIRST

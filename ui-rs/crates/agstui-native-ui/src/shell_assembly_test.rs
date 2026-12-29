@@ -225,6 +225,7 @@ type ReplyGate = (
 struct TabCalls {
     renewal: renewal_shell::Script,
     archived_first: bool,
+    refuse_archived_pages: bool,
     central_down: bool,
     fork_history: Option<tab_relay::ForkAnswer>,
     outage: Option<central_outage::Peer>,

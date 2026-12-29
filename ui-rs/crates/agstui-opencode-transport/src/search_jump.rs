@@ -27,6 +27,11 @@ pub enum JumpRefusal {
     Expired,
     #[error("This match could not be opened")]
     Unavailable,
+    #[error(
+        "{}",
+        agstui_projection::router_reason_words::ARCHIVED_HISTORY_UNAVAILABLE
+    )]
+    ArchivedHistoryUnavailable,
     /// The reader moved on before the page arrived, so there is nothing to tell.
     #[error("The reader moved on")]
     MovedOn,
@@ -128,7 +133,11 @@ impl SettledJump {
             Err(error) => {
                 a.projection
                     .fail_in_flight(ticket.clone(), error.to_string());
-                Err(JumpRefusal::Unavailable)
+                Err(if archived {
+                    JumpRefusal::ArchivedHistoryUnavailable
+                } else {
+                    JumpRefusal::Unavailable
+                })
             }
         };
         if !archived && needed_fresh_cut && !a.projection.needs_fresh_cut() {
