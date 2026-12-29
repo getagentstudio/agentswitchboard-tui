@@ -160,7 +160,7 @@ fn newer_reports_reach_the_composer_without_overriding_a_pick() {
                 let Some(follow) = stream.as_mut() else { return };
                 let reported = tui.data.read(|state|state.session(SESSION)
                     .and_then(|s|s.model.as_ref()).map(|m|m.id.clone()));
-                let ready = raw.contains("Ready");
+                let ready = !raw.contains("esc interrupt") && !raw.contains("Ready");
                 let open = tui.dialogs.is_open();
                 assert!(!raw.contains("◈ default") && !raw.contains("currentValue"));
                 let keys: &[&str] = match phase {
@@ -187,7 +187,7 @@ fn newer_reports_reach_the_composer_without_overriding_a_pick() {
                         follow.send(json!({"kind":"turnActivity","activity":"running","turnId":"two"}));
                         &[]
                     }
-                    8 if raw.contains("Running") => {
+                    8 if raw.contains("esc interrupt") => {
                         let item = json!({"id":"a2","turn":"two","order":"2","firstSeenAtMs":2,
                             "body":{"kind":"assistant","group":{"id":"g","order":"2"},
                             "body":{"kind":"message","text":{"text":"Answer two","cut":false}}}});

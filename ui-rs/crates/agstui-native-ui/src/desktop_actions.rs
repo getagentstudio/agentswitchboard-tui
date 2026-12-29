@@ -56,7 +56,11 @@ impl SearchOnItsWay {
     }
 }
 
-pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
+pub fn bind(
+    app: &App,
+    transport: Arc<SwitchboardTransport>,
+    clock: Arc<dyn LinkClock>,
+) -> PluginHandle {
     // Keep the plugin handle on the UI thread. Its snapshot owns the transport.
     let refresh = app.proxy();
     transport.set_on_change(Arc::new(move || {
@@ -64,6 +68,7 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
     }));
     let proxy = app.proxy();
     let timer = transport.clone();
+    let runtime = app.runtime();
     let returned = transport.clone();
     let sent = app.proxy();
     transport.set_before_action(Arc::new(move || {
@@ -126,7 +131,8 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 if screen.active.is_none() {
                     screen.admission_notice = transport.admission_notice();
                     screen.home_notice = transport.catalog_notice();
-                    screen.start_location = Some(transport.start_location());
+                    screen.start_location =
+                        Some(transport.start_location()).filter(|s| !s.is_empty());
                     screen.empty_home_catalogs = transport.empty_home_catalogs();
                 }
                 if let Some(active) = screen.active.as_mut() {
@@ -147,6 +153,14 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
             returned.offer_return(target, operation, text)
         })
         .with_clock(move || timer.monotonic_ms())
+        .with_notice_timer(move |delay, waker| {
+            let wait =
+                clock.sleep_until(clock.now().after(std::time::Duration::from_millis(delay)));
+            runtime.spawn(async move {
+                wait.await;
+                waker.wake();
+            });
+        })
         .with_action_hook(move || {
             let _ = acted.send(DismissNotice);
         }),

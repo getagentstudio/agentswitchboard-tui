@@ -68,3 +68,7 @@ mod campaign;
 #[cfg(test)]
 #[path = "cli_arguments_test.rs"]
 mod tests;
+
+pub(crate) fn launch_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(Into::into)
+}

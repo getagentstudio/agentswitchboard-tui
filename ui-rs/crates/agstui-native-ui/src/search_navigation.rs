@@ -132,6 +132,18 @@ fn show_loaded(
         tui.navigate(Route::Session { id: id.clone() });
         // Dropping the old view can save its viewport over the requested one.
         // The new view reads the anchor after its first sync.
+        let trimmed =
+            anchor.is_some() && transport.with_projection(|p| p.newer_trimmed()) == Some(true);
         tui.tabs.set_scroll_anchor(&tui, id.as_str(), anchor);
+        // A search page can look current to OpenCode while newer rows are trimmed.
+        // Keep it painted, but make the native Jump to latest request fetch the tail.
+        if trimmed {
+            let window = tui.weak();
+            tui.app.defer(move |_| {
+                if let Some(tui) = window.upgrade() {
+                    tui.data.message_invalidate(&id);
+                }
+            });
+        }
     });
 }

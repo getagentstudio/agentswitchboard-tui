@@ -8,11 +8,7 @@ use agstui_driving_core::{
     ApprovalListState, CommandKind, CommandLifecycle as Life, TrackedCommand,
 };
 use agstui_projection::SanitizedText;
-use opencode_plugin_abi::{
-    Action, Click, Command, ComposerEdit, Host, Node, Placement, Render, Setup, Span,
-    interact::Handled,
-    v2::{self, Place, Surface},
-};
+use opencode_plugin_abi::{Command, ComposerEdit, Host, Setup, interact::Handled};
 use std::collections::BTreeSet;
 
 pub const LATEST: &str = "switchboard.jump_latest";
@@ -133,8 +129,6 @@ pub(crate) fn interrupt_turn(active: &ActiveSession) -> Option<&str> {
     (!busy).then_some(turn)
 }
 
-use crate::connection_notice::{loss_rows, router_rows};
-
 struct Controls<'a> {
     active: &'a ActiveSession,
     turn: Option<&'a str>,
@@ -171,91 +165,6 @@ impl<'a> Controls<'a> {
             LATEST => self.active.newer_trimmed,
             RECONNECT => self.active.newest_too_large && !self.active.connection.relay_closed(),
             _ => false,
-        }
-    }
-
-    fn approval_label(&self) -> Option<&'static str> {
-        if self.active.approvals_paused() {
-            return None;
-        }
-        let slot = self.active.approvals.as_ref()?;
-        match &slot.state {
-            ApprovalListState::Unavailable { reason, .. }
-                if self.active.connection.live() && reason != NO_APPROVAL_SOURCE =>
-            {
-                Some("Requests not readable")
-            }
-            ApprovalListState::Ready { items, .. } if !items.is_empty() => Some("Review requests"),
-            ApprovalListState::Unknown
-            | ApprovalListState::Unavailable { .. }
-            | ApprovalListState::Ready { .. } => None,
-        }
-    }
-
-    fn actions(&self) -> Render {
-        if self.active.closed && !self.active.connection.relay_closed() {
-            return Render::Hide;
-        }
-        let mut rows = Vec::new();
-        if matches!(
-            self.active.connection,
-            agstui_driving_core::ChatConnection::Returning { .. }
-        ) {
-            return Render::Show(Node::column(vec![Node::text([Span::new(
-                crate::connection_notice::RETURNING,
-            )
-            .bold()])]));
-        }
-        if let agstui_driving_core::ChatConnection::Lost { since: ms, cause } =
-            self.active.connection
-        {
-            rows.extend(if cause == agstui_driving_core::LossCause::Central {
-                vec![Node::text([Span::new(
-                    "Central can't be reached. This chat comes back by itself.",
-                )
-                .bold()])]
-            } else if cause == agstui_driving_core::LossCause::Router {
-                router_rows(
-                    ms,
-                    self.active
-                        .commands
-                        .iter()
-                        .filter(|c| c.kind == CommandKind::Prompt && pending(&c.lifecycle))
-                        .count(),
-                )
-            } else {
-                loss_rows(ms, self.active.connection.relay_closed())
-            });
-        }
-        if let Some(label) = self.approval_label() {
-            rows.push(
-                Node::text([Span::new(label).bold().underline()])
-                    .on_click(Click::new(Action::command(approval_dialog_surface::NAME))),
-            );
-        }
-        for (name, title) in COMMANDS {
-            // A turn or loss can paint before the host receives its command update.
-            if self.enabled(name) {
-                let title = if name == RECONNECT
-                    && self.active.newest_too_large
-                    && self.active.connection.live()
-                {
-                    "Refresh"
-                } else if name == RECONNECT {
-                    "Refresh · Reconnect"
-                } else {
-                    title
-                };
-                rows.push(
-                    Node::text([Span::new(title).underline()])
-                        .on_click(crate::navigation_actions::tap(name)),
-                );
-            }
-        }
-        if rows.is_empty() {
-            Render::Hide
-        } else {
-            Render::Show(Node::column(rows))
         }
     }
 }
@@ -317,8 +226,6 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
 }
 
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
-    // Setup::slot accepts first-generation nodes. Keep its clickable actions
-    // beside a keyed v2 claim for the changing command label.
     let latest = handle.clone();
     setup.layer(
         crate::dialog_layout::layer(
@@ -333,229 +240,12 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             Handled::Pass
         },
     );
-    let status = handle.clone();
-    let slot = Placement::append("session.composer.top");
-    setup.surface(Surface::new(
-        "switchboard.status",
-        Place::Slot(slot.clone()),
-        move |view| {
-            let id = view
-                .input
-                .slot
-                .as_ref()
-                .and_then(|slot| slot.session_id.as_ref());
-            let snapshot = status.state().snapshot();
-            let Some(mut active) = snapshot
-                .active
-                .filter(|a| id.is_none_or(|id| *id == a.target.session_id))
-            else {
-                let line = snapshot
-                    .admission_notice
-                    .filter(|(session, _)| id.is_none_or(|id| id == session))
-                    .map_or("Opening chat…", |(_, reason)| reason);
-                return status_line(line.into());
-            };
-            // The adjacent composer slots own file, connection, blocked and closed notices.
-            if snapshot.file_line.is_some()
-                || snapshot.send_block.is_some()
-                || !active.connection.live()
-                || active.closed && !active.archived
-            {
-                return v2::Node::column(vec![])
-                    .with_id("switchboard.status")
-                    .visible(false);
-            }
-            if active.archived {
-                return status_line("This session is archived.".into());
-            }
-            if active.turn_unresolved {
-                return status_line("Checking turn status…".into());
-            }
-            if let Some(line) = snapshot.mode_wait {
-                return status_line(line.into());
-            }
-            if let Some(line) = snapshot.recovery_notice {
-                return status_line(line);
-            }
-            active
-                .commands
-                .retain(|c| !matches!(c.kind, CommandKind::SideChat | CommandKind::CloseSideChat));
-            // Wait for the host to retire its previous tab's activity before
-            // advertising Ready. Only the projection can announce Running.
-            let running = active.running_turn_id.is_some();
-            if !running
-                && view
-                    .read
-                    .session(&active.target.session_id)
-                    .is_some_and(|session| {
-                        session.status == opencode_plugin_abi::SessionStatus::Running
-                    })
-            {
-                return status_line("Checking turn status…".into());
-            }
-            let Some(command) = active.commands.last() else {
-                if running {
-                    return status_line("Running".into());
-                }
-                if !active.approvals_paused() {
-                    return status_line("Ready".into());
-                }
-                return status_line("Loading chat…".into());
-            };
-            let cols = if view.input.width > 0 {
-                view.input.width
-            } else {
-                view.read.info().size.0
-            };
-            let lifecycle = active
-                .commands
-                .iter()
-                .rev()
-                .find(|c| c.stopping_turn(&active.target, active.running_turn_id.as_deref()))
-                .map_or_else(
-                    || command_label(command, &active, cols <= 48),
-                    |c| {
-                        if pollable(&c.lifecycle) {
-                            "stopping… (not confirmed)".into()
-                        } else {
-                            "stopping…".into()
-                        }
-                    },
-                );
-            if lifecycle == "Queued" && active.has_waiting_prompts() {
-                return v2::Node::column(vec![])
-                    .with_id("switchboard.status")
-                    .visible(false);
-            }
-            let count = active
-                .commands
-                .iter()
-                .filter(|c| pending(&c.lifecycle))
-                .count();
-            let text = if count > 1 {
-                format!("{lifecycle} · {count} pending")
-            } else {
-                lifecycle
-            };
-            status_line(text)
-        },
-    ));
-    let source = handle.clone();
-    setup.slot(slot, move |_, input, _| {
-        let screen = source.state().snapshot();
-        if screen.send_block.is_some() {
-            return Render::Hide;
-        }
-        let Some(active) = screen.active else {
-            return Render::Hide;
-        };
-        if input
-            .session_id
-            .as_ref()
-            .is_some_and(|id| *id != active.target.session_id)
-        {
-            return Render::Hide;
-        }
-        Controls::read(&active, source.state()).actions()
-    });
-    let files = handle.clone();
-    setup.slot(
-        Placement::append("session.composer.top"),
-        move |read, input, _| {
-            let screen = files.state().snapshot();
-            if screen.admission_notice.is_some() {
-                return Render::Hide;
-            }
-            if screen.send_block.is_none()
-                && let Some(line) = files
-                    .state()
-                    .prompt_wait_line(input.session_id.as_deref(), read.info().size.0)
-            {
-                return Render::Show(Node::text([Span::new(line).bold()]));
-            }
-            if let Some(reason) = screen.send_block
-                && screen.active.as_ref().is_some_and(|a| {
-                    input
-                        .session_id
-                        .as_ref()
-                        .is_none_or(|id| *id == a.target.session_id)
-                })
-            {
-                return Render::Show(Node::column(
-                    reason
-                        .split_inclusive(". ")
-                        .map(|line| Node::text([Span::new(line.trim_end().to_owned()).bold()]))
-                        .collect(),
-                ));
-            }
-            if screen.active.as_ref().is_some_and(|a| a.connection.live())
-                && let Some(reason) =
-                    files
-                        .state()
-                        .prompt_reason(read, input.session_id.as_deref(), input.width)
-            {
-                return Render::Show(reason);
-            }
-            if let Some(line) = screen.file_line
-                && screen.active.is_some_and(|a| {
-                    input
-                        .session_id
-                        .as_ref()
-                        .is_none_or(|id| *id == a.target.session_id)
-                })
-            {
-                let label = Node::text([Span::new(SanitizedText::sanitize(&line).as_str()).bold()]);
-                return if screen.can_remove_files {
-                    let width = if input.width == 0 {
-                        read.info().size.0
-                    } else {
-                        input.width
-                    };
-                    Render::Show(super::navigation_actions::with_removal(
-                        label,
-                        width,
-                        read.measure(&line).cells,
-                    ))
-                } else {
-                    Render::Show(label)
-                };
-            }
-            Render::Hide
-        },
-    );
-    let home = handle.clone();
-    setup.slot(Placement::append("home.footer"), move |read, _, _| {
-        let screen = home.state().snapshot();
-        if let Some(at) = screen.closed_relay_at_ms {
-            let mut rows=loss_rows(at,true);
-            if read.composer().is_some_and(|composer|!composer.text.is_empty()){
-                rows.push(Node::text([Span::new(agstui_projection::router_reason_words::DISCONNECTED)]));
-            }
-            Render::Show(Node::column(rows))
-        } else if let Some(line) = home.state().prompt_wait_line(None, read.info().size.0) {
-            Render::Show(Node::text([Span::new(line).bold()]))
-        } else if let Some(reason)=home.state().prompt_reason(read,None,read.info().size.0){
-            Render::Show(reason)
-        } else if let Some(label) = screen.start_location {
-            let mut rows=vec![Node::text([Span::new(label)]).on_click(Click::command("switchboard.folder"))];
-            if read.model().is_some_and(|m|screen.empty_home_catalogs.contains(&m.provider_id.as_str())){
-                let words="Models and modes appear after the first chat. Until then the agent uses its own.";
-                if read.info().size.0<84{
-                    rows.push(Node::text([Span::new("Models and modes appear after the first chat.")]));
-                    rows.push(Node::text([Span::new("Until then the agent uses its own.")]));
-                }else{rows.push(Node::text([Span::new(words)]));}
-            }
-            Render::Show(Node::column(rows))
-        } else {
-            Render::Hide
-        }
-    });
+    surface_budget::register(setup, handle.clone());
     for (name, title) in COMMANDS {
         let handler = handle.clone();
-        let command = Command::new(name).title(title).palette();
+        let command = Command::new(name).title(title);
         let command = match name {
-            RECONNECT => command.slash("reconnect"),
-            LATEST => command.slash("latest"),
+            RECONNECT => command.palette().slash("reconnect"),
             _ => command,
         };
         crate::navigation_actions::register_action(setup, command, move |host, _| {
@@ -581,12 +271,8 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     );
 }
 
-fn status_line(text: String) -> v2::Node {
-    v2::Node::column(vec![
-        v2::Node::text([Span::new(text).bold()]).with_id("lifecycle"),
-    ])
-    .with_id("switchboard.status")
-}
+#[path = "surface_budget.rs"]
+mod surface_budget;
 
 #[cfg(test)]
 #[path = "driving_status_surface_test.rs"]

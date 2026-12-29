@@ -123,24 +123,24 @@ impl SwitchboardTransport {
     }
     pub fn start_location(&self) -> String {
         let Some(home) = self.home_context() else {
-            return "Mac and agent not known yet".into();
+            return String::new();
         };
-        if self
-            .lock()
-            .selection
-            .home
-            .as_ref()
-            .is_none_or(|catalog| catalog.result.get().is_none())
-        {
-            return "Agent and model not known yet".into();
+        let selection = self.lock();
+        let catalog = selection.selection.home.as_ref();
+        if catalog.is_none_or(|catalog| catalog.result.get().is_none()) {
+            return String::new();
         }
-        self.start_folder().map_or_else(
-            || "Choose a folder".into(),
-            |_| {
-                let mac = agstui_projection::SanitizedText::sanitize(&home.label);
-                format!("on {}", mac.as_str())
-            },
-        )
+        drop(selection);
+        let mac = agstui_projection::SanitizedText::sanitize(&home.label);
+        let remote = (!home.local)
+            .then_some(mac.as_str())
+            .filter(|label| !label.is_empty() && *label != "another Mac");
+        match (remote, self.start_folder().is_some()) {
+            (Some(name), true) => name.into(),
+            (Some(name), false) => format!("{name} · /projects to choose folder"),
+            (None, false) => "Choose a folder with /projects".into(),
+            (None, true) => String::new(),
+        }
     }
 
     pub fn needs_workspace(&self) -> bool {

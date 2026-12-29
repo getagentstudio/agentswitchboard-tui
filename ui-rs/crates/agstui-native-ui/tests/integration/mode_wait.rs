@@ -184,7 +184,7 @@ fn exercise(ending: Ending) {
                             &[]
                         }
                     }
-                    6 if ending == Ending::Failed && !screen.contains("Mode not known") => {
+                    6 if ending == Ending::Failed && !screen.contains("Couldn't read the mode") => {
                         clock.advance(Duration::from_secs(1));
                         cx.app().request_redraw();
                         return;
@@ -201,7 +201,10 @@ fn exercise(ending: Ending) {
                         assert_eq!(sent.get(), 0);
                         &["enter"]
                     }
-                    6 if screen.contains("Mode not known") && screen.contains("Press Enter to") => {
+                    6 if (screen.contains("The agent doesn't name its mode")
+                        || screen.contains("Couldn't read the mode"))
+                        && screen.contains("Press Enter to") =>
+                    {
                         assert_eq!(sent.get(), 0);
                         if ending == Ending::Pick {
                             &["shift+tab"]
@@ -226,7 +229,7 @@ fn exercise(ending: Ending) {
                             ending,
                             Ending::Unnamed | Ending::Unlisted | Ending::Locked | Ending::Failed
                         ) {
-                            phase == 7 && screen.contains("Mode not known")
+                            phase == 7 && !screen.contains("Press Enter to send")
                         } else {
                             ending == Ending::Same && screen.contains("Claude · Code")
                         });

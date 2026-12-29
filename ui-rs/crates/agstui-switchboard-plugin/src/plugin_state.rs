@@ -299,6 +299,7 @@ pub(crate) struct Interaction {
     pub query: String,
     pub search: SearchState,
     pub generation: u64,
+    pub published_controls: crate::session_controls::PublishedControls,
     pub armed: Option<crate::interrupt_gesture::FirstPress>,
     pub interrupted: Option<(SessionRef, String)>,
     pub questions: std::collections::HashSet<SessionRef>,
@@ -311,6 +312,7 @@ type ReturnWriting = dyn Fn(&SessionRef, &str, String) + Send + Sync;
 pub struct SwitchboardPluginState {
     pub(crate) return_writing: Option<Box<ReturnWriting>>,
     before_action: Option<Box<dyn Fn() + Send + Sync>>,
+    pub(crate) wake_after: Option<Box<dyn Fn(u64, Waker) + Send + Sync>>,
     pub(crate) clock: Option<Box<dyn Fn() -> u64 + Send + Sync>>,
     snapshot: Box<dyn Fn() -> ScreenSnapshot + Send + Sync>,
     dispatch: Box<dyn Fn(PluginAction) + Send + Sync>,
@@ -326,6 +328,7 @@ impl SwitchboardPluginState {
             before_action: None,
             return_writing: None,
             clock: None,
+            wake_after: None,
             snapshot: Box::new(snapshot),
             dispatch: Box::new(dispatch),
             interaction: Mutex::default(),
@@ -354,6 +357,11 @@ impl SwitchboardPluginState {
         self
     }
 
+    #[must_use]
+    pub fn with_notice_timer(mut self, wake: impl Fn(u64, Waker) + Send + Sync + 'static) -> Self {
+        self.wake_after = Some(Box::new(wake));
+        self
+    }
     #[must_use]
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         self.clock = Some(Box::new(now));

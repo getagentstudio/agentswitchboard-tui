@@ -321,9 +321,9 @@ fn exercise(child: bool, arrival: Arrival) {
                 let tui = weak.upgrade().unwrap();
                 let raw = (0..frame.height).map(|y| frame.row(y)).collect::<Vec<_>>().join("\n");
                 let mut stream = subscribed.borrow_mut();
-                let ready = raw.contains("Ready");
+                let ready = !raw.contains("esc interrupt") && !raw.contains("Ready");
                 let opened = raw.contains("Native transcript");
-                let running = raw.contains("Running");
+                let running = raw.contains("esc interrupt");
                 let home = matches!(&*tui.route(), opencode_tui::Route::Home);
                 if phase >= 10 && !matches!(arrival,Arrival::Empty|Arrival::Settled|Arrival::Elsewhere) {
                     assert!(!raw.contains("No waiting requests"), "{raw}");
@@ -365,34 +365,34 @@ fn exercise(child: bool, arrival: Arrival) {
                         stream.as_mut().unwrap().lose_link();
                         &[]
                     }
-                    10 if matches!(arrival,Arrival::Lost|Arrival::Resumed) && raw.contains("Refresh · Reconnect") && raw.contains("Connection lost at")=>{
-                        assert!(raw.contains("What you see is from then. Trying again …"),"{raw}");
+                    10 if matches!(arrival,Arrival::Lost|Arrival::Resumed) && !raw.contains("Refresh · Reconnect") && raw.contains("Connection lost.")=>{
+                        assert!(raw.contains("Coming back by itself."),"{raw}");
                         assert!(raw.contains("draft"),"{raw}");
                         for stale in ["Session failed","The live link","Ready","Running","Interrupt turn"]{
                             assert!(!raw.contains(stale),"{raw}");
                         }
                         println!("mid-turn loss {raw}");
-                        if arrival==Arrival::Lost{clock.clock.advance(Duration::from_secs(1));&[]}else{&["tap:Reconnect"]}
+                        if arrival==Arrival::Lost{clock.clock.advance(Duration::from_secs(1));&[]}else{&["tap:Connection lost"]}
                     }
                     11 if matches!(arrival,Arrival::Lost|Arrival::Resumed) && !raw.contains("Connection lost") && raw.contains("draft")
-                        && (arrival==Arrival::Lost && ready && raw.contains("Answer during the restart") || arrival==Arrival::Resumed && running && raw.contains("Interrupt turn"))=>{
+                        && (arrival==Arrival::Lost && ready && raw.contains("Answer during the restart") || arrival==Arrival::Resumed && running && !raw.contains("Interrupt turn"))=>{
                         seen.set(true);
                         cx.quit();
                         return;
                     }
                     8 if running => {
-                        assert!(!raw.contains("Review requests"));
+                        assert!(!raw.contains("asks:"));
                         clock.hinted.store(true, Ordering::SeqCst);
                         if matches!(arrival, Arrival::Manual | Arrival::Unavailable|Arrival::Empty) {
                             phase = 9;
-                            &["/","r","e","q","u","e","s","t","s","enter"]
+                            &["/","a","p","p","r","o","v","a","l","s","enter"]
                         } else {
                             let hint = json!({"kind":"approvalsChanged"});
                             stream.as_mut().unwrap().send(hint);
                             &[]
                         }
                     }
-                    9 if matches!(arrival,Arrival::Joining|Arrival::LostRead|Arrival::SlowTyping|Arrival::LoadingTyping) && stalled.get() => &["/","r","e","q","u","e","s","t","s","enter"],
+                    9 if matches!(arrival,Arrival::Joining|Arrival::LostRead|Arrival::SlowTyping|Arrival::LoadingTyping) && stalled.get() => &["/","a","p","p","r","o","v","a","l","s","enter"],
                     10 if arrival==Arrival::LoadingTyping && raw.contains("Refreshing approvals")=>&["d","o","space","a"],
                     11 if arrival==Arrival::SlowTyping && raw.contains("Trying again.")=>&["d","o","space","a"],
                     11|12 if matches!(arrival,Arrival::LoadingTyping|Arrival::SlowTyping) && !tui.dialogs.is_open() && tui.textarea.borrow().as_ref().is_some_and(|area|area.text()=="do a")=>{
@@ -413,7 +413,7 @@ fn exercise(child: bool, arrival: Arrival) {
                         assert!(!raw.contains("Loading approvals"),"{raw}");
                         clock.clock.advance(Duration::from_secs(55)); &[]
                     }
-                    9 if raw.contains("Review requests") => &["tap:Review requests"],
+                    9 if raw.contains("asks:") => &["tap:asks:"],
                     10 if arrival == Arrival::Pair && raw.contains("Approval 1/2") => {
                         assert!(raw.contains("Read guide"), "{raw}");
                         assert_eq!(clock.now_unix_ms(), 3100);

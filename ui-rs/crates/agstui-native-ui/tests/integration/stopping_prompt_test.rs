@@ -158,10 +158,11 @@ fn exercise(escape: bool, cancel: bool, action: Action) {
             ui.app.on_headless_frame(move |cx, frame| {
                 let screen = frame.text();
                 match phase {
-                    0 if screen.contains("Interrupt turn")
+                    0 if screen.contains("esc interrupt")
                         && screen.contains("Native transcript") =>
                     {
                         phase = 1;
+                        let ui=weak.upgrade().unwrap();
                         cx.app().defer(move |cx| {
                             if escape {
                                 for _ in 0..2 {
@@ -170,18 +171,18 @@ fn exercise(escape: bool, cancel: bool, action: Action) {
                                     ));
                                 }
                             } else {
-                                crate::shell_schedule::tap_word(cx.app(), "Interrupt turn")
+                                assert_eq!(ui.keymap.dispatch("switchboard.interrupt.tap",None),opentui::keymap::RunResult::Ok);
                             }
                         });
                     }
-                    1 if screen.contains("stopping…") => {
+                    1 if gate.arrived() => {
                         assert!(
                             !weak
                                 .upgrade()
                                 .unwrap()
                                 .toasts
                                 .current()
-                                .is_some_and(|t| t.message == "stopping…")
+                                .is_some_and(|t| t.message == "Stopping…")
                         );
                         phase = 2;
                         eprintln!("Enter during stopping…");
@@ -212,7 +213,7 @@ fn exercise(escape: bool, cancel: bool, action: Action) {
                             phase=5;
                         }
                     }
-                    5 if screen.contains("Waiting for the stop") && !screen.contains("stopping…")=>{
+                    5 if screen.contains("Waiting for the stop") && !screen.contains("Stopping…")=>{
                             phase=6;
                             stream.borrow_mut().as_mut().unwrap().send(json!({"kind":"turnActivity","activity":"ended","turnId":"active-turn"}));
                     }
@@ -232,7 +233,7 @@ fn exercise(escape: bool, cancel: bool, action: Action) {
                         phase = 4;
                         stream.borrow_mut().as_mut().unwrap().send(json!({"kind":"turnActivity","activity":"ended","turnId":"active-turn"}));
                     }
-                    4 if !screen.contains("stopping…") => {
+                    4 if !screen.contains("Stopping…") => {
                         observed.set(true);
                         assert_eq!(weak.upgrade().unwrap().textarea.borrow().as_ref().unwrap().text(), if action==Action::Edit{"gox"}else{"go"});
                         cx.quit();

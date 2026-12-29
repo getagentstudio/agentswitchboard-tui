@@ -86,6 +86,20 @@ impl Fixture {
         frame
     }
     pub fn view_now(&self, name: &str, (width, height): (u16, u16)) -> Node {
+        if name == "switchboard.status" {
+            let mut host = Registered::new("test", None);
+            let mut input = opencode_plugin_abi::SlotInput::default();
+            (input.width, input.height) = (width, height);
+            let (_, _, paint) = self
+                .registry
+                .renders()
+                .find(|(_, slot, _)| slot.path == "session.composer.top")
+                .unwrap();
+            return match paint(host.setup().host(), &input, &Default::default()) {
+                opencode_plugin_abi::Render::Show(node) => Node::from(node),
+                _ => Node::column(vec![]),
+            };
+        }
         let surface = self
             .registry
             .surfaces()

@@ -256,12 +256,10 @@ impl Desktop {
         let Render::Show(SlotNode::Box { children, .. }) =
             render(self, &input, &Default::default())
         else {
-            panic!("status hidden")
+            return String::new();
         };
-        let status = self.render(registry, "switchboard.status", (width, height));
-        assert_eq!(status.id(), Some("switchboard.status"));
-        assert!(children.len() + status.children().len() <= usize::from(height));
-        let actions = children
+        assert_eq!(children.len(), 1);
+        children
             .iter()
             .map(|row| {
                 let SlotNode::Text { spans, .. } = row else {
@@ -274,7 +272,6 @@ impl Desktop {
                 assert!(text.chars().count() <= usize::from(width));
                 text
             })
-            .collect::<String>();
-        view_text(&status) + &actions
+            .collect::<String>()
     }
 }

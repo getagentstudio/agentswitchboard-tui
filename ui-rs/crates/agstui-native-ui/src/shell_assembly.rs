@@ -6,8 +6,8 @@ use agentstudio_link_core::LinkClock;
 use agstui_opencode_transport::{
     RefusingClientMcpConnector, RefusingPtyConnector, SwitchboardTransport, UNREPORTED_FOLDER,
 };
-use agstui_switchboard_plugin::{PLUGIN_ID, plugin, with_file_chips};
-use opencode_local::cli_config::{Info, Resolved, Session, Verbosity, Visibility};
+use agstui_switchboard_plugin::{PLUGIN_ID, plugin, with_shell_controls};
+use opencode_local::cli_config::Resolved;
 use opencode_tui::{Args, Deps, Route, Tui, routes::session::form::FORM_MODE};
 use opentui::{
     app::App,
@@ -32,27 +32,12 @@ fn mount_with_transport(
 ) -> Result<Rc<Tui>, StartupError> {
     let client = Client::with_transport("http://switchboard.invalid", transport)
         .map_err(|_| StartupError::Shell)?;
-    // OSC 7501 reports an unread result as `done` or `error` only under this experiment.
-    let info = Info {
-        keybinds: Some(opencode_local::cli_config::Keybinds(
-            [("model.dialog.provider".to_owned(), false.into())]
-                .into_iter()
-                .collect(),
-        )),
-        plugins: Some(vec![
-            opencode_local::cli_config::Plugin::Name("-opencode.home.footer".to_owned()),
-            opencode_local::cli_config::Plugin::Name("-opencode.btw".to_owned()),
-        ]),
-        // OpenCode's own default folds commands, diffs and plans into a count of tools.
-        session: Some(Session {
-            verbosity: Some(Verbosity::Medium),
-            // A thought keeps its text on screen, as every other part does.
-            thinking: Some(Visibility::Show),
-            ..Default::default()
-        }),
-        experimental: Some([(TERMINAL_RESULTS.to_owned(), true)].into_iter().collect()),
-        ..Default::default()
-    };
+    let (info, warning) =
+        crate::agstui_config::load(crate::agstui_config::config_path(if app.is_headless() {
+            None
+        } else {
+            crate::cli_arguments::launch_home()
+        }));
     let config = Resolved::new(info, |_| None);
     if config.info.experiment("client-mcp")
         || opencode_tui::media::rich_media(&config.info, "test", None)
@@ -99,6 +84,11 @@ fn mount_with_transport(
         .set_connector(Arc::new(RefusingClientMcpConnector));
     tui.terminals.set_connector(Arc::new(RefusingPtyConnector));
     app.defer(|_| opencode_plugin::contain::filter_panics());
+    if let Some(message) = warning {
+        use opencode_tui_ui::toast::{ToastOptions, Variant};
+        tui.toasts
+            .show(ToastOptions::new(Variant::Warning, message));
+    }
     Ok(tui)
 }
 
@@ -322,114 +312,124 @@ fn run_with_adapter(
     mounted: impl FnOnce(&Rc<Tui>),
 ) -> Result<(), StartupError> {
     let files = transport.clone();
-    let handle =
-        desktop_actions::bind(app, transport.clone()).with_composer_paste(move |host, text| {
-            crate::attachment_editor::paste_attachment(&files, host, text)
-        });
+    let handle = desktop_actions::bind(app, transport.clone(), clock.clone()).with_composer_paste(
+        move |host, text| crate::attachment_editor::paste_attachment(&files, host, text),
+    );
     let resume = Rc::new(resume);
     let upload_editor = crate::attachment_editor::install(app, transport.clone(), handle.clone());
-    with_file_chips(handle.clone(), upload_editor.file_chips(), || {
-        let home = route == Route::Home;
-        let form_keys = install_form_keys(app, clock.clone());
-        let tui = mount_with_transport(app, adapter, route)?;
-        crate::host_commands::expose_guarded_commands(&tui, transport.clone());
-        let _upload_commands = upload_editor.bind(&tui, transport.clone());
-        let _ = form_keys.set(tui.weak());
-        if home {
-            home_location(&tui, &transport);
-        }
-        // Before the terminal starts: OpenTUI sends the kept report once it has the terminal.
-        resume.sync(app, &tui.route());
-        let owner = tui.weak();
-        let ids = transport.clone();
-        let session = tui.weak();
-        let copy = opentui::keymap::Command::new("session.copy.id", move |_| {
-            let Some(tui) = owner.upgrade() else {
-                return false;
-            };
-            let Route::Session { id } = &*tui.route() else {
-                return false;
-            };
-            match ids.real_id(id.as_str()) {
-                Some(real) if real == id.as_str() => return false,
-                Some(real) if tui.app.copy_to_clipboard(&real) => {}
-                _ => tui.toasts.error("Failed to copy session ID"),
+    let form_keys = install_form_keys(app, clock.clone());
+    let window = form_keys.clone();
+    with_shell_controls(
+        handle.clone(),
+        upload_editor.file_chips(),
+        move || {
+            window
+                .get()
+                .and_then(std::rc::Weak::upgrade)
+                .is_some_and(|ui| ui.keymap.mode() == FORM_MODE)
+        },
+        || {
+            let home = route == Route::Home;
+            let tui = mount_with_transport(app, adapter, route)?;
+            crate::host_commands::expose_guarded_commands(&tui, transport.clone());
+            let _upload_commands = upload_editor.bind(&tui, transport.clone());
+            let _ = form_keys.set(tui.weak());
+            if home {
+                home_location(&tui, &transport);
             }
-            tui.dialogs.clear();
-            true
-        })
-        .title("Copy session ID")
-        .category("Session")
-        .namespace("palette");
-        let _copy = tui.keymap.keymap().register_layer(
-            Layer::new()
-                .priority(2)
-                .enabled(Condition::when(move || {
-                    session
-                        .upgrade()
-                        .is_some_and(|ui| matches!(&*ui.route(), Route::Session { .. }))
-                }))
-                .command(crate::host_commands::replace(&tui, copy)),
-        );
-        crate::host_commands::searchable_labels(&tui, handle.clone());
-        let _stop_wait =
-            crate::prompt_delivery::wait_for_stop(&tui, transport.clone(), handle.clone());
-        let _mode_wait = crate::prompt_delivery::wait_for_mode(&tui, transport.clone());
-        let _disabled = crate::prompt_delivery::block_disconnected(&tui, transport.clone());
-        let unavailable = transport.clone();
-        let _explain_missing_catalog = crate::prompt_delivery::bind(
-            &tui,
-            3,
-            |ui| {
-                ui.textarea
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|area| area.text() != "/folder")
-                    && (!ui.local.catalog_ready()
-                        || ui.local.agent().is_none()
-                        || ui.local.selection().is_none())
-            },
-            move |ui, _| {
-                ui.toasts.error(
-                    unavailable
-                        .catalog_notice()
-                        .unwrap_or_else(|| agstui_opencode_transport::READ_FAILED.into()),
-                );
-                unavailable.retry_home_catalog();
-                true
-            },
-        );
-        let _reopen = crate::reopen_chat::bind(&tui, transport.clone());
-        let _slash_commands = crate::slash_commands::bind(&tui, transport.clone());
-        let _home_submit = crate::home_submit::install(&tui, transport.clone(), handle.clone());
-        let _home_pickers =
-            crate::catalog_loading::home_pickers(&tui, transport.clone(), handle.clone());
-        let _effort = crate::selection_recovery::keep_effort(&tui, transport.clone());
-        let _project = project_choice(&tui, transport.clone());
-        let _route = desktop_actions::watch_session_route(
-            &tui,
-            transport.clone(),
-            handle.clone(),
-            resume.clone(),
-        );
-        if !home {
-            crate::catalog_loading::load(&tui, transport.clone(), handle.clone());
-        }
-        let _tabs = crate::tab_indicators::install(&tui, transport.clone(), handle.clone());
-        desktop_actions::install(&tui, transport, clock, handle, resume);
-        if home {
-            let weak = tui.weak();
-            app.defer(move |_| {
-                if let Some(tui) = weak.upgrade() {
-                    let _ = tui.keymap.dispatch("switchboard.sessions", None);
+            // Before the terminal starts: OpenTUI sends the kept report once it has the terminal.
+            resume.sync(app, &tui.route());
+            let owner = tui.weak();
+            let ids = transport.clone();
+            let session = tui.weak();
+            let copy = opentui::keymap::Command::new("session.copy.id", move |_| {
+                let Some(tui) = owner.upgrade() else {
+                    return false;
+                };
+                let Route::Session { id } = &*tui.route() else {
+                    return false;
+                };
+                match ids.real_id(id.as_str()) {
+                    Some(real) if real == id.as_str() => return false,
+                    Some(real) if tui.app.copy_to_clipboard(&real) => {}
+                    _ => tui.toasts.error("Failed to copy session ID"),
                 }
-            });
-        }
-        mounted(&tui);
-        let result = app.clone().run().map_err(|_| StartupError::TerminalSetup);
-        tui.plugins.deactivate_all();
-        result
-    })
+                tui.dialogs.clear();
+                true
+            })
+            .title("Copy session ID")
+            .category("Session")
+            .namespace("palette");
+            let _copy = tui.keymap.keymap().register_layer(
+                Layer::new()
+                    .priority(2)
+                    .enabled(Condition::when(move || {
+                        session
+                            .upgrade()
+                            .is_some_and(|ui| matches!(&*ui.route(), Route::Session { .. }))
+                    }))
+                    .command(crate::host_commands::replace(&tui, copy)),
+            );
+            crate::host_commands::searchable_labels(&tui, handle.clone());
+            let _stop_wait =
+                crate::prompt_delivery::wait_for_stop(&tui, transport.clone(), handle.clone());
+            let _mode_wait = crate::prompt_delivery::wait_for_mode(&tui, transport.clone());
+            let _disabled = crate::prompt_delivery::block_disconnected(&tui, transport.clone());
+            let unavailable = transport.clone();
+            let _explain_missing_catalog = crate::prompt_delivery::bind(
+                &tui,
+                3,
+                |ui| {
+                    ui.textarea
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|area| area.text() != "/projects")
+                        && (!ui.local.catalog_ready()
+                            || ui.local.agent().is_none()
+                            || ui.local.selection().is_none())
+                },
+                move |ui, _| {
+                    ui.toasts.error(
+                        unavailable
+                            .catalog_notice()
+                            .unwrap_or_else(|| agstui_opencode_transport::READ_FAILED.into()),
+                    );
+                    unavailable.retry_home_catalog();
+                    true
+                },
+            );
+            let _reopen = crate::reopen_chat::bind(&tui, transport.clone());
+            let _slash_commands = crate::slash_commands::bind(&tui, transport.clone());
+            let _home_submit = crate::home_submit::install(&tui, transport.clone(), handle.clone());
+            let _home_pickers =
+                crate::catalog_loading::home_pickers(&tui, transport.clone(), handle.clone());
+            let _effort = crate::selection_recovery::keep_effort(&tui, transport.clone());
+            let _project = project_choice(&tui, transport.clone());
+            let _route = desktop_actions::watch_session_route(
+                &tui,
+                transport.clone(),
+                handle.clone(),
+                resume.clone(),
+            );
+            if !home {
+                crate::catalog_loading::load(&tui, transport.clone(), handle.clone());
+            }
+            let _tabs = crate::tab_indicators::install(&tui, transport.clone(), handle.clone());
+            desktop_actions::install(&tui, transport, clock, handle, resume);
+            if home {
+                let weak = tui.weak();
+                app.defer(move |_| {
+                    if let Some(tui) = weak.upgrade() {
+                        let _ = tui.keymap.dispatch("switchboard.sessions", None);
+                    }
+                });
+            }
+            mounted(&tui);
+            let result = app.clone().run().map_err(|_| StartupError::TerminalSetup);
+            tui.plugins.deactivate_all();
+            result
+        },
+    )
 }
 
 #[cfg(test)]

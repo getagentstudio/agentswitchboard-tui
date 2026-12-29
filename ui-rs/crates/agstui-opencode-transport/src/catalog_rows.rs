@@ -73,7 +73,7 @@ impl Lists {
             .unwrap_or_default();
         let own = AgentModel {
             id: "default".into(),
-            name: "The agent's own choice".into(),
+            name: "Default".into(),
             efforts,
         };
         let choices = std::iter::once(own)
@@ -98,7 +98,7 @@ impl Lists {
         );
         let default = AgentModel {
             id: "default".into(),
-            name: "The agent's own choice".into(),
+            name: "Default".into(),
             efforts: vec![],
         };
         let models = if models.is_empty() {

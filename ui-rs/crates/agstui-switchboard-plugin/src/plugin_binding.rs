@@ -43,7 +43,7 @@ impl FileChips {
         }
     }
 }
-type Binding = (PluginHandle, FileChips);
+type Binding = (PluginHandle, FileChips, std::rc::Rc<dyn Fn() -> bool>);
 thread_local! {
     static BOUND: RefCell<Option<Binding>> = const { RefCell::new(None) };
 }
@@ -61,18 +61,35 @@ pub fn with_bound_state<R>(handle: PluginHandle, setup: impl FnOnce() -> R) -> R
     with_file_chips(handle, FileChips::new(|| false, || false), setup)
 }
 pub fn with_file_chips<R>(handle: PluginHandle, chips: FileChips, setup: impl FnOnce() -> R) -> R {
-    let _restore = RestoreBinding(BOUND.replace(Some((handle, chips))));
+    with_shell_controls(handle, chips, || false, setup)
+}
+
+pub fn with_shell_controls<R>(
+    handle: PluginHandle,
+    chips: FileChips,
+    form_active: impl Fn() -> bool + 'static,
+    setup: impl FnOnce() -> R,
+) -> R {
+    let _restore =
+        RestoreBinding(BOUND.replace(Some((handle, chips, std::rc::Rc::new(form_active)))));
     setup()
 }
 
 pub(crate) fn bound() -> Result<PluginHandle, String> {
     BOUND
-        .with_borrow(|b| b.as_ref().map(|(handle, _)| handle.clone()))
+        .with_borrow(|b| b.as_ref().map(|(handle, _, _)| handle.clone()))
         .ok_or_else(|| "switchboard plugin state not bound".into())
 }
 
 pub(crate) fn chips() -> Option<FileChips> {
-    BOUND.with_borrow(|b| b.as_ref().map(|(_, chips)| chips.clone()))
+    BOUND.with_borrow(|b| b.as_ref().map(|(_, chips, _)| chips.clone()))
+}
+pub(crate) fn form_active() -> std::rc::Rc<dyn Fn() -> bool> {
+    BOUND.with_borrow(|b| {
+        b.as_ref()
+            .map(|(_, _, active)| active.clone())
+            .unwrap_or_else(|| std::rc::Rc::new(|| false))
+    })
 }
 #[cfg(test)]
 #[path = "plugin_binding_test.rs"]

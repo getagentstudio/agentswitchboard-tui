@@ -97,7 +97,7 @@ fn exercise(refused: bool, removed: bool, running: bool) {
                     && step == 1
                     && observations == 2
                     && source.connection().live()
-                    && text.contains("Running")
+                    && text.contains("esc interrupt")
                     && text.contains("before renewal and after renewal")
                 {
                     assert_eq!(text.matches("before renewal").count(), 1);
@@ -150,7 +150,7 @@ fn exercise(refused: bool, removed: bool, running: bool) {
                         clock.advance(Duration::from_secs(1));
                     } else if source.connection().live()
                         && observations == count + 1
-                        && text.contains("Ready")
+                        && (!text.contains("esc interrupt") && !text.contains("Ready"))
                     {
                         assert_eq!(text.matches("Transcript ses_one").count(), 1);
                         assert_eq!(draft(), "send once");
@@ -162,14 +162,14 @@ fn exercise(refused: bool, removed: bool, running: bool) {
                         && !refused
                         && source.connection().live()
                         && observations == step + 1
-                        && text.contains("Ready")
+                        && (!text.contains("esc interrupt") && !text.contains("Ready"))
                     {
                         waiting = false;
                     }
                     cx.app().request_redraw();
                     return;
                 }
-                if !text.contains(if running { "Running" } else { "Ready" })
+                if !(text.contains("esc interrupt") == running)
                     || !ui.local.catalog_ready()
                     || observations != step + 1
                 {

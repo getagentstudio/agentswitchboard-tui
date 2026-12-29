@@ -213,13 +213,14 @@ pub fn run_headless(
     clock: Arc<ManualLinkClock>,
     step: impl FnMut(&str) -> bool + 'static,
 ) -> String {
-    run_at_size(gateway, clock, Default::default(), step)
+    run_at_size(gateway, clock, Default::default(), false, step)
 }
 
 pub fn run_at_size(
     gateway: ScriptedGateway,
     clock: Arc<ManualLinkClock>,
     options: opentui::app::HeadlessOptions,
+    show_commands: bool,
     mut step: impl FnMut(&str) -> bool + 'static,
 ) -> String {
     crate::shell_schedule::one_worker!();
@@ -255,6 +256,11 @@ pub fn run_at_size(
     with_bound_state(handle, || {
         let route = Route::Session { id: SESSION.into() };
         let tui = mount_switchboard_shell(&app, transport, route).unwrap();
+        if show_commands {
+            opencode_tui::dialogs::settings::update(&tui, |value| {
+                value["session"]["verbosity"] = "medium".into()
+            });
+        }
         app.clone().run().unwrap();
         tui.plugins.deactivate_all();
     });

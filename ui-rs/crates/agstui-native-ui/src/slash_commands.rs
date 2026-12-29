@@ -1,4 +1,4 @@
-//! An exact typed name takes precedence over the popup's first fuzzy result.
+//! Native autocomplete owns selection. Resolve exact typed names in base mode.
 use opencode_tui::Tui;
 use opentui::keymap::{Binding, Condition, Disposer, Layer};
 
@@ -8,7 +8,7 @@ pub(super) fn slash_name(text: &str) -> Option<&str> {
 }
 
 fn typed(tui: &Tui) -> Option<String> {
-    if tui.dialogs.is_open() || !matches!(tui.keymap.mode().as_str(), "autocomplete" | "base") {
+    if tui.dialogs.is_open() || tui.keymap.mode() != "base" {
         return None;
     }
     let area = tui.textarea.borrow().as_ref()?.clone();
@@ -33,6 +33,7 @@ pub(super) fn bind(
     tui: &Tui,
     source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
 ) -> Disposer {
+    bind_popup_tap(tui);
     let weak = tui.weak();
     let submit = tui.weak();
     tui.keymap.keymap().register_layer(
@@ -52,15 +53,12 @@ pub(super) fn bind(
                     .map(|area| area.text())
                     .unwrap_or_default();
                 let bare = text.trim_end() == format!("/{name}");
-                if ui.keymap.mode() == "autocomplete" {
-                    ui.keymap.dispatch("prompt.autocomplete.hide", None);
-                }
                 if !bare && let opencode_tui::Route::Session {id} = &*ui.route()
                     && let Some(reason) = source.send_block(id.as_str()) {
                     crate::prompt_reason::refuse(&ui, reason);
                     return;
                 }
-                if name == "remove-files" {
+                if name == "remove-attachments" {
                     remove_files(&ui, &text);
                     return;
                 }
@@ -101,10 +99,83 @@ pub(super) fn bind(
 
 fn remove_files(ui: &Tui, text: &str) {
     if let Some(area) = ui.textarea.borrow().clone() {
-        let prefix = "/remove-files".len() + usize::from(text.starts_with("/remove-files "));
+        let prefix =
+            "/remove-attachments".len() + usize::from(text.starts_with("/remove-attachments "));
         if let Ok(end) = area.buffer().byte_index_to_cell_offset(prefix) {
             opencode_tui::prompt::autocomplete::parts::replace(&area, 0, end, "");
         }
     }
     crate::host_commands::dispatch(ui, "switchboard.remove_files");
+}
+
+// Changing selection rebuilds the rows on Down. A detached row cannot receive Up.
+// Only finish a matching press on a pointer row above this slash composer.
+fn bind_popup_tap(tui: &Tui) {
+    use opentui::{
+        input::{MouseButton, MouseEventKind},
+        prelude::MousePointer,
+        widget::Widget,
+    };
+    use std::{cell::Cell, rc::Rc};
+    let pressed = Rc::new(Cell::new(None));
+    let down = pressed.clone();
+    let owner = tui.weak();
+    let mut bound = None;
+    tui.app.on_layout_changed(move |_, _, _| {
+        let Some(ui) = owner.upgrade() else { return };
+        let Some(area) = ui.textarea.borrow().clone() else {
+            return;
+        };
+        // OpenCode mounts the popup as a sibling of the editor frame on the
+        // prompt root. Its rows alone bubble pointer events above that root.
+        let Some(root) = area
+            .parent()
+            .and_then(|body| body.parent())
+            .and_then(|frame| frame.parent())
+        else {
+            return;
+        };
+        if bound == Some(root.id()) {
+            return;
+        }
+        bound = Some(root.id());
+        let anchor = root.downgrade();
+        let selected = down.clone();
+        let window = ui.weak();
+        root.on_mouse(move |cx, event| {
+            if event.kind != MouseEventKind::Down(MouseButton::Left) {
+                return;
+            }
+            selected.set(None);
+            let (Some(ui), Some(root)) = (window.upgrade(), anchor.upgrade()) else {
+                return;
+            };
+            if ui.keymap.mode() == "autocomplete"
+                && !ui.dialogs.is_open()
+                && cx.app().mouse_pointer() == MousePointer::POINTER
+                && f64::from(event.y) < root.rect().screen_y
+                && ui
+                    .textarea
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|a| a.text().starts_with('/'))
+            {
+                selected.set(Some((event.x, event.y)));
+            }
+        });
+    });
+    let owner = tui.weak();
+    tui.app.on_mouse(move |_, event| match event.kind {
+        MouseEventKind::Up(MouseButton::Left) => {
+            if pressed.take() == Some((event.x, event.y))
+                && let Some(ui) = owner.upgrade()
+                && ui.keymap.mode() == "autocomplete"
+                && !ui.dialogs.is_open()
+            {
+                ui.keymap.dispatch("prompt.autocomplete.select", None);
+            }
+        }
+        MouseEventKind::Drag(_) => pressed.set(None),
+        _ => {}
+    });
 }

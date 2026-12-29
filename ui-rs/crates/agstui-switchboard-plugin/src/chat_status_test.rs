@@ -8,12 +8,12 @@ fn upload_and_ready_do_not_appear_together() {
     });
     assert_eq!(
         crate::fixture::text(&fixture.view("switchboard.status", (48, 24))),
-        ""
+        "Uploading …"
     );
     fixture.screen.lock().unwrap().file_line = None;
     assert_eq!(
         crate::fixture::text(&fixture.view("switchboard.status", (48, 24))),
-        "Ready"
+        ""
     );
 }
 #[test]

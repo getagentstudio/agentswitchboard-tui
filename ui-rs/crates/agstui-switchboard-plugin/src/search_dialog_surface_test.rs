@@ -50,7 +50,7 @@ fn search_rejects_late_results_and_jumps_to_the_selected_match() {
         .as_mut()
         .unwrap()
         .newer_trimmed = true;
-    assert!(text(&fixture.view(NAME, (48, 12))).contains("Reload live tail"));
+    assert!(!text(&fixture.view(NAME, (48, 12))).contains("Reload live tail"));
     fixture.tap(NAME, "through-hit");
     assert!(
         matches!(fixture.actions.try_recv(),Ok(PluginAction::NewestThroughHit{hit,..}) if hit.item_id=="two")

@@ -178,11 +178,11 @@ fn queued_prompt_returns_to_ready_after_both_turns_end() {
                 let mut stream = stream.borrow_mut();
                 let Some(follow) = stream.as_mut() else { return };
                 let keys: &[&str] = match phase {
-                    0 if screen.contains("Ready") && screen.contains("Stopped") => {
+                    0 if (!screen.contains("esc interrupt") && !screen.contains("Ready")) && screen.contains("+ 1 command") => {
                         follow.send(json!({"kind":"turnActivity","activity":"running","turnId":"first"}));
                         &[]
                     }
-                    1 if screen.contains("Running") && screen.contains("Interrupt turn") =>
+                    1 if screen.contains("esc interrupt") =>
                         &["n","e","x","t","ctrl+p","q","u","e","u","e","space","p","r","o","m","p","t"],
                     2 if screen.contains("Queue prompt") => &["enter"],
                     3 if queued.get() == 1 => {
@@ -190,22 +190,22 @@ fn queued_prompt_returns_to_ready_after_both_turns_end() {
                             {"entryId":WORKSPACE,"state":"queued","version":1,"order":1,"preview":"next"}]}));
                         &[]
                     }
-                    4 if screen.contains("1 waiting") && screen.contains("Running") => {
+                    4 if screen.contains("1 waiting") && screen.contains("esc interrupt") => {
                         follow.send(json!({"kind":"turnActivity","activity":"ended","turnId":"first"}));
                         &[]
                     }
-                    5 if screen.contains("1 waiting") && !screen.contains("Interrupt turn") && !screen.contains("Running") => {
+                    5 if screen.contains("1 waiting") && !screen.contains("Interrupt turn") && !screen.contains("esc interrupt") => {
                         assert!(!screen.contains("Queued"), "{screen}");
                         follow.send(json!({"kind":"queueSnapshot","paused":null,"entries":[]}));
                         follow.send(json!({"kind":"turnActivity","activity":"running","turnId":"second"}));
                         &[]
                     }
-                    6 if screen.contains("Running") && screen.contains("Interrupt turn") && !screen.contains("1 waiting") => {
+                    6 if screen.contains("esc interrupt") && !screen.contains("1 waiting") => {
                         follow.send(json!({"kind":"turnActivity","activity":"ended","turnId":"second"}));
                         &[]
                     }
-                    7 if !screen.contains("Interrupt turn") && (screen.contains("Ready") || screen.contains("Queued")) => {
-                        assert!(screen.contains("Ready") && !screen.contains("Queued"), "{screen}");
+                    7 if !screen.contains("Interrupt turn") && ((!screen.contains("esc interrupt") && !screen.contains("Ready")) || screen.contains("Queued")) => {
+                        assert!((!screen.contains("esc interrupt") && !screen.contains("Ready")) && !screen.contains("Queued"), "{screen}");
                         seen.set(true);
                         cx.quit();
                         return;
@@ -315,16 +315,19 @@ fn live_claude_reopens_before_output_shows_requests_and_returns_to_ready() {
             None,
             |tui| {
                 let mut phase = 0;
+                opencode_tui::dialogs::settings::update(tui, |value| {
+                    value["session"]["verbosity"] = "medium".into()
+                });
                 let data = recording();
                 let window = tui.weak();
                 tui.app.on_headless_frame(move |cx,frame|{
                     let raw=(0..frame.height).map(|y|frame.row(y)).collect::<Vec<_>>().join("\n");
                     assert!(!raw.contains("```") && !raw.contains("currentValue") && !raw.contains("[{\""),"{raw}");
-                    let output=raw.lines().any(|line|line.trim().trim_start_matches('┃').trim()=="STEP7-ALLOW-OK");
+                    let output=raw.lines().map(|line|line.trim().trim_start_matches('┃').trim()).collect::<Vec<_>>().windows(2).any(|pair|pair==["L01","STEP7-ALLOW-OK"]);
                     let keys:&[&str]=match phase {
                         0 if raw.contains("Claude test")=>&["enter"],
                         1 if raw.contains("Stopped") && stream.borrow().is_some()=>&["g","o","enter"],
-                        2 if submitted.load(Ordering::SeqCst) && raw.contains("Ready")=>{
+                        2 if submitted.load(Ordering::SeqCst) && (!raw.contains("esc interrupt") && !raw.contains("Ready"))=>{
                             let mut guard=stream.borrow_mut();
                             let follow=guard.as_mut().unwrap();
                             follow.send(json!({"kind":"turnActivity","activity":"running","turnId":"turn-0"}));
@@ -333,7 +336,7 @@ fn live_claude_reopens_before_output_shows_requests_and_returns_to_ready() {
                             follow.send(json!({"kind":"approvalsChanged"}));
                             &[]
                         }
-                        3 if raw.contains("Running") && raw.contains("Review requests") && raw.contains("ALLOWED-707")=>{
+                        3 if raw.contains("esc interrupt") && raw.contains("asks:") && raw.contains("ALLOWED-707")=>{
                             assert!(raw.contains("…") && !output,"{raw}");
                             println!("{width} before output: {raw}");
                             let mut guard=stream.borrow_mut();
@@ -343,13 +346,13 @@ fn live_claude_reopens_before_output_shows_requests_and_returns_to_ready() {
                             follow.send(json!({"kind":"turnActivity","activity":"ended","turnId":"turn-0"}));
                             &[]
                         }
-                        4 if raw.contains("Stopped") && raw.contains("Ready")=>{
-                            assert!(!output && !raw.contains("Running"),"{raw}");
+                        4 if raw.contains("Stopped") && (!raw.contains("esc interrupt") && !raw.contains("Ready"))=>{
+                            assert!(!output && !raw.contains("esc interrupt"),"{raw}");
                             stream.borrow_mut().as_mut().unwrap().send(json!({"kind":"sessionItem","item":data["liveScript"][0][1]}));
                             &[]
                         }
-                        5 if !raw.contains("Stopped") && raw.contains("Ready") && output && !raw.contains("Review requests")=>{
-                            assert!(!raw.contains("Running") && !raw.contains("Unsupported"),"{raw}");
+                        5 if !raw.contains("Stopped") && (!raw.contains("esc interrupt") && !raw.contains("Ready")) && output && !raw.contains("asks:")=>{
+                            assert!(!raw.contains("esc interrupt") && !raw.contains("Unsupported"),"{raw}");
                             println!("{width} after end: {raw}");
                             let tui = window.upgrade().unwrap();
                             let finished = seen.clone();

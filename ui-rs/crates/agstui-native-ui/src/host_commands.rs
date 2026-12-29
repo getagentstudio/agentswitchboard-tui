@@ -266,7 +266,7 @@ fn project_menu(
                                 use opencode_tui_ui::toast::{ToastOptions, Variant};
                                 ui.toasts.show(ToastOptions::new(
                                     Variant::Warning,
-                                    "Only some folders are listed. Use /folder for another path.",
+                                    "Only some folders are listed.",
                                 ));
                             }
                         }

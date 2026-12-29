@@ -25,12 +25,11 @@ fn slash_and_tap_invoke_each_action_at_phone_and_desktop_widths() {
         for (slash, label, command, title) in [
             ("sessions", "Chats", "switchboard.sessions", "Chats"),
             ("search", "Search", "switchboard.search", "Search sessions"),
-            ("find", "Search", "switchboard.search", "Search sessions"),
             (
-                "requests",
-                "Review requests",
+                "approvals",
+                "Approvals unavailable",
                 "switchboard.approvals",
-                "Review requests",
+                "Approvals",
             ),
             (
                 "waiting",
@@ -39,41 +38,31 @@ fn slash_and_tap_invoke_each_action_at_phone_and_desktop_widths() {
                 "Waiting prompts",
             ),
             (
-                "folder",
-                "Choose a folder",
-                "switchboard.folder",
-                "Choose a folder",
-            ),
-            (
-                "remove-files",
-                "Remove files",
+                "remove-attachments",
+                "Remove attachments",
                 "switchboard.remove_files",
-                "Remove files",
+                "Remove attachments",
             ),
             (
                 "reconnect",
-                "Reconnect",
+                "Connection lost",
                 "switchboard.reconnect",
                 "Refresh · Reconnect",
             ),
-            (
-                "latest",
-                "Reload live tail",
-                "switchboard.jump_latest",
-                "Reload live tail",
-            ),
         ] {
             for tap in [false, true] {
+                if tap && !matches!(slash, "waiting" | "reconnect" | "approvals") {
+                    continue;
+                }
                 let mut host = Desktop::default();
                 host.fetches.replace(Some(vec![]));
                 let mut session = queued_session(None);
                 let target = session.target.clone();
                 session.transcript_ready = true;
-                session.newer_trimmed = slash == "latest";
                 if slash == "reconnect" {
                     session.connection.lose(1, LossCause::Link);
                 }
-                session.approvals = Some(ApprovalSlot {
+                session.approvals = (slash == "approvals").then_some(ApprovalSlot {
                     latest_generation: 1,
                     state: ApprovalListState::Ready {
                         generation: 1,
@@ -84,17 +73,13 @@ fn slash_and_tap_invoke_each_action_at_phone_and_desktop_widths() {
                     },
                     terminally_decided: Default::default(),
                 });
-                let home = slash == "folder";
-                if !home {
-                    host.route = Route::Session {
-                        id: target.session_id.clone(),
-                    };
-                }
+                host.route = Route::Session {
+                    id: target.session_id.clone(),
+                };
                 let snapshot = ScreenSnapshot {
-                    active: (!home).then_some(session),
-                    start_location: home.then(|| "Choose a folder".into()),
-                    can_remove_files: slash == "remove-files",
-                    file_line: (slash == "remove-files").then(|| "1 file: a.png".into()),
+                    active: Some(session),
+                    can_remove_files: slash == "remove-attachments",
+                    file_line: (slash == "remove-attachments").then(|| "1 file: a.png".into()),
                     ..Default::default()
                 };
                 let (tx, rx) = mpsc::channel();
@@ -114,6 +99,23 @@ fn slash_and_tap_invoke_each_action_at_phone_and_desktop_widths() {
                 let mut registry = Registered::new(plugin().id, None);
                 with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host)))
                     .unwrap();
+                for (entry, _) in registry.commands() {
+                    for old in ["folder", "find", "requests", "remove-files", "latest"] {
+                        assert!(
+                            entry.slash.as_deref() != Some(old)
+                                && !entry.aliases.iter().any(|alias| alias == old)
+                        );
+                    }
+                    if matches!(
+                        entry.name.as_str(),
+                        "switchboard.jump_latest"
+                            | "switchboard.check_status"
+                            | "switchboard.restore_composer"
+                            | "switchboard.interrupt"
+                    ) {
+                        assert!(!entry.palette);
+                    }
+                }
                 let declared = registry
                     .commands()
                     .find(|(c, _)| c.name == command)
@@ -125,11 +127,7 @@ fn slash_and_tap_invoke_each_action_at_phone_and_desktop_widths() {
                 let selected = if tap {
                     let mut input = SlotInput::default();
                     (input.width, input.height) = (width, 30);
-                    let slot = if home {
-                        "home.footer"
-                    } else {
-                        "session.composer.top"
-                    };
+                    let slot = "session.composer.top";
                     registry
                         .renders()
                         .filter(|(_, placement, _)| placement.path == slot)
@@ -151,7 +149,7 @@ fn slash_and_tap_invoke_each_action_at_phone_and_desktop_widths() {
                         })
                         .map(|(c, _)| c.name.clone())
                 };
-                let expected = if tap && matches!(slash, "waiting" | "latest" | "reconnect") {
+                let expected = if tap && matches!(slash, "waiting" | "reconnect") {
                     format!("{command}.tap")
                 } else {
                     command.to_owned()
@@ -166,16 +164,9 @@ fn slash_and_tap_invoke_each_action_at_phone_and_desktop_widths() {
                     Handled::Consume
                 );
                 match slash {
-                    "folder" => assert_eq!(
-                        host.fetches.borrow().as_ref().unwrap()[0].path,
-                        "/api/switchboard/folder"
-                    ),
                     "waiting" => assert!(host.select.borrow().is_some()),
-                    "remove-files" => assert!(
+                    "remove-attachments" => assert!(
                         matches!(rx.try_recv(),Ok(PluginAction::RemoveFiles(t)) if t==target)
-                    ),
-                    "latest" => assert!(
-                        matches!(rx.try_recv(),Ok(PluginAction::JumpLatest(t)) if t==target)
                     ),
                     "reconnect" => {
                         assert!(matches!(rx.try_recv(),Ok(PluginAction::Reconnect(t)) if t==target))
@@ -212,37 +203,26 @@ fn assert_live(host: &Desktop, node: &Node) {
 fn painted_actions_never_target_disableable_commands_before_wake() {
     use agstui_driving_core::{CommandKind, CommandLifecycle, TrackedCommand};
     for width in [38, 120] {
-        for label in [
-            "Interrupt turn",
-            "Refresh",
-            "Reconnect",
-            "Check status",
-            "Restore composer",
-            "Reload live tail",
-            "Send now",
-            "Delete",
-            "Take back",
-            "Resume",
-            "1 waiting",
-        ] {
+        for label in ["Connection lost", "1 waiting"] {
             let mut chat = queued_session(Some(QueuePauseReason::Restart));
             chat.transcript_ready = true;
             chat.newer_trimmed = true;
             chat.running_turn_id = Some("open".into());
-            chat.newest_too_large = label == "Refresh";
-            if label == "Reconnect" {
+            if label == "Connection lost" {
                 chat.connection.lose(1, LossCause::Link);
             }
-            chat.commands.push(TrackedCommand {
-                target: chat.target.clone(),
-                kind: CommandKind::Prompt,
-                command_id: "prompt".into(),
-                turn_id: None,
-                lifecycle: CommandLifecycle::Wire(Outcome::CannotTellYet),
-                returned_text: Some("draft".into()),
-                router_reply: None,
-                detached_reconciling: false,
-            });
+            if label != "1 waiting" {
+                chat.commands.push(TrackedCommand {
+                    target: chat.target.clone(),
+                    kind: CommandKind::Prompt,
+                    command_id: "prompt".into(),
+                    turn_id: None,
+                    lifecycle: CommandLifecycle::Wire(Outcome::CannotTellYet),
+                    returned_text: Some("draft".into()),
+                    router_reply: None,
+                    detached_reconciling: false,
+                });
+            }
             let mut host = Desktop::default();
             host.route = Route::Session {
                 id: chat.target.session_id.clone(),
@@ -280,7 +260,7 @@ fn painted_actions_never_target_disableable_commands_before_wake() {
                     assert_eq!(declared.title, "Waiting prompts");
                 } else {
                     assert!(
-                        declared.title.contains(label),
+                        declared.title.contains("Reconnect"),
                         "{label} not in {}",
                         declared.title
                     );
@@ -290,18 +270,9 @@ fn painted_actions_never_target_disableable_commands_before_wake() {
             assert_eq!(host.command(&registry, &name), Handled::Consume);
             assert!(host.toasts.borrow().as_ref().unwrap().is_empty());
             match label {
-                "Interrupt turn" => {
-                    assert!(matches!(rx.try_recv(), Ok(PluginAction::Interrupt { .. })))
+                "Connection lost" => {
+                    assert!(matches!(rx.try_recv(), Ok(PluginAction::Reconnect(_))))
                 }
-                "Check status" => assert!(matches!(
-                    rx.try_recv(),
-                    Ok(PluginAction::CheckCommandStatus(_))
-                )),
-                "Refresh" | "Reload live tail" => {
-                    assert!(matches!(rx.try_recv(), Ok(PluginAction::JumpLatest(_))))
-                }
-                "Reconnect" => assert!(matches!(rx.try_recv(), Ok(PluginAction::Reconnect(_)))),
-                "Restore composer" => assert_eq!(host.composer.borrow().as_deref(), Some("draft")),
                 _ => assert!(
                     host.select.borrow().is_some()
                         || !host.fetches.borrow().as_ref().unwrap().is_empty(),

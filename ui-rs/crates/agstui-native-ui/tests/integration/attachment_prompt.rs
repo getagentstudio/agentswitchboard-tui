@@ -226,7 +226,7 @@ fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
                 if case==Case::HomeRetry {eprintln!("retry phase={phase} home={} child={} draft_empty={} transcript={} ready_note={}", matches!(&*tui.route(),opencode_tui::Route::Home),matches!(&*tui.route(),opencode_tui::Route::Session{id} if id.as_str()=="ses_child"), draft.is_empty(),screen.contains("Native transcript"),screen.contains("Chat ready")); }
                 if phase == 1 && !home {
                     let expected = if case == Case::Older {
-                        "Codex · The agent's own choice"
+                        "Codex · Default"
                     } else if case == Case::Two {
                         "Antigravity · Auto"
                     } else {
@@ -239,16 +239,16 @@ fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
                     }
                 }
                 if matches!(case, Case::Remove | Case::RemoveSlash | Case::HomeRemoveSlash) && phase >= 1 {
-                    if phase == 1 && draft == CHIP && screen.contains("Remove files") {
+                    if phase == 1 && draft == CHIP && !screen.contains("Remove files") {
                         phase = 2;
                         cx.app().defer(move |cx| {
                             if case != Case::Remove {
                                 let area = tui.textarea.borrow().as_ref().unwrap().clone();
                                 area.set_cursor_offset(0);
-                                area.insert("/remove-files ");
+                                area.insert("/remove-attachments ");
                                 cx.app().dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
                             } else {
-                                crate::shell_schedule::tap_word(cx.app(), "Remove files");
+                                tui.keymap.dispatch("switchboard.remove_files",None);
                             }
                         });
                     } else if phase == 2 && draft == " describe" && !screen.contains("Remove files") {
@@ -327,7 +327,7 @@ fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
                             "ctrl+c"
                         }
                     }
-                    2 if !home && sending && sent.get()==1 && draft.is_empty() && screen.contains("Ready") => {
+                    2 if !home && sending && sent.get()==1 && draft.is_empty() && (!screen.contains("esc interrupt") && !screen.contains("Ready")) => {
                         seen.set(true);
                         cx.quit();
                         return;

@@ -1,5 +1,5 @@
-use crate::{PluginHandle, SwitchboardPluginState, dialog_layout::Grid};
-use opencode_plugin_abi::{Node, Read, Span};
+use crate::{PluginHandle, SwitchboardPluginState};
+use opencode_plugin_abi::Read;
 
 pub(crate) struct PromptReason {
     session: Option<String>,
@@ -29,12 +29,7 @@ impl SwitchboardPluginState {
             self.refresh();
         }
     }
-    pub(crate) fn prompt_reason(
-        &self,
-        read: &dyn Read,
-        session: Option<&str>,
-        width: u16,
-    ) -> Option<Node> {
+    pub(crate) fn prompt_reason(&self, read: &dyn Read, session: Option<&str>) -> Option<String> {
         let text = read.composer()?.text.replace("\r\n", "\n");
         let message = self
             .interaction()
@@ -43,21 +38,6 @@ impl SwitchboardPluginState {
             .filter(|r| r.session.as_deref() == session && r.text == text)?
             .message
             .clone();
-        let cols = read.info().size.0;
-        let grid = Grid {
-            width: usize::from(
-                if width == 0 { cols } else { width.min(cols) }
-                    .saturating_sub(6)
-                    .max(1),
-            ),
-            rows: 0,
-            read,
-        };
-        Some(Node::column(
-            grid.wrap(&message)
-                .into_iter()
-                .map(|line| Node::text([Span::new(line).bold()]))
-                .collect(),
-        ))
+        Some(message)
     }
 }

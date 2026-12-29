@@ -141,10 +141,10 @@ fn answer(text: &'static str, burst: bool) {
                 let state = calls.lock().unwrap();
                 assert!(state.attempts.is_empty() && state.actions.is_empty());
                 match phase {
-                    0 if shown.contains("Review requests") => {
+                    0 if shown.contains("Which release?") || shown.contains("asks:") => {
                         phase = 1;
-                        cx.app().defer(|cx| {
-                            crate::shell_schedule::tap_word(cx.app(), "Review requests")
+                        cx.app().defer(move |_| {
+                            ui.keymap.dispatch("switchboard.approvals", None);
                         });
                     }
                     1 if shown.contains("Question 1 of 1") => {
@@ -207,11 +207,13 @@ fn backspace_in_fresh_search_leaves_composer_alone() {
                 let shown = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
                 if !sent && shown.contains("Transcript ses_one") && ui.local.catalog_ready() {
                     sent = true;
-                    cx.app().defer(|cx| {
+                    cx.app().defer(move |cx| {
                         type_text(cx.app(), "draft");
-                        crate::shell_schedule::tap_word(cx.app(), "Search");
-                        key(cx.app(), "backspace");
-                        type_text(cx.app(), "lookup");
+                        ui.keymap.dispatch("switchboard.search", None);
+                        cx.app().defer(|cx| {
+                            key(cx.app(), "backspace");
+                            type_text(cx.app(), "lookup");
+                        });
                     });
                 } else if shown.contains("Search sessions") && shown.contains("lookup") {
                     assert_eq!(draft(&ui), "draft");
@@ -254,17 +256,18 @@ fn background_wait_has_a_distinct_sign_and_ctrl_c_exits_after_picker_close() {
                         assert!(!tabs.contains('?'), "{tabs}");
                         clock.advance(std::time::Duration::from_secs(4));
                     }
-                    2 if shown.contains("needs you") && tabs.contains('?') => {
+                    2 if !shown.contains("needs you") && tabs.contains('?') => {
                         assert!(!tabs.contains("– ses_one"), "{tabs}");
-                        cx.app()
-                            .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "needs you"));
+                        cx.app().defer(move |_| {
+                            ui.keymap.dispatch("switchboard.sessions", None);
+                        });
                     }
                     3 if shown.contains("Enter switch") => {
                         cx.app().defer(|cx| key(cx.app(), "escape"))
                     }
                     4 if !ui.dialogs.is_open()
                         && !shown.contains("Enter switch")
-                        && shown.contains("needs you") =>
+                        && !shown.contains("needs you") =>
                     {
                         assert_eq!(draft(&ui), "");
                         assert!(ui.tabs.status(&ui, FIRST).attention.is_some());
@@ -314,6 +317,7 @@ fn refused_newest_shows_a_stable_row_and_tap_refreshes_without_changing_follow()
         },
         |ui, _, calls, _| {
             let mut refreshed = false;
+            let owner = ui.weak();
             ui.app.on_headless_frame(move |cx, frame| {
                 let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
                 let mut calls = calls.lock().unwrap();
@@ -323,15 +327,21 @@ fn refused_newest_shows_a_stable_row_and_tap_refreshes_without_changing_follow()
                 );
                 if !refreshed
                     && screen.contains("The newest message is too large to show here.")
-                    && screen.contains("Ready")
-                    && screen.contains("Review requests")
+                    && (!screen.contains("esc interrupt") && !screen.contains("Ready"))
+                    && screen.contains("asks:")
                 {
                     assert_eq!(calls.pages.len(), 1);
-                    assert!(screen.contains("Refresh"));
+                    assert!(!screen.contains("Refresh"));
                     calls.oversized_newest = false;
                     refreshed = true;
-                    cx.app()
-                        .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "Refresh"));
+                    let window = owner.clone();
+                    cx.app().defer(move |_| {
+                        window
+                            .upgrade()
+                            .unwrap()
+                            .keymap
+                            .dispatch("switchboard.reconnect", None);
+                    });
                 } else if refreshed && screen.contains("Transcript ses_one") {
                     assert!(!screen.contains("too large"));
                     assert_eq!(calls.observations.len(), 1);
@@ -359,12 +369,14 @@ fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
             move |ui, _, calls, clock| {
                 let mut index = 0;
                 let mut editing = false;
+                let window = ui.weak();
                 ui.app.on_headless_frame(move |cx, frame| {
                     let shown = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
-                    if index == 0 && shown.contains("Review requests") {
+                    if index == 0 && (shown.contains("asks:") || shown.contains("Which release?")) {
                         index = 1;
-                        cx.app().defer(|cx| {
-                            crate::shell_schedule::tap_word(cx.app(), "Review requests")
+                        let ui = window.upgrade().unwrap();
+                        cx.app().defer(move |_| {
+                            ui.keymap.dispatch("switchboard.approvals", None);
                         });
                     } else if index == count + 1 && shown.contains("Review answers") {
                         assert!(calls.lock().unwrap().answers.is_empty());
@@ -565,7 +577,7 @@ fn known_central_loss_names_the_service() {
                         || shown.contains("Central can't be reached"))
                 {
                     assert!(
-                        shown.contains("Central can't be reached. This chat comes back by itself."),
+                        shown.contains("Connection lost. Coming back by itself."),
                         "{shown}"
                     );
                     cx.quit();
@@ -574,3 +586,6 @@ fn known_central_loss_names_the_service() {
         },
     );
 }
+
+#[path = "idle_frame_test.rs"]
+mod idle_frame;

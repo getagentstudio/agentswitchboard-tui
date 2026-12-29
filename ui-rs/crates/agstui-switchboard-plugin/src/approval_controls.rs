@@ -32,9 +32,9 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let opener = handle.clone();
     setup.command(
         opencode_plugin_abi::Command::new(NAME)
-            .title("Review requests")
+            .title("Approvals")
             .palette()
-            .slash("requests"),
+            .slash("approvals"),
         move |host, _| {
             if let Some(message) = opener.state().snapshot().send_block {
                 host.toast(opencode_plugin_abi::Toast::new(

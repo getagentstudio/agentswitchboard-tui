@@ -21,7 +21,7 @@ pub fn layer(scope: LayerScope, keys: &[&str]) -> Layer {
 pub fn register_dialog(setup: &mut Setup<'_>, name: &'static str, title: &str) {
     let mut command = Command::new(name).title(title).palette();
     if name == crate::search_dialog_surface::NAME {
-        command = command.slash("search").aliases(vec!["find".to_owned()]);
+        command = command.slash("search");
     } else {
         command = command
             .slash("sessions")

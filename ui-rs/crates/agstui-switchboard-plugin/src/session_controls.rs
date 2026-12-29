@@ -4,13 +4,12 @@ use crate::{
         claim_pull_back, confirmed_pulled_back, confirmed_pulled_back_without_text,
         insert_pull_back,
     },
-    navigation_actions::tap,
 };
 use agentstudio_gateway_contract::observation_records::{QueuePauseReason, WaitingPromptSummary};
 use agstui_projection::{SanitizedText, router_reason_words as words};
 use opencode_plugin_abi::{
-    Command, ComposerEdit, Fetch, Host, Node, Placement, Prompt, Render, Route, Select,
-    SelectOption, Setup, Span, Toast, Variant, interact::Handled, task::Cx,
+    Command, ComposerEdit, Fetch, Host, Prompt, Route, Select, SelectOption, Setup, Toast, Variant,
+    interact::Handled, task::Cx,
 };
 
 const WAITING: &str = "switchboard.waiting_prompts";
@@ -72,14 +71,21 @@ fn command_states(active: Option<&ActiveSession>) -> [bool; COMMANDS.len()] {
     COMMANDS.map(|(name, _)| active.is_some_and(|session| enabled(session, name)))
 }
 
-fn update(host: &dyn Host, handle: &PluginHandle) -> [bool; COMMANDS.len()] {
+#[derive(Default)]
+pub(crate) struct PublishedControls([bool; COMMANDS.len()]);
+impl PublishedControls {
+    pub(crate) fn matches(&self, active: &ActiveSession) -> bool {
+        self.0 == command_states(Some(active))
+    }
+}
+fn update(host: &dyn Host, handle: &PluginHandle) {
     let states = command_states(handle.state().snapshot().active.as_ref());
     for ((name, _), available) in COMMANDS.into_iter().zip(states) {
         if registered(name) {
             host.set_enabled(name, available);
         }
     }
-    states
+    handle.state().interaction().published_controls = PublishedControls(states);
 }
 
 fn preview(entry: &WaitingPromptSummary) -> String {
@@ -135,67 +141,6 @@ pub(crate) fn waiting_title(active: &ActiveSession) -> Option<String> {
         |why| format!("{count} waiting · {why}"),
     ))
 }
-fn bar(active: &ActiveSession, width: u16) -> Render {
-    if active.closed && !active.archived && !active.connection.relay_closed() {
-        return Render::Show(Node::text([Span::new(
-            "This chat is closed. Enter opens it again.",
-        )
-        .bold()]));
-    }
-    let count = active.waiting_prompts.len();
-    let Some(title) = waiting_title(active) else {
-        return Render::Hide;
-    };
-    let common = common_reason(active);
-    let mut rows = vec![Node::text([Span::new(title).bold()]).on_click(tap(WAITING))];
-    if count == 0 {
-        return Render::Show(Node::column(rows));
-    }
-    for entry in active.waiting_prompts.iter().take(2) {
-        let mut line = preview(entry);
-        if common.is_none()
-            && let Some(why) = reason(entry, active.queue_paused)
-        {
-            line.push_str(" · ");
-            line.push_str(&why);
-        }
-        rows.push(Node::text([Span::new(line)]));
-    }
-    if count > 2 {
-        rows.push(Node::text([Span::new(format!("{} more below", count - 2))]));
-    }
-    if let Some(more) = active.unreadable_waiting {
-        rows.push(Node::text([Span::new(format!(
-            "{more} more can't be read"
-        ))]));
-    }
-    let actions = [
-        (SEND, "Send now"),
-        (PULL, "Take back"),
-        (DELETE, "Delete"),
-        (RESUME, "Resume"),
-    ]
-    .into_iter()
-    .filter(|(name, _)| enabled(active, name))
-    .map(|(name, label)| (label.len() + 2, name, label))
-    .collect::<Vec<_>>();
-    let needed = actions.iter().map(|(len, _, _)| len).sum::<usize>();
-    let mut actions = actions
-        .into_iter()
-        .map(|(_, name, label)| {
-            Node::text([Span::new(label).underline(), Span::new("  ")]).on_click(tap(name))
-        })
-        .collect::<Vec<_>>();
-    if needed > usize::from(width) && actions.len() > 2 {
-        let more = actions.split_off(2);
-        rows.push(Node::row(actions));
-        rows.push(Node::row(more));
-    } else {
-        rows.push(Node::row(actions));
-    }
-    Render::Show(Node::column(rows))
-}
-
 fn still_active(handle: &PluginHandle, active: &ActiveSession) -> bool {
     handle
         .state()
@@ -408,32 +353,6 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         host.set_enabled(PARENT, source.state().snapshot().fork_parent.is_some())
     });
     // The queue and closed notice also promise working keyboard and palette actions.
-    let published = std::rc::Rc::new(std::cell::Cell::new([false; COMMANDS.len()]));
-    let visible = published.clone();
-    let source = handle.clone();
-    setup.slot(
-        Placement::append("session.composer.top"),
-        move |read, input, _| {
-            let Some(active) = source.state().snapshot().active.filter(|a| {
-                input
-                    .session_id
-                    .as_ref()
-                    .is_none_or(|id| id == &a.target.session_id)
-            }) else {
-                return Render::Hide;
-            };
-            if visible.get() != command_states(Some(&active)) {
-                return Render::Hide;
-            }
-            let width = if input.width == 0 {
-                read.info().size.0.saturating_sub(4)
-            } else {
-                input.width
-            };
-            bar(&active, width)
-        },
-    );
-    setup.sized(Placement::append("session.composer.top"));
     let tasks = setup.tasks();
     for (name, title) in COMMANDS {
         if !registered(name) {
@@ -587,9 +506,9 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             Handled::Pass
         }
     });
-    published.set(update(setup.host(), &handle));
+    update(setup.host(), &handle);
     setup.on_wake(move |host| {
-        published.set(update(host, &handle));
+        update(host, &handle);
         restore_pending_pull_backs(host, &handle);
     });
 }

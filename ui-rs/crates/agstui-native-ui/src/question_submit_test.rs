@@ -83,7 +83,7 @@ fn arrival(case: Arrival) {
                             match case {
                                 Arrival::Palette => {
                                     key(cx.app(), "ctrl+p");
-                                    type_text(cx.app(), "Review req");
+                                    type_text(cx.app(), "Appro");
                                 }
                                 Arrival::Chats => {
                                     ui.keymap.dispatch("switchboard.sessions", None);
@@ -98,7 +98,7 @@ fn arrival(case: Arrival) {
                         if matches!(case, Arrival::Chats) && !text.contains("ses_two") {
                             return;
                         }
-                        if matches!(case, Arrival::Palette) && !text.contains("Review req") {
+                        if matches!(case, Arrival::Palette) && !text.contains("Appro") {
                             return;
                         }
                         calls.lock().unwrap().question_reads = Some(0);
@@ -113,10 +113,10 @@ fn arrival(case: Arrival) {
                         clock.advance(std::time::Duration::from_millis(699));
                         cx.app().defer(move |cx| {
                             match case {
-                                Arrival::Palette => type_text(cx.app(), "uests"),
+                                Arrival::Palette => type_text(cx.app(), "vals"),
                                 Arrival::Opening => {
                                     key(cx.app(), "ctrl+p");
-                                    type_text(cx.app(), "Review requests");
+                                    type_text(cx.app(), "Approvals");
                                 }
                                 Arrival::Chats => key(cx.app(), "down"),
                                 Arrival::Escape | Arrival::Send => {}
@@ -193,18 +193,20 @@ fn exercise(choice: bool) {
             let mut opened = false;
             let mut enters = 0;
             let mut tried_empty = false;
+            let window=ui.weak();
             ui.app.on_headless_frame(move |cx, frame| {
                 let shown = frame.text();
                 assert!(!shown.contains("Review answers"));
-                if !opened && shown.contains("Review requests") {
+                if !opened && (shown.contains("asks:")||shown.contains("Which release?")) {
                     opened = true;
+                    let ui=window.upgrade().unwrap();
                     cx.app().defer(move |cx|{
                         if choice {
                             key(cx.app(),"ctrl+p");
-                            type_text(cx.app(),"Review requests");
+                            type_text(cx.app(),"Approvals");
                             key(cx.app(),"enter");
                         }else{
-                            crate::shell_schedule::tap_word(cx.app(),"Review requests");
+                            ui.keymap.dispatch("switchboard.approvals",None);
                         }
                     });
                 } else if shown.contains("Question 1 of 1") && enters == 0 {

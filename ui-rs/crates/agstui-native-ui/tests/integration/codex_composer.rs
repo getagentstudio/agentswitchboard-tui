@@ -104,14 +104,14 @@ fn exercise(width: u16, height: u16, missing: Option<&'static str>) {
                 );
                 let (state, keys) = match phase {
                     0 if missing.is_some()
-                        && screen.contains("Open this chat in Codex.")
+                        && screen.contains("The Router isn't connected")
                         && screen.contains("Codex ·") =>
                     {
                         ("open", "/models")
                     }
                     0 if screen.contains("Native transcript")
                         && screen.contains("Codex · Auto")
-                        && screen.contains("Open this chat in Codex.") =>
+                        && screen.contains("The Router isn't connected") =>
                     {
                         ("open", "/models")
                     }
@@ -162,7 +162,11 @@ fn exercise(width: u16, height: u16, missing: Option<&'static str>) {
                 }
                 if state == "draft" {
                     assert!(screen.contains("The Router isn't connected to Codex yet."));
-                    assert!(screen.contains("Open this chat in Codex."));
+                    assert!(screen.contains(if width >= 80 {
+                        "Open this chat in Codex."
+                    } else {
+                        "…"
+                    }));
                     assert!(!screen.contains("Queue prompt"));
                     ui.keymap.dispatch("prompt.queue", None);
                     assert_eq!(
@@ -288,7 +292,7 @@ fn every_blocked_codex_action_explains_the_missing_log() {
                     cx.quit();
                     return;
                 }
-                if !screen.contains("Open this chat in Codex.") || !screen.contains("Codex ·") {
+                if !screen.contains("The Router isn't connected") || !screen.contains("Codex ·") {
                     return;
                 }
                 let action = actions[step.get()];
@@ -538,7 +542,7 @@ fn codex_outage_keeps_the_draft_and_retries_even_if_the_directory_said_reachable
                     let text = frame.text();
                     assert!(!text.contains("Open this chat in Codex."), "{text}");
                     match phase {
-                        0 if text.contains("Trying again") && text.contains("Connection lost") => {
+                        0 if text.contains("Coming back") && text.contains("Connection lost") => {
                             cx.app().defer(|cx| {
                                 for key in ["d", "r", "a", "f", "t", "enter"] {
                                     cx.app().dispatch(Event::Key(
@@ -555,7 +559,7 @@ fn codex_outage_keeps_the_draft_and_retries_even_if_the_directory_said_reachable
                         }
                         2 if retried.get()
                             && text.contains("draft")
-                            && text.contains("Trying again") =>
+                            && text.contains("Coming back") =>
                         {
                             println!("Codex outage {ending}: {text}");
                             seen.set(true);

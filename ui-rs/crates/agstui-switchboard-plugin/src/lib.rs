@@ -23,7 +23,9 @@ mod session_picker_surface;
 mod tool_request_lines;
 
 use opencode_plugin_abi::{Plugin, Setup};
-pub use plugin_binding::{FileChips, PluginHandle, with_bound_state, with_file_chips};
+pub use plugin_binding::{
+    FileChips, PluginHandle, with_bound_state, with_file_chips, with_shell_controls,
+};
 pub use plugin_state::{
     ActiveSession, PluginAction, ScreenSnapshot, StopProgress, SwitchboardPluginState,
 };
@@ -46,12 +48,7 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
     approval_notices::register(setup, handle.clone());
     search_dialog_surface::register(setup, handle.clone());
     driving_status_surface::register(setup, handle.clone());
-    navigation_actions::register(
-        setup,
-        handle.clone(),
-        session_picker_surface::NAME,
-        search_dialog_surface::NAME,
-    );
+    navigation_actions::register(setup, handle.clone());
     if let Some(paste) = handle.composer_paste.clone() {
         let mut layer = dialog_layout::layer(LayerScope::Composer, &[]);
         layer.paste = true;

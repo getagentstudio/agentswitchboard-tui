@@ -137,7 +137,7 @@ fn history(count: usize, folder: bool, returns: bool) {
                         if restored {
                             assert!(screen.contains("Opus"), "{screen}");
                         } else {
-                            assert!(screen.contains("The agent's own choice"), "{screen}");
+                            assert!(screen.contains("Default"), "{screen}");
                             if remaining == count {
                                 assert!(screen.contains("isn't offered"), "{screen}");
                             }
@@ -250,4 +250,63 @@ fn slash_model_search_commits_the_named_effort_together() {
             });
         },
     );
+}
+
+#[test]
+fn autocomplete_prefix_enter_and_nonselected_tap_open_models() {
+    for tap in [false, true] {
+        shell_at(
+            peer(Order::Explicit),
+            Route::Home,
+            move |ui, source, _, _| {
+                let window = ui.weak();
+                let mut phase = 0;
+                let mut picker_seen = false;
+                ui.app.on_headless_frame(move |cx, frame| {
+                    let ui = window.upgrade().unwrap();
+                    let screen = frame.text();
+                    assert!(
+                        !screen.contains("No command or skill called /mo."),
+                        "{screen}"
+                    );
+                    match phase {
+                        0 if ui.dialogs.is_open() => {
+                            picker_seen = true;
+                            cx.app().defer(move |_| ui.dialogs.clear());
+                        }
+                        0 if picker_seen
+                            && ui.local.catalog_ready()
+                            && screen.contains("/demo")
+                            && ui.textarea.borrow().as_ref().is_some_and(|area| {
+                                ui.app.focused().is_some_and(|focus| focus.is(area))
+                            })
+                            && screen.contains("Claude · Auto")
+                            && source.start_folder().is_some() =>
+                        {
+                            phase = 1;
+                            cx.app().defer(move |cx| type_text(cx.app(), "/mo"));
+                        }
+                        1 if ui.keymap.mode() == "autocomplete" && screen.contains("/model") => {
+                            phase = 2;
+                            cx.app().defer(move |cx| {
+                                cx.app().dispatch(Event::Key(
+                                    KeyEvent::from_shortcut(if tap { "down" } else { "enter" })
+                                        .unwrap(),
+                                ))
+                            });
+                        }
+                        2 if tap && ui.keymap.mode() == "autocomplete" => {
+                            phase = 3;
+                            cx.app()
+                                .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "/model"));
+                        }
+                        2 | 3 if screen.contains("Search models") && screen.contains("Opus") => {
+                            cx.quit()
+                        }
+                        _ => {}
+                    }
+                });
+            },
+        );
+    }
 }

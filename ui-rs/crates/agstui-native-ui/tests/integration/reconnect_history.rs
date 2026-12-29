@@ -17,7 +17,7 @@ use std::{
 };
 
 const REPLACEMENT: &str = "Fixture history from replacement snapshot";
-const BANNER: &str = "Refresh · Reconnect";
+const BANNER: &str = "Connection lost.";
 struct Reset(u32, UnixStream);
 impl Reset {
     fn send(self) {
@@ -198,7 +198,7 @@ fn reconnect(picked: bool) {
                     2 if screen.contains(BANNER) && screen.contains("Message #60") => {
                         &["ctrl+p", "r", "e", "c", "o", "n", "n", "e", "c", "t"]
                     }
-                    3 if screen.matches("Reconnect").count() > 1 => &["enter"],
+                    3 if screen.contains("Reconnect") => &["enter"],
                     5 if screen.contains("Select variant") => &["escape"],
                     6 if screen.contains(REPLACEMENT) && !screen.contains("Select variant") => {
                         assert!(screen.contains("high"), "{screen}");
@@ -211,7 +211,7 @@ fn reconnect(picked: bool) {
                         &["g", "o", "enter"]
                     }
                     7 if sent.get() == 1
-                        && screen.contains("Ready")
+                        && (!screen.contains("esc interrupt") && !screen.contains("Ready"))
                         && screen.contains(REPLACEMENT) =>
                     {
                         seen.set(true);

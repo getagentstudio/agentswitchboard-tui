@@ -323,9 +323,9 @@ async fn home_uses_the_label_or_locality_and_omits_history_models() {
     t.refresh_sessions().await;
     get(&t, "agent").await;
     assert_eq!(t.start_folder().as_deref(), Some("/demo"));
-    assert_eq!(t.start_location(), "on another Mac");
+    assert_eq!(t.start_location(), "");
     t.lock().selection.machines.as_mut().unwrap()[0].label = Some("Studio Mac".into());
-    assert_eq!(t.start_location(), "on Studio Mac");
+    assert_eq!(t.start_location(), "Studio Mac");
     let models = get(&t, "model").await;
     assert!(
         models["data"]

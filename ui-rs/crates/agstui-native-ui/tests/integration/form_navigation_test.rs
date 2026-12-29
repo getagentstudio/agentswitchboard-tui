@@ -88,13 +88,15 @@ fn the_navigation_commands_work_while_an_inline_form_owns_input() {
                     assert_eq!(key, format!("switchboard.agstui/switchboard.{name}"));
                     cx.app().defer(move |_| ui.dialogs.clear());
                 } else {
-                    if !frame.text().contains("Chats") || ui.dialogs.is_open() {
+                    if !frame.text().contains("Which notebook?") || ui.dialogs.is_open() {
                         return;
                     }
                     assert_eq!(ui.keymap.mode(), FORM_MODE);
                     let step = phase;
                     cx.app().defer(move |cx| match step {
-                        0 => crate::shell_schedule::tap_word(cx.app(), "Chats"),
+                        0 => {
+                            ui.keymap.dispatch("switchboard.sessions", None);
+                        }
                         2 => {
                             for key in ["ctrl+x", "l"] {
                                 cx.app()
@@ -230,7 +232,7 @@ fn dismiss_question(outcome: &'static str, double: bool, error: Option<&'static 
                 );
                 let keys: &[&str] = match phase {
                     0 if text.contains("Native transcript")
-                        && text.contains("Ready")
+                        && (!text.contains("esc interrupt") && !text.contains("Ready"))
                         && ui.textarea.borrow().is_some() =>
                     {
                         if double {
@@ -252,7 +254,7 @@ fn dismiss_question(outcome: &'static str, double: bool, error: Option<&'static 
                         drop(ui.data.form_sync(&location));
                         &[]
                     }
-                    2 if text.contains("Review requests")
+                    2 if !text.contains("asks:")
                         && text.contains("Which notebook?")
                         && text.contains("dismiss") =>
                     {
@@ -270,7 +272,7 @@ fn dismiss_question(outcome: &'static str, double: bool, error: Option<&'static 
                     }
                     3 if error.is_none()
                         && !text.contains("dismiss")
-                        && !text.contains("Review requests")
+                        && !text.contains("asks:")
                         && ui.textarea.borrow().is_some()
                         && ui.data.read(|s| s.forms(SESSION, None).is_empty()) =>
                     {
