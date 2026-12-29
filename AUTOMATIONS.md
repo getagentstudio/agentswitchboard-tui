@@ -30,8 +30,9 @@ in parallel on Linux. `CI Gate` checks the plan and all four job results, includ
 Only a 🦁 Lead may approve an entry in [flake-quarantine.json](scripts/tooling/flake-quarantine.json).
 Record a unique ID, workspace (`root` or `ui-rs`), crate, exact test name,
 reason, GitHub or Linear issue URL, approving 🦁 Lead and UTC timestamps.
-Expiry must follow addition by at most 14 days. Every non-docs plan fails
-on malformed, duplicate or expired entries. Remove or fix them before retrying.
+The addition time cannot be in the future. Expiry must follow it by at most
+14 days. Every non-docs plan rejects malformed, duplicate, future-dated or
+expired entries. Remove or fix them before retrying.
 Each affected workspace excludes those exact pairs from its blocking suite
 and runs them separately with visible warnings. Feature-specific runs remain
 blocking. [CODEOWNERS](.github/CODEOWNERS) requests @ShravanSunder for
@@ -61,10 +62,10 @@ only by manual dispatch in the `production` environment, without shared caches.
 | Workflow and job | Trigger | Evidence and limits | Failure signal | Owning skills |
 | --- | --- | --- | --- | --- |
 | `ci.yml` · `plan` | Every PR, merge group and `main` push | Selects jobs from the PR merge-base diff, including both sides of renames. | Missing or invalid outputs fail the gate | `debug-investigation` |
-| `ci.yml` · `rust-checks` | `full` and `cache_warm` | In full mode, formatting, workspace Clippy with 34 denied lints, feature checks for `test-support`, `staged-bearer-file` and `fixture-broker`, the module-cycle ratchet and `cargo deny check`. Locked Cargo check and Clippy cover `agentstudio-link-core`, `agentstudio-gateway-core`, `agstui-projection` and `agstui-driving-core` on `aarch64-apple-ios`. Native linking and device execution remain separate. | Failing step names the file, lint, cycle or advisory | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
+| `ci.yml` · `rust-checks` | `full` and `cache_warm` | Both modes run formatting, workspace Clippy with 34 denied lints and feature checks for `test-support`, `staged-bearer-file` and `fixture-broker`. `full` runs the module-cycle ratchet and `cargo deny check`. `cache_warm` compiles the architecture tests without running them. Locked Cargo check and Clippy cover `agentstudio-link-core`, `agentstudio-gateway-core`, `agstui-projection` and `agstui-driving-core` on `aarch64-apple-ios`. Native linking and device execution remain separate. | Failing step names the file, lint, cycle or advisory | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
 | `ci.yml` · `rust-tests` | `full` and `cache_warm` | Builds default, staged and fixture gateways. In full mode runs locked Nextest suites for the workspace (Tier 1–3 and architecture policies, including portable cores), default gateway peer refusal, link simulations, staged daemon and gateway journeys, broker fixtures and release-profile isolation. Installs `aarch64-apple-ios` for portable-core checks. | Failing build, test, policy or required test filter | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
 | `ci.yml` · `typescript` | All except `docs` and `cache_warm` | Frozen root Bun install, quarantine validation, `bun test` for verification and tooling, and credential-free review checks with pnpm. | Failed step names the suite | `review-agentswitchboard-tui`, `sunstack-review-checks` |
-| `ci.yml` · `rust-ui` | `ui_only`, `full` and `cache_warm` | Outside cache warming, stage OpenTUI, format, check `agstui-switchboard-plugin` independently of workspace features, verify release licenses, lint and test the native workspace, verify the tree-sitter-hcl pin and run cargo deny. | Failed build, test, pin or dependency check | `review-agentswitchboard-tui` |
+| `ci.yml` · `rust-ui` | `ui_only`, `full` and `cache_warm` | All modes stage OpenTUI, format, check `agstui-switchboard-plugin` independently of workspace features and run Clippy. `cache_warm` compiles UI tests without running them. `ui_only` and `full` run the tests, verify release licenses and the tree-sitter-hcl pin, and run cargo deny. `ui_only` also runs root architecture and cycle checks. | Failed build, test, pin or dependency check | `review-agentswitchboard-tui` |
 | `ci.yml` · `ci-gate` | Always | Requires a successful plan, consistent flags and success for every selected job. Others may succeed or skip. | Invalid plan, required skip, failure or cancellation | `debug-investigation` |
 | `release.yml` · `release` | Manual dispatch on a version tag, or on `main` with a tag input | Checks the exact tag and, for an input, ancestry on `main`. Builds, signs and verifies the macOS archive. | Failed validation, signing or archive step | `verify-agentswitchboard-tui` |
 

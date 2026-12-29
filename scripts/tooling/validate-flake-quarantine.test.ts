@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { TemporaryGitRepository } from "../../review/src/test-support/temporary-git-repository.ts";
+import policy from "./flake-quarantine.json";
 import { join } from "node:path";
 import {
   buildNextestExcludeFilter,
@@ -26,7 +27,18 @@ function validateEntries(...entries: unknown[]): ReturnType<typeof validateFlake
 }
 
 test("the checked-in quarantine validates against the injected clock", () => {
-  expect(loadAndValidateFlakeQuarantine(nowMs)).toBeArray();
+  const starts = policy.entries.map(({ addedAt }: { addedAt: string }) => Date.parse(addedAt));
+  const latestStart = starts.length ? Math.max(...starts) : 0;
+  expect(loadAndValidateFlakeQuarantine(latestStart)).toEqual(policy.entries);
+});
+
+test("quarantine starts at addedAt and never a millisecond before", () => {
+  const raw = { version: 1, entries: [entry] };
+  const start = Date.parse(entry.addedAt);
+  expect(validateFlakeQuarantine(raw, start)).toEqual([entry]);
+  expect(() => validateFlakeQuarantine(raw, start - 1)).toThrow(
+    "root-01: addedAt is in the future",
+  );
 });
 
 test("14 days and the expiry instant are inclusive, one more millisecond fails", () => {
@@ -99,9 +111,9 @@ test("filters match exact pairs in crate then test order within one workspace", 
   }
   const entries = validateEntries(entry, ui, earlier);
   expect(buildNextestIncludeFilter(entries, "root")).toBe(pair);
-  expect(buildNextestExcludeFilter(entries, "root")).toBe(`not(${pair})`);
+  expect(buildNextestExcludeFilter(entries, "root")).toBe(`not (${pair})`);
   expect(buildNextestIncludeFilter(entries, "ui-rs")).toBe(single);
-  expect(buildNextestExcludeFilter(entries, "ui-rs")).toBe(`not(${single})`);
+  expect(buildNextestExcludeFilter(entries, "ui-rs")).toBe(`not (${single})`);
   const other = validateEntries(entry, { ...entry, id: "abc", crate: "adapter", test: "zzz" });
   expect(buildNextestIncludeFilter(other, "root")).toBe(
     `(package(=adapter) & test(=zzz)) | ${single}`,

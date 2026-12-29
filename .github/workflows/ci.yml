@@ -99,6 +99,9 @@ jobs:
           for crate in agentstudio-router-broker agentstudio-gateway agentstudio-daemon; do
             mbx clippy -p "$crate" --features fixture-broker --all-targets --locked -- -D warnings
           done
+      - name: Warm architecture test cache
+        if: needs.plan.outputs.mode == 'cache_warm'
+        run: mbx nextest run -p workspace-architecture-check --locked --no-run
       - name: Module-cycle ratchet
         if: needs.plan.outputs.mode != 'cache_warm'
         run: mbx nextest run -p workspace-architecture-check --run-ignored only --locked
@@ -150,6 +153,7 @@ jobs:
         if: needs.plan.outputs.mode == 'cache_warm'
         run: |
           mbx nextest run --no-run --workspace --locked
+          mbx nextest run -p agentstudio-gateway --no-default-features --locked --no-run
           mbx nextest run --no-run -p agentstudio-link-quiche --features test-support --locked
           mbx nextest run --no-run -p agentstudio-daemon --features staged-bearer-file --locked
           mbx nextest run --no-run -p agentstudio-gateway --features staged-bearer-file --locked
@@ -172,7 +176,7 @@ jobs:
         env:
           QUARANTINE_INCLUDE: ${{ needs.plan.outputs.quarantine_root_include }}
         run: |
-          mbx nextest run --workspace --locked -E "$QUARANTINE_INCLUDE" || echo "::warning::Quarantined root test(s) failed"
+          mbx nextest run --workspace --locked -E "$QUARANTINE_INCLUDE" || echo "::warning::Quarantined root test(s) failed or matched no tests"
       - name: Default gateway peer refusal
         if: needs.plan.outputs.mode != 'cache_warm'
         run: mbx nextest run -p agentstudio-gateway --no-default-features --locked --no-tests fail default_server_rejects_same_uid_before_http
@@ -291,7 +295,7 @@ jobs:
         env:
           QUARANTINE_INCLUDE: ${{ needs.plan.outputs.quarantine_ui_include }}
         run: |
-          mbx nextest run --workspace --locked --no-fail-fast -E "$QUARANTINE_INCLUDE" || echo "::warning::Quarantined UI test(s) failed"
+          mbx nextest run --workspace --locked --no-fail-fast -E "$QUARANTINE_INCLUDE" || echo "::warning::Quarantined UI test(s) failed or matched no tests"
       - name: UI dependency policy
         if: needs.plan.outputs.mode != 'cache_warm'
         run: |

@@ -38,6 +38,7 @@ const signing = fields(fields(release.jobs).release);
 const checks = ["rust-checks", "rust-tests", "typescript", "rust-ui"];
 
 test("the planner feeds each job and the always-running gate", () => {
+  expect(ci.on).toHaveProperty("pull_request");
   expect(ci.on).toMatchObject({
     merge_group: { types: ["checks_requested"] },
     push: { branches: ["main"] },
@@ -151,7 +152,7 @@ test("Rust jobs isolate their pinned caches and only tests use the shared runner
     if (name === "rust-ui") expect(settings["working-directory"]).toBe("ui-rs");
     for (const step of jobSteps)
       expect(String(step.run)).not.toMatch(
-        /\bcargo (?:check|clippy|nextest|build)\b|target\/e2e-bins/,
+        /\bcargo (?:check|clippy|nextest|build|test)\b|target\/e2e-bins/,
       );
   }
 });
@@ -373,7 +374,13 @@ test("warm builds compile test variants without running suites or policy checks"
   const normal = "needs.plan.outputs.mode != 'cache_warm'";
   const root = steps(fields(jobs["rust-tests"]));
   const ui = steps(fields(jobs["rust-ui"]));
+  expect(steps(fields(jobs["rust-checks"])).find((step) => step.if === warm)?.run).toBe(
+    "mbx nextest run -p workspace-architecture-check --locked --no-run",
+  );
   const builds = root.find((step) => step.if === warm);
+  expect(builds?.run).toContain(
+    "mbx nextest run -p agentstudio-gateway --no-default-features --locked --no-run",
+  );
   for (const target of [
     "--workspace --locked",
     "-p agentstudio-link-quiche --features test-support --locked",
@@ -428,6 +435,9 @@ test("workspace suites exclude quarantine and watch separately", () => {
       `\${{ needs.plan.outputs.quarantine_${key}_include }}`,
     );
     expect(watch?.run).toContain(`${command} -E "$QUARANTINE_INCLUDE" || echo "::warning::`);
+    expect(watch?.run).toContain(
+      `::warning::Quarantined ${key === "ui" ? "UI" : "root"} test(s) failed or matched no tests`,
+    );
     expect(watch).not.toHaveProperty("continue-on-error");
     if (key === "ui")
       for (const step of [main, watch]) expect(step?.["working-directory"]).toBe("ui-rs");

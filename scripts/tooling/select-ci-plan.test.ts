@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TemporaryGitRepository } from "../../review/src/test-support/temporary-git-repository.ts";
-import { parseGitChanges, selectCiMode } from "./select-ci-plan.ts";
+import { buildCiPlanOutputs, parseGitChanges, selectCiMode } from "./select-ci-plan.ts";
 
 function modeFor(...paths: string[]): string {
   return selectCiMode(
@@ -194,7 +194,7 @@ test("moving a crate file into docs requires every job, editing the doc alone sk
   }
 });
 
-test("the push planner exports exact warm flags and filters and fails closed before writing", () => {
+test("the push CLI rejects malformed quarantine before writing and accepts an empty policy", () => {
   const repo = new TemporaryGitRepository();
   try {
     const file = "scripts/tooling/flake-quarantine.json";
@@ -209,18 +209,7 @@ test("the push planner exports exact warm flags and filters and fails closed bef
     repo.write(file, '{"version":1,"entries":[{}]}');
     expect(run().exitCode).toBe(1);
     expect(readFileSync(output, "utf8")).toBe("");
-    const fixture = {
-      id: "ui-01",
-      workspace: "ui-rs",
-      crate: "adapter",
-      test: "view::draw",
-      reason: "Intermittent draw failure",
-      approvedByLead: "CI Lead",
-      issueUrl: "https://linear.app/tui/issue/CI-1",
-      addedAt: "9999-01-01T00:00:00Z",
-      expiresAt: "9999-01-02T00:00:00Z",
-    };
-    repo.write(file, JSON.stringify({ version: 1, entries: [fixture] }));
+    repo.write(file, '{"version":1,"entries":[]}');
     expect(run().exitCode).toBe(0);
     expect(readFileSync(output, "utf8").trimEnd().split("\n")).toEqual([
       "mode=cache_warm",
@@ -230,10 +219,40 @@ test("the push planner exports exact warm flags and filters and fails closed bef
       "run_rust_ui=true",
       "quarantine_root_exclude=",
       "quarantine_root_include=",
-      "quarantine_ui_exclude=not((package(=adapter) & test(=view::draw)))",
-      "quarantine_ui_include=(package(=adapter) & test(=view::draw))",
+      "quarantine_ui_exclude=",
+      "quarantine_ui_include=",
     ]);
   } finally {
     repo.remove();
   }
+});
+
+test("warm plan emits only the active workspace's filters at the injected time", () => {
+  const fixture = {
+    id: "ui-01",
+    workspace: "ui-rs",
+    crate: "adapter",
+    test: "view::draw",
+    reason: "Intermittent draw failure",
+    approvedByLead: "CI Lead",
+    issueUrl: "https://linear.app/tui/issue/CI-1",
+    addedAt: "2026-01-01T00:00:00Z",
+    expiresAt: "2026-01-02T00:00:00Z",
+  };
+  const policy = { version: 1, entries: [fixture] };
+  const start = Date.parse(fixture.addedAt);
+  expect(() => buildCiPlanOutputs("cache_warm", policy, start - 1)).toThrow(
+    /addedAt is in the future/,
+  );
+  expect(buildCiPlanOutputs("cache_warm", policy, start)).toEqual([
+    "mode=cache_warm",
+    "run_rust_checks=true",
+    "run_rust_tests=true",
+    "run_typescript=false",
+    "run_rust_ui=true",
+    "quarantine_root_exclude=",
+    "quarantine_root_include=",
+    "quarantine_ui_exclude=not ((package(=adapter) & test(=view::draw)))",
+    "quarantine_ui_include=(package(=adapter) & test(=view::draw))",
+  ]);
 });

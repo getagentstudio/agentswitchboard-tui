@@ -81,9 +81,11 @@ export function validateFlakeQuarantine(raw: unknown, nowMs: number): Quarantine
     const entry = parseEntry(rawEntry);
     const { id, workspace, crate, test, addedAt, expiresAt } = entry;
     const expiry = Date.parse(expiresAt);
-    const duration = expiry - Date.parse(addedAt);
+    const addedAtMs = Date.parse(addedAt);
+    const duration = expiry - addedAtMs;
     if (duration <= 0) throw new Error(`${id}: expiresAt must follow addedAt`);
     if (duration > maxDurationMs) throw new Error(`${id}: exceeds 14 days`);
+    if (nowMs < addedAtMs) throw new Error(`${id}: addedAt is in the future`);
     if (nowMs > expiry) throw new Error(`${id}: quarantine expired`);
     if (ids.has(id)) throw new Error(`Duplicate id: ${id}`);
     const key = `${workspace}/${crate}/${test}`;
@@ -94,11 +96,12 @@ export function validateFlakeQuarantine(raw: unknown, nowMs: number): Quarantine
   });
 }
 
-export function loadAndValidateFlakeQuarantine(
-  nowMs: number,
-  file = "scripts/tooling/flake-quarantine.json",
-): QuarantineEntry[] {
-  return validateFlakeQuarantine(JSON.parse(readFileSync(file, "utf8")), nowMs);
+export function readFlakeQuarantine(file = "scripts/tooling/flake-quarantine.json"): unknown {
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
+export function loadAndValidateFlakeQuarantine(nowMs: number, file?: string): QuarantineEntry[] {
+  return validateFlakeQuarantine(readFlakeQuarantine(file), nowMs);
 }
 
 export function buildNextestIncludeFilter(
@@ -117,7 +120,7 @@ export function buildNextestExcludeFilter(
   workspace: Workspace,
 ): string {
   const include = buildNextestIncludeFilter(entries, workspace);
-  return include ? `not(${include})` : "";
+  return include ? `not (${include})` : "";
 }
 
 if (import.meta.main) {

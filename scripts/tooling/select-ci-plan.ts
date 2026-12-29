@@ -3,7 +3,8 @@ import { appendFileSync } from "node:fs";
 import {
   buildNextestExcludeFilter,
   buildNextestIncludeFilter,
-  loadAndValidateFlakeQuarantine,
+  readFlakeQuarantine,
+  validateFlakeQuarantine,
 } from "./validate-flake-quarantine.ts";
 
 type CiMode = "docs" | "ts_only" | "ui_only" | "cache_warm" | "full";
@@ -94,16 +95,10 @@ function changedPaths(base = "", head = ""): ChangedPath[] {
   return parseGitChanges(diff.stdout.toString());
 }
 
-if (import.meta.main) {
-  const { CI_EVENT_NAME: event = "", CI_DIFF_BASE, CI_DIFF_HEAD, GITHUB_OUTPUT } = process.env;
-  if (!GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
-  const changes = event === "pull_request" ? changedPaths(CI_DIFF_BASE, CI_DIFF_HEAD) : [];
-  const mode = selectCiMode(event, changes, {
-    mergeQueueActive: process.env.CI_MERGE_QUEUE_ACTIVE === "true",
-  });
-  const entries = mode === "docs" ? [] : loadAndValidateFlakeQuarantine(Date.now());
+export function buildCiPlanOutputs(mode: CiMode, rawQuarantine: unknown, nowMs: number): string[] {
+  const entries = mode === "docs" ? [] : validateFlakeQuarantine(rawQuarantine, nowMs);
   const runRootRust = mode === "full" || mode === "cache_warm";
-  const outputs = [
+  return [
     `mode=${mode}`,
     `run_rust_checks=${runRootRust}`,
     `run_rust_tests=${runRootRust}`,
@@ -114,5 +109,16 @@ if (import.meta.main) {
     `quarantine_ui_exclude=${buildNextestExcludeFilter(entries, "ui-rs")}`,
     `quarantine_ui_include=${buildNextestIncludeFilter(entries, "ui-rs")}`,
   ];
+}
+
+if (import.meta.main) {
+  const { CI_EVENT_NAME: event = "", CI_DIFF_BASE, CI_DIFF_HEAD, GITHUB_OUTPUT } = process.env;
+  if (!GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+  const changes = event === "pull_request" ? changedPaths(CI_DIFF_BASE, CI_DIFF_HEAD) : [];
+  const mode = selectCiMode(event, changes, {
+    mergeQueueActive: process.env.CI_MERGE_QUEUE_ACTIVE === "true",
+  });
+  const policy = mode === "docs" ? undefined : readFlakeQuarantine();
+  const outputs = buildCiPlanOutputs(mode, policy, Date.now());
   appendFileSync(GITHUB_OUTPUT, `${outputs.join("\n")}\n`);
 }
