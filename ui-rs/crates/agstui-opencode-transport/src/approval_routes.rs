@@ -313,14 +313,14 @@ impl SwitchboardTransport {
             }
             match state.focused.clone() {
                 Some(target) if approvals_visible(&state, &target)? => {
-                    // While polling, keep a confirmed offer usable. The shared read
-                    // lock serializes lists. Central still decides against the request ID.
-                    if matches!(kind, ApprovalRead::Hint)
-                        && state
-                            .core
-                            .approvals(&target)
-                            .and_then(ApprovalSlot::fresh_items)
-                            .is_some_and(|items| !items.is_empty())
+                    // A host reread of questions can race Enter just like a hint.
+                    // Publish its generation with the reply. Keep the refresh
+                    // fence for permissions and live transcript changes.
+                    if state
+                        .core
+                        .approvals(&target)
+                        .and_then(ApprovalSlot::fresh_items)
+                        .is_some_and(|items| kind.keeps_offer_visible(items))
                     {
                         Some((
                             SessionApprovalsArguments { target },

@@ -208,11 +208,12 @@ fn dismiss_question(outcome: &'static str, double: bool, error: Option<&'static 
     };
     let done = std::rc::Rc::new(std::cell::Cell::new(false));
     let seen = done.clone();
+    let question_visibility_clock = Arc::new(ManualLinkClock::new());
     let result = run_with_stream(
         app,
         ui,
         options,
-        Arc::new(ManualLinkClock::new()),
+        question_visibility_clock.clone(),
         None,
         |tui| {
             let weak = tui.weak();
@@ -255,6 +256,7 @@ fn dismiss_question(outcome: &'static str, double: bool, error: Option<&'static 
                         && text.contains("Which notebook?")
                         && text.contains("dismiss") =>
                     {
+                        question_visibility_clock.advance(Duration::from_millis(700));
                         if double {
                             &["escape", "escape"]
                         } else {

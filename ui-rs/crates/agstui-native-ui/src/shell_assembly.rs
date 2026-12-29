@@ -102,26 +102,75 @@ fn mount_with_transport(
     Ok(tui)
 }
 
-// The inline editor consumes Ctrl+C as clear or dismiss. The first press
-// remains its own. Catch a second consecutive press before form key routing.
-fn install_form_exit(app: &App) -> Rc<std::cell::OnceCell<std::rc::Weak<Tui>>> {
+fn active_question(tui: &Tui) -> Option<(String, adapter_api::generated::FormID)> {
+    if tui.dialogs.is_open() || tui.keymap.mode() != FORM_MODE {
+        return None;
+    }
+    let route = tui.route();
+    let Route::Session { id } = &*route else {
+        return None;
+    };
+    tui.data.read(|state| {
+        opencode_tui::subagents::subtree(state, id)
+            .iter()
+            .find_map(|owner| state.forms(owner.as_str(), None).first().copied())
+            .map(|form| (form.info.session_id.clone(), form.info.id.clone()))
+    })
+}
+
+fn install_form_keys(
+    app: &App,
+    clock: Arc<dyn LinkClock>,
+) -> Rc<std::cell::OnceCell<std::rc::Weak<Tui>>> {
+    use opentui::widget::Widget;
     let owner = Rc::new(std::cell::OnceCell::<std::rc::Weak<Tui>>::new());
+    // A store notification can precede paint, or arrive behind a dialog.
+    // Observe the painted frame without changing its cells.
+    let painted = Rc::new(std::cell::RefCell::new(None));
+    let visible = painted.clone();
+    let window = owner.clone();
+    let timer = clock.clone();
+    app.root().add_filter(opentui::post::from_fn(move |_, _| {
+        let current = window
+            .get()
+            .and_then(std::rc::Weak::upgrade)
+            .and_then(|ui| active_question(&ui));
+        let mut seen = visible.borrow_mut();
+        if seen.as_ref().map(|(id, _)| id) != current.as_ref() {
+            *seen =
+                current.map(|id| (id, timer.now().after(std::time::Duration::from_millis(700))));
+        }
+    }));
     let window = owner.clone();
     let mut previous = None;
     app.on_key_capture(move |cx, key| {
-        if key.kind != opentui::input::KeyEventKind::Press {
+        if key.kind == opentui::input::KeyEventKind::Release {
             return;
         }
         let Some(tui) = window.get().and_then(std::rc::Weak::upgrade) else {
             return;
         };
-        if !key.matches("ctrl+c") || tui.dialogs.is_open() || tui.keymap.mode() != FORM_MODE {
+        if tui.dialogs.is_open() || tui.keymap.mode() != FORM_MODE {
             previous = None;
             return;
         }
-        if previous
-            .replace(tui.route())
-            .is_some_and(|last| crate::host_commands::at_place(&tui, &last))
+        let exit = key.matches("ctrl+c");
+        if !exit {
+            previous = None;
+        }
+        // The host binds the palette in base mode only. Open it synchronously
+        // so the rest of this input burst belongs to the palette.
+        if key.matches("ctrl+p") {
+            cx.prevent_default();
+            cx.stop_propagation();
+            tui.keymap.dispatch("command.palette.show", None);
+            return;
+        }
+        if exit
+            && key.kind == opentui::input::KeyEventKind::Press
+            && previous
+                .replace(tui.route())
+                .is_some_and(|last| crate::host_commands::at_place(&tui, &last))
         {
             cx.prevent_default();
             cx.stop_propagation();
@@ -130,6 +179,29 @@ fn install_form_exit(app: &App) -> Rc<std::cell::OnceCell<std::rc::Weak<Tui>>> {
             opencode_tui::features::attention::program_status::clear(&tui);
             opencode_tui::features::program_resume::clear(&tui);
             cx.quit();
+            return;
+        }
+        let question = active_question(&tui);
+        let seen = painted.borrow();
+        let deadline = seen
+            .as_ref()
+            .filter(|(id, _)| Some(id) == question.as_ref())
+            .map(|(_, at)| *at);
+        use opentui::input::KeyCode;
+        // Choice rows blur the editor. In a focused text field, digits
+        // and spaces are ordinary input.
+        let decision = exit
+            || matches!(
+                key.code,
+                KeyCode::Enter | KeyCode::Escape | KeyCode::Tab | KeyCode::BackTab
+            )
+            || (tui.app.focused().is_none() && matches!(key.code, KeyCode::Char(' ' | '1'..='9')));
+        if deadline.is_none_or(|at| decision && !clock.now().has_reached(at))
+            && !key.matches("ctrl+x")
+            && !tui.keymap.leader_active()
+        {
+            cx.prevent_default();
+            cx.stop_propagation();
         }
     });
     owner
@@ -258,11 +330,11 @@ fn run_with_adapter(
     let upload_editor = crate::attachment_editor::install(app, transport.clone(), handle.clone());
     with_file_chips(handle.clone(), upload_editor.file_chips(), || {
         let home = route == Route::Home;
-        let form_exit = install_form_exit(app);
+        let form_keys = install_form_keys(app, clock.clone());
         let tui = mount_with_transport(app, adapter, route)?;
         crate::host_commands::expose_guarded_commands(&tui, transport.clone());
         let _upload_commands = upload_editor.bind(&tui, transport.clone());
-        let _ = form_exit.set(tui.weak());
+        let _ = form_keys.set(tui.weak());
         if home {
             home_location(&tui, &transport);
         }

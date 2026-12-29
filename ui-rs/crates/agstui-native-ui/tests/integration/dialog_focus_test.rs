@@ -151,7 +151,10 @@ fn exercise(window: Window) {
                             Window::Waiting if screen.contains("1 waiting") => "/waiting",
                             Window::Waiting => return,
                             Window::Chats => "tap:Chats",
-                            Window::Request => "tap:Review requests",
+                            Window::Request if screen.contains("Review requests") => {
+                                "tap:Review requests"
+                            }
+                            Window::Request => return,
                             Window::Model => "/models",
                             Window::Mode => "/agents",
                             Window::Effort => "/variants",

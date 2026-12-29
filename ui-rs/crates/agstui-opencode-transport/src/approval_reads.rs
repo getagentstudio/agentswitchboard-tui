@@ -12,6 +12,21 @@ pub(crate) enum ApprovalRead {
     Hint,
 }
 
+impl ApprovalRead {
+    pub(crate) fn keeps_offer_visible(&self, items: &[GatewayWaitingApproval]) -> bool {
+        if items.is_empty() {
+            return false;
+        }
+        match self {
+            Self::Hint => true,
+            Self::Follow => false,
+            Self::List | Self::Forms => items
+                .iter()
+                .all(|item| matches!(item, GatewayWaitingApproval::ProviderQuestion { .. })),
+        }
+    }
+}
+
 pub(crate) enum ApprovalTrigger {
     Refresh,
     Hint(ApprovalBaseline),
