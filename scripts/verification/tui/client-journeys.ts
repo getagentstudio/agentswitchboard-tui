@@ -58,7 +58,7 @@ export async function openHomeWithoutNotice(
     await screen.type("/new");
     screen.send("Enter");
     await screen.gone("home", "Message #20");
-    inspect(await screen.visible("home-agent", "on another Mac", "Claude · Code"));
+    inspect(await screen.visible("home-agent", "on another Mac", "Claude · Auto"));
     inspect(await screen.settle("new-session"));
     adopted(notice === undefined, `/new showed a notice: ${notice}`);
   } finally {

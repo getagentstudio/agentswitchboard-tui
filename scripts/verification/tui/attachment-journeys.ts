@@ -67,7 +67,7 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
       if (home) {
         screen.send("C-x","n");
         await screen.gone("home","Message #20");
-        await screen.visible("start-ready",title,"on another Mac");
+        await screen.visible("start-ready","Claude · Auto","on another Mac");
         await screen.settle("home-location-settled");
         adopted(!screen.flat().includes("/workspace/demo on another Mac"),"Home repeats the folder");
       }
@@ -138,7 +138,7 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
         if (reasons) {
           await screen.visible("refusal", "Not sent", ...reasons, "describe", ...chips);
           if (home) {
-            await screen.visible("home-draft",title,"Choose folder","describe",...chips);
+            await screen.visible("home-draft","Claude · Auto","Choose folder","describe",...chips);
             const retry = rig.gatewayLog().length;
             screen.send("Enter");
             await rig.logged("retry in the same session",retry,/tool=session_capabilities/);

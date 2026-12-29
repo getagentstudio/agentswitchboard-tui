@@ -66,7 +66,7 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
             await screen.type("/new");
             screen.send("Enter");
             await screen.gone("home", "Message #2");
-            await screen.visible("home-agent", "Claude · Code", "on another Mac");
+            await screen.visible("home-agent", "Claude · Auto", "on another Mac");
             for (const turn of [1, 2, 3]) {
               const offset = rig.gatewayLog().length;
               await screen.type("Prompt " + turn);
