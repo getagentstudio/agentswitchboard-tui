@@ -234,6 +234,7 @@ test("warm plan emits only the active workspace's filters at the injected time",
     crate: "adapter",
     test: "view::draw",
     reason: "Intermittent draw failure",
+    cause: "cause unknown, being looked at",
     approvedByLead: "CI Lead",
     issueUrl: "https://linear.app/tui/issue/CI-1",
     addedAt: "2026-01-01T00:00:00Z",
@@ -241,6 +242,8 @@ test("warm plan emits only the active workspace's filters at the injected time",
   };
   const policy = { version: 1, entries: [fixture] };
   const start = Date.parse(fixture.addedAt);
+  const protectedPolicy = { version: 1, entries: [{ ...fixture, test: "dialog::approval" }] };
+  expect(() => buildCiPlanOutputs("full", protectedPolicy, start)).toThrow(/protected test/);
   expect(() => buildCiPlanOutputs("cache_warm", policy, start - 1)).toThrow(
     /addedAt is in the future/,
   );

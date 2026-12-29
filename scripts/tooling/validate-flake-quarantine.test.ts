@@ -15,6 +15,7 @@ const entry = {
   crate: "gateway",
   test: "link::connect",
   reason: "Reconnect sometimes loses the first frame",
+  cause: "The view may render before the initial frame arrives",
   issueUrl: "https://github.com/getagentstudio/agentswitchboard-tui/issues/42",
   approvedByLead: "CI Lead",
   addedAt: "2026-02-15T00:00:00Z",
@@ -79,6 +80,7 @@ test("rejects unsafe identifiers, invalid approvals, dates and unrelated issues"
     crate: ["-crate", "a.b", "a".repeat(65)],
     test: ["", "x)", 'x"', "x;", "x y", "x\n", "x".repeat(257)],
     reason: ["too short", " leading space", "x".repeat(301)],
+    cause: ["", "too short", " leading space", "trailing space ", "x".repeat(301)],
     approvedByLead: ["ab", "who ", "x".repeat(121)],
     issueUrl: ["https://github.com/other/project/issues/3", "https://linear.app/org/issue/lower-2"],
     addedAt: ["2026-02-30T00:00:00Z", "2026-02-15T24:00:00Z", "2026-02-15T00:00:00+00:00"],
@@ -87,6 +89,94 @@ test("rejects unsafe identifiers, invalid approvals, dates and unrelated issues"
     for (const value of [...values, 123]) {
       expect(() => validateEntries({ ...entry, [field]: value })).toThrow(new RegExp(field));
     }
+  }
+});
+
+test("protected crates cannot quarantine even ordinary rendering tests", () => {
+  for (const crate of [
+    "agentstudio-link-quiche",
+    "agentstudio-link-core",
+    "agentstudio-gateway",
+    "agentstudio-gateway-core",
+    "workspace-architecture-check",
+  ]) {
+    expect(() => validateEntries({ ...entry, crate, test: "view::draw" })).toThrow(
+      /protected crate/,
+    );
+  }
+});
+
+test("safety segments stay blocking across case and separator variations", () => {
+  for (const name of [
+    "lost_message_is_retried",
+    "Message.Loss",
+    "message-delivery",
+    "message::settlement",
+    "outbox",
+    "mail",
+    "receipt",
+    "durable",
+    "interrupt",
+    "STOP",
+    "cancel",
+    "abort",
+    "revoke",
+    "revocation",
+    "approval",
+    "approvals",
+    "auth",
+    "authorize",
+    "authorization",
+    "signin",
+    "Sign-In",
+    "passkey",
+    "webauthn",
+    "dpop",
+    "keychain",
+    "secret",
+    "custody",
+    "mldsa",
+    "ml_dsa",
+    "pq2",
+    "tls",
+    "pin",
+    "refusal",
+    "security",
+    "permission",
+    "boundary",
+    "boundaries",
+    "migration",
+    "migrations",
+    "upgrade",
+    "upgrades",
+    "rollback",
+    "schema",
+    "corrupt",
+    "recovery",
+    "reopen",
+    "persist",
+  ]) {
+    expect(() => validateEntries({ ...entry, test: `tests::${name}_case` })).toThrow(
+      /protected test/,
+    );
+  }
+  expect(() => validateEntries({ ...entry, test: "auth" })).toThrow(/protected test/);
+  expect(() => validateEntries({ ...entry, test: "store/migration" })).toThrow(/Invalid test/);
+});
+
+test("UI layout names remain eligible when only substrings resemble safety tokens", () => {
+  for (const name of [
+    "agstui-native-ui::shell_assembly::tests::home_lists::home_navigation::home_start_mode::refused_plan_returns_to_auto_with_the_draft",
+    "agstui-native-ui::dialog_layout::tests::wrapping_keeps_words",
+  ]) {
+    const ui = {
+      ...entry,
+      workspace: "ui-rs",
+      crate: "agstui-native-ui",
+      test: name,
+      cause: "cause unknown, being looked at",
+    };
+    expect(validateEntries(ui)).toEqual([ui]);
   }
 });
 
@@ -102,9 +192,9 @@ test("filters match exact pairs in crate then test order within one workspace", 
     workspace: "ui-rs",
     issueUrl: "https://linear.app/tui/issue/CI-42",
   };
-  const earlier = { ...entry, id: "root-02", test: "auth::start" };
+  const earlier = { ...entry, id: "root-02", test: "dialog::start" };
   const single = "(package(=gateway) & test(=link::connect))";
-  const pair = "(package(=gateway) & test(=auth::start)) | " + single;
+  const pair = "(package(=gateway) & test(=dialog::start)) | " + single;
   for (const workspace of ["root", "ui-rs"] as const) {
     expect(buildNextestIncludeFilter([], workspace)).toBe("");
     expect(buildNextestExcludeFilter([], workspace)).toBe("");

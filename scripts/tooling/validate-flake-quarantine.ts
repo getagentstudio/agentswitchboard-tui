@@ -46,6 +46,7 @@ const entryKeys = [
   "crate",
   "test",
   "reason",
+  "cause",
   "issueUrl",
   "approvedByLead",
   "addedAt",
@@ -63,11 +64,79 @@ function parseEntry(raw: unknown): QuarantineEntry {
     crate: checkedString(fields.crate, "crate", /^[a-z0-9][a-z0-9_-]{0,63}$/u),
     test: checkedString(fields.test, "test", /^[A-Za-z0-9_:.-]{1,256}$/u),
     reason: checkedString(fields.reason, "reason", /^.{10,300}$/su),
+    cause: checkedString(fields.cause, "cause", /^.{10,300}$/su),
     issueUrl: checkedString(fields.issueUrl, "issueUrl", issuePattern),
     approvedByLead: checkedString(fields.approvedByLead, "approvedByLead", /^.{3,120}$/su),
     addedAt: parseTimestamp(fields.addedAt, "addedAt"),
     expiresAt: parseTimestamp(fields.expiresAt, "expiresAt"),
   };
+}
+
+const protectedCrates = new Set([
+  "agentstudio-link-quiche",
+  "agentstudio-link-core",
+  "agentstudio-gateway",
+  "agentstudio-gateway-core",
+  "workspace-architecture-check",
+]);
+
+const protectedTestTokens = [
+  "lost_message",
+  "message_loss",
+  "message_delivery",
+  "message_settlement",
+  "outbox",
+  "mail",
+  "receipt",
+  "durable",
+  "interrupt",
+  "stop",
+  "cancel",
+  "abort",
+  "revoke",
+  "revocation",
+  "approval",
+  "approvals",
+  "auth",
+  "authorize",
+  "authorization",
+  "signin",
+  "sign_in",
+  "passkey",
+  "webauthn",
+  "dpop",
+  "keychain",
+  "secret",
+  "custody",
+  "mldsa",
+  "ml_dsa",
+  "pq2",
+  "tls",
+  "pin",
+  "refusal",
+  "security",
+  "permission",
+  "boundary",
+  "boundaries",
+  "migration",
+  "migrations",
+  "upgrade",
+  "upgrades",
+  "rollback",
+  "schema",
+  "corrupt",
+  "recovery",
+  "reopen",
+  "persist",
+];
+
+function rejectProtectedTests({ id, crate, test }: QuarantineEntry): void {
+  if (protectedCrates.has(crate))
+    throw new Error(`${id}: protected crate ${crate} cannot be quarantined`);
+  // Pad both ends so a token must span whole segments, including at the edges.
+  const segments = `_${test.toLowerCase().replace(/[:_./-]+/gu, "_")}_`;
+  const token = protectedTestTokens.find((value) => segments.includes(`_${value}_`));
+  if (token) throw new Error(`${id}: protected test segment ${token} cannot be quarantined`);
 }
 
 export function validateFlakeQuarantine(raw: unknown, nowMs: number): QuarantineEntry[] {
@@ -79,6 +148,7 @@ export function validateFlakeQuarantine(raw: unknown, nowMs: number): Quarantine
   const tests = new Set<string>();
   return root.entries.map((rawEntry: unknown): QuarantineEntry => {
     const entry = parseEntry(rawEntry);
+    rejectProtectedTests(entry);
     const { id, workspace, crate, test, addedAt, expiresAt } = entry;
     const expiry = Date.parse(expiresAt);
     const addedAtMs = Date.parse(addedAt);

@@ -29,12 +29,24 @@ in parallel on Linux. `CI Gate` checks the plan and all four job results, includ
 
 Only a 🦁 Lead may approve an entry in [flake-quarantine.json](scripts/tooling/flake-quarantine.json).
 Record a unique ID, workspace (`root` or `ui-rs`), crate, exact test name,
-reason, GitHub or Linear issue URL, approving 🦁 Lead and UTC timestamps.
+reason, approving 🦁 Lead and UTC timestamps. Every entry needs a GitHub or
+Linear tracking ticket (`issueUrl`) and a suspected root cause (`cause`, 10–300
+trimmed characters). If the cause is unknown, write `cause unknown, being looked at`.
 The addition time cannot be in the future. Expiry must follow it by at most
 14 days. Every non-docs plan rejects malformed, duplicate, future-dated or
 expired entries. Remove or fix them before retrying.
-Each affected workspace excludes those exact pairs from its blocking suite
-and runs them separately with visible warnings. Feature-specific runs remain
+
+Core safety and invariant tests must stay blocking. The
+[validator](scripts/tooling/validate-flake-quarantine.ts) rejects all tests in
+`agentstudio-link-quiche`, `agentstudio-link-core`, `agentstudio-gateway`,
+`agentstudio-gateway-core` and `workspace-architecture-check`. In every crate
+it also rejects protected test name segments regardless of case. These cover
+lost messages, delivery and receipts, stop and interrupt handling, approvals,
+sign-in and authentication, security and key custody, store upgrades,
+migrations and recovery.
+
+Each workspace excludes only validated crate and test pairs from its blocking
+suite and runs them separately with visible warnings. Feature-specific runs remain
 blocking. [CODEOWNERS](.github/CODEOWNERS) requests @ShravanSunder for
 workflows, actions, ownership, tooling and release, review and automation docs.
 Required approval depends on repository settings.
