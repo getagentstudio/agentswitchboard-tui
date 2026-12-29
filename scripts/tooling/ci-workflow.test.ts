@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TemporaryGitRepository } from "../../review/src/test-support/temporary-git-repository.ts";
+import { WRITER_JOB_NAMES } from "./prune-main-caches.ts";
 
 type Fields = Record<string, unknown>;
 
@@ -125,6 +126,10 @@ test("the gate rejects incomplete plans, required skips, cancellations and failu
 });
 
 test("Rust jobs isolate their pinned caches and only tests use the shared runner variable", () => {
+  expect(fields(ci.env)).toMatchObject({
+    MBX_RESTORE_HARDLINK: "0",
+    MBX_STORE_HARDLINK: "0",
+  });
   expect(fields(ci.env)).not.toHaveProperty("CARGO_INCREMENTAL");
   expect(fields(jobs["rust-checks"])["runs-on"]).toMatch(
     /vars\.TUI_RUST_CHECKS_RUNNER\s*\|\| 'ubuntu-latest'/,
@@ -147,7 +152,11 @@ test("Rust jobs isolate their pinned caches and only tests use the shared runner
       version: "2.6.1",
       toolchain: "1.98.1",
       "cache-key-suffix": name,
+      "cache-generation": "v2",
+      incremental: "false",
+      "compiler-warm": "false",
     });
+    expect(settings).not.toHaveProperty("cache-mode");
     expect(String(settings["save-on-pull-request"] ?? false)).toBe("false");
     if (name === "rust-ui") expect(settings["working-directory"]).toBe("ui-rs");
     for (const step of jobSteps)
@@ -155,6 +164,34 @@ test("Rust jobs isolate their pinned caches and only tests use the shared runner
         /\bcargo (?:check|clippy|nextest|build|test)\b|target\/e2e-bins/,
       );
   }
+});
+
+test("prune-caches runs only on successful main pushes with minimal write permissions", () => {
+  const writers = ["rust-checks", "rust-tests", "rust-ui"];
+  expect(writers.map((id) => fields(jobs[id]).name)).toEqual([...WRITER_JOB_NAMES]);
+  expect(ci.permissions).toEqual({ contents: "read" });
+  expect(fields(jobs["ci-gate"]).needs).toEqual(["plan", ...checks]);
+
+  const prune = fields(jobs["prune-caches"]);
+  expect(prune.needs).toEqual(["plan", ...writers]);
+  expect(prune.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'");
+  expect(prune["runs-on"]).toBe("ubuntu-latest");
+  expect(prune["timeout-minutes"]).toBe(10);
+  expect(prune.permissions).toEqual({ actions: "write", contents: "read" });
+  expect(steps(prune)).toEqual([
+    { uses: "actions/checkout@v4", with: { "persist-credentials": false } },
+    { uses: "oven-sh/setup-bun@v2", with: { "bun-version": "1.4.4", "no-cache": true } },
+    {
+      name: "Prune superseded main caches and enforce 10 GB budget",
+      env: {
+        GH_TOKEN: "${{ github.token }}",
+        GITHUB_REPOSITORY: "${{ github.repository }}",
+        GITHUB_RUN_ID: "${{ github.run_id }}",
+        GITHUB_RUN_ATTEMPT: "${{ github.run_attempt }}",
+      },
+      run: "bun run scripts/tooling/prune-main-caches.ts --apply",
+    },
+  ]);
 });
 
 test("the plugin builds independently of the host features enabled by the UI workspace", () => {
