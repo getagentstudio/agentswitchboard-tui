@@ -92,9 +92,9 @@ fn approval(active: &ActiveSession) -> Option<String> {
         }
         _ => return None,
     };
-    let title = match item {
-        Offer::ProviderApproval { title, .. } | Offer::ProviderToolRequest { title, .. } => title,
-        Offer::ProviderQuestion { prompt, .. } => prompt,
+    let need = match item {
+        Offer::ProviderApproval { .. } | Offer::ProviderToolRequest { .. } => "approval needed",
+        Offer::ProviderQuestion { .. } => "input needed",
         Offer::NotShown { .. } => return Some("Approvals unavailable".into()),
     };
     let agent = match active.target.endpoint.endpoint_id.as_str() {
@@ -104,7 +104,7 @@ fn approval(active: &ActiveSession) -> Option<String> {
         "cursor-local" => "Cursor",
         _ => "Agent",
     };
-    Some(format!("{agent} asks: {title}"))
+    Some(format!("{agent} asks: {need}"))
 }
 
 fn session(

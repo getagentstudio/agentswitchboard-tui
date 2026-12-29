@@ -223,7 +223,7 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
                 let raw = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
                 let busy = raw.contains("esc interrupt");
                 let ready = !raw.contains("Ready") && !raw.contains("esc interrupt");
-                let waiting = raw.contains("asks: Read after restart");
+                let waiting = raw.contains("asks: approval needed");
                 let lost = raw.contains("Connection lost.");
                 let returning = returning_now.replace(false);
                 if returning {

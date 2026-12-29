@@ -21,6 +21,8 @@ mod reconnect_history;
 mod relay_server;
 mod reported_choices;
 mod scripted_gateway;
+#[path = "search_navigation_test.rs"]
+mod search_navigation;
 mod selection_recovery;
 mod selection_relay;
 #[path = "session_lookup_test.rs"]

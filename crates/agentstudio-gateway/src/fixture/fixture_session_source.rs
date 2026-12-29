@@ -135,7 +135,7 @@ impl FixtureSessionSource {
         fixture_loader::decode(raw_json)
     }
     pub fn oversized_item() -> Result<Self, SessionSourceError> {
-        let huge = "x".repeat(540 * 1024);
+        let huge = "x".repeat(1500 * 1024);
         let raw_json = format!(
             r#"{{"id":"item_oversized","turn":"t_big","order":"1","firstSeenAtMs":1700000000000,"body":{{"kind":"user","body":{{"kind":"message","sender":"","text":{{"cut":false,"text":"{huge}"}}}}}}}}"#
         );

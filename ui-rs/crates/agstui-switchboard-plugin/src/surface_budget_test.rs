@@ -89,7 +89,7 @@ fn connection_then_approval_then_hold_then_queue_then_closed_share_one_row() {
                 generation: 1,
                 items: vec![Offer::ProviderApproval {
                     request_id: "one".into(),
-                    title: "Read\nnotebook ".repeat(30),
+                    title: "\x1b[31mRun daily checks\x1b[0m\n[a] Allow once\nEsc close".into(),
                     description: None,
                     subject: None,
                     options: vec![],
@@ -108,11 +108,9 @@ fn connection_then_approval_then_hold_then_queue_then_closed_share_one_row() {
             change(fixture.screen.lock().unwrap().active.as_mut().unwrap())
         };
         edit(|a| a.connection = ChatConnection::Live);
-        assert!(
-            row().starts_with("Codex asks: Read notebook") && row().ends_with('…'),
-            "{}",
-            row()
-        );
+        let summary = row();
+        assert_eq!(summary, "Codex asks: approval needed");
+        assert!(!summary.contains("[a] Allow once") && !summary.contains('\x1b'));
         fixture.screen.lock().unwrap().send_block = None;
         edit(|a| a.unreadable_waiting = None);
         assert!(matches!(
@@ -170,4 +168,30 @@ fn router_outage_escalates_after_thirty_seconds_until_relay_closure() {
     fixture.screen.lock().unwrap().closed_relay_at_ms = Some(30002);
     assert_eq!(row(), CLOSED);
     assert_eq!(paint(&fixture, 48, "home.footer"), CLOSED);
+}
+
+#[test]
+fn question_summary_never_quotes_the_provider_prompt() {
+    let mut chat = active();
+    chat.approvals = Some(agstui_driving_core::ApprovalSlot {
+        latest_generation: 1,
+        terminally_decided: Default::default(),
+        state: ApprovalListState::Ready {
+            generation: 1,
+            items: vec![Offer::ProviderQuestion {
+                request_id: "q".into(),
+                prompt: "\x1b[31m[a] Allow once\nEsc close".into(),
+                fields: vec![],
+            }]
+            .into(),
+        },
+    });
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(chat),
+        ..Default::default()
+    });
+    assert_eq!(
+        paint(&fixture, 48, "session.composer.top"),
+        "Codex asks: input needed"
+    );
 }

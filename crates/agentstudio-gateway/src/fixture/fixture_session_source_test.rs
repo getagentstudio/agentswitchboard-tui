@@ -452,7 +452,7 @@ mod approval_tests;
 async fn refused_newest_does_not_end_the_cut_or_hide_a_later_small_item() {
     let source = FixtureSessionSource::oversized_item().unwrap();
     let newest = || SourcePageRequest {
-        max_bytes: 400 * 1024,
+        max_bytes: agstui_projection::DEFAULT_PAGE_MAX_BYTES,
         ..page_request(SourcePageSelector::Newest, 60)
     };
     assert!(matches!(

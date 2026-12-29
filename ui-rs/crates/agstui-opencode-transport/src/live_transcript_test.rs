@@ -88,6 +88,7 @@ async fn live_user_message_after_around_and_newest_reaches_the_store_once() {
         assert_eq!(transport.with_projection(|p| p.newer_trimmed()), Some(true));
         let data = bridge.data();
         assert!(data.state().message(&id, "saved:h:item:m120").is_some());
+        assert!(!data.state().has_newer_messages(&id));
         backend.newest_order.store(520, Ordering::SeqCst);
         data.evict_session(&id);
         data.message_sync(&id).await.unwrap();
@@ -531,4 +532,42 @@ async fn newest_large_answer_renders_all_parts_then_a_hard_refusal_keeps_the_pre
         "The newest message is too large to show here."
     );
     content(&refused);
+}
+
+#[tokio::test]
+async fn native_newer_cursor_at_a_search_cut_reattaches_to_the_latest_page() {
+    let scenario = async {
+        let (transport, backend) = setup();
+        backend.newest_order.store(520, Ordering::SeqCst);
+        let transport = Arc::new(transport);
+        let mut bridge = crate::ProjectionStoreBridge::local(transport.clone()).unwrap();
+        assert!(transport.refresh_sessions().await);
+        let id = adapter_api::generated::SessionID::from("ses_demo");
+        bridge.open(id.clone()).await.unwrap();
+        let target = transport.lock().focused.clone().unwrap();
+        backend.newest_order.store(120, Ordering::SeqCst);
+        SearchJump::Around(SearchHitRef {
+            history_id: "h".into(),
+            item_id: "m120".into(),
+            place: DecimalPosition(120),
+            revision: DecimalPosition(1),
+        })
+        .open(&transport, &target)
+        .await
+        .unwrap();
+        let data = bridge.data();
+        let window = transport.search_window_for_item(&target, "m120").unwrap();
+        assert!(data.message_window(&id, window, None).await.unwrap());
+        assert!(data.state().has_newer_messages(&id));
+        backend.newest_order.store(520, Ordering::SeqCst);
+        assert!(
+            data.message_window(&id, opencode_store::Window::Newer, None)
+                .await
+                .unwrap()
+        );
+        data.message_sync(&id).await.unwrap();
+        assert!(!data.state().has_newer_messages(&id));
+        assert!(data.state().message(&id, "saved:h:item:m520").is_some());
+    };
+    tokio::task::LocalSet::new().run_until(scenario).await;
 }

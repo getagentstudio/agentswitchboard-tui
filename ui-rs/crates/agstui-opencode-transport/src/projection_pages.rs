@@ -81,6 +81,16 @@ impl SwitchboardTransport {
             .map(|message| message.stable_id.clone())
     }
 
+    /// Resolve the gateway item to the message group that OpenCode can center.
+    pub fn search_window_for_item(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+        item_id: &str,
+    ) -> Option<opencode_store::Window> {
+        self.message_stable_id_for_item(target, item_id)
+            .map(opencode_store::Window::Around)
+    }
+
     fn begin_page(&self, id: &str, query: PageQuery) -> Result<(PageJob, PageStep), Response> {
         let mut state = self.lock();
         let target = state

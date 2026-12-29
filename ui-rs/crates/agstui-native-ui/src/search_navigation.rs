@@ -91,15 +91,26 @@ fn show_loaded(
 ) {
     let weak = tui.weak();
     let route = tui.route();
-    let id = target.session_id.clone().into();
-    tui.data.evict_session(&id);
-    tui.app.spawn(tui.data.message_sync(&id), move |_, result| {
+    let id = adapter_api::generated::SessionID::from(target.session_id.clone());
+    let window = if let Some(item) = item_id.as_deref()
+        && transport.with_projection(|p| p.newer_trimmed()) == Some(true)
+    {
+        let Some(window) = transport.search_window_for_item(&target, item) else {
+            tui.toasts.error("That message is no longer available.");
+            return;
+        };
+        Some(window)
+    } else {
+        None
+    };
+    let session = id.clone();
+    let finish = move |loaded: Result<bool, _>| {
         handle.state().refresh();
         let Some(tui) = weak.upgrade() else { return };
-        if !crate::host_commands::at_place(&tui, &route) {
+        if !crate::host_commands::at_place(&tui, &route) || matches!(loaded, Ok(false)) {
             return;
         }
-        if result.is_err() {
+        if loaded.is_err() {
             tui.toasts.error("Couldn’t load this chat.");
             return;
         }
@@ -132,18 +143,18 @@ fn show_loaded(
         tui.navigate(Route::Session { id: id.clone() });
         // Dropping the old view can save its viewport over the requested one.
         // The new view reads the anchor after its first sync.
-        let trimmed =
-            anchor.is_some() && transport.with_projection(|p| p.newer_trimmed()) == Some(true);
         tui.tabs.set_scroll_anchor(&tui, id.as_str(), anchor);
-        // A search page can look current to OpenCode while newer rows are trimmed.
-        // Keep it painted, but make the native Jump to latest request fetch the tail.
-        if trimmed {
-            let window = tui.weak();
-            tui.app.defer(move |_| {
-                if let Some(tui) = window.upgrade() {
-                    tui.data.message_invalidate(&id);
-                }
+    };
+    if let Some(window) = window {
+        tui.app.spawn(
+            tui.data.message_window(&session, window, None),
+            move |_, result| finish(result),
+        );
+    } else {
+        tui.data.evict_session(&session);
+        tui.app
+            .spawn(tui.data.message_sync(&session), move |_, result| {
+                finish(result.map(|()| true))
             });
-        }
-    });
+    }
 }
