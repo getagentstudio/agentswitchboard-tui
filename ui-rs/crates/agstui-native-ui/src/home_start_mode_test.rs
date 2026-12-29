@@ -22,6 +22,10 @@ fn refused_plan_returns_to_auto_with_the_draft() {
             } else if sent
                 && matches!(*ui.route(), Route::Home)
                 && frame.text().contains("Only an owner")
+                && frame
+                    .text()
+                    .lines()
+                    .any(|line| line.trim().trim_start_matches('┃').trim() == "go")
                 && editor_state(&ui).is_some_and(|(text, _)| text == "go")
             {
                 assert_eq!(

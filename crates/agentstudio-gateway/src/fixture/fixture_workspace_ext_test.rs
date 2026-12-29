@@ -272,3 +272,61 @@ async fn listed_codex_without_a_log_refuses_reads_search_and_commands() {
         Err(SessionSourceError::Denied)
     ));
 }
+
+#[tokio::test]
+async fn showcase_directory_and_local_activity_come_from_the_script() {
+    use agentstudio_gateway_contract::session_activity::Activity;
+    let clock = Arc::new(TrackedClock::default());
+    let source = Arc::new(
+        FixtureSessionSource::from_recorded_turns_json(
+            r#"{"clientScenario":"gate0Showcase","turns":[]}"#,
+            clock.clone(),
+        )
+        .unwrap(),
+    );
+    let workspace = FixtureWorkspaceExt::new(source.clone(), clock).unwrap();
+    let list = workspace.list_sessions(None);
+    let machines = list.machines.unwrap();
+    assert_eq!(machines.len(), 2);
+    assert!(machines[0].this_mac && !machines[1].this_mac);
+    assert_eq!(machines[0].endpoints.len(), 4);
+    assert_eq!(machines[1].endpoints.len(), 1);
+    assert_eq!(list.sessions.len(), 7);
+    assert!(
+        list.sessions
+            .iter()
+            .any(|s| s.session_state.as_deref() == Some("ended"))
+    );
+    let first = source
+        .local_activity(fixture_target(), CancellationToken::new())
+        .await;
+    assert!(
+        matches!(
+            first,
+            Activity::Running {
+                waiting: Some(1..),
+                ..
+            }
+        ),
+        "{first:?}"
+    );
+    let second = source
+        .local_activity(
+            SessionRef {
+                session_id: SECOND.into(),
+                ..fixture_target()
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(
+        matches!(
+            second,
+            Activity::Running {
+                waiting: Some(0),
+                ..
+            }
+        ),
+        "{second:?}"
+    );
+}

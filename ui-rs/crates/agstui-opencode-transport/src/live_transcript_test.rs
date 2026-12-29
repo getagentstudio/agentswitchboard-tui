@@ -440,3 +440,67 @@ async fn claude_usage_does_not_end_or_duplicate_a_streaming_answer() {
         Some(true)
     );
 }
+
+#[tokio::test]
+async fn turn_usage_reaches_session_step_saved_answer_and_model_limit() {
+    let readings = [
+        ("inputTokens", json!({"kind":"count","value":"100"})),
+        ("outputTokens", json!({"kind":"count","value":"20"})),
+        ("reasoningTokens", json!({"kind":"count","value":"10"})),
+        ("cacheReadTokens", json!({"kind":"count","value":"5"})),
+        ("cacheWriteTokens", json!({"kind":"count","value":"2"})),
+        (
+            "contextUsed",
+            json!({"kind":"count","value":"137","capacity":"4096"}),
+        ),
+        (
+            "cost",
+            json!({"kind":"money","amount":"0.125","currency":"USD"}),
+        ),
+    ];
+    let mut observations = Vec::new();
+    for (seq, (metric, amount)) in (1u64..).zip(readings) {
+        let item=serde_json::from_value(json!({"id":format!("usage{seq}"),"turn":"measured","order":seq.to_string(),"firstSeenAtMs":10,
+            "body":{"kind":"session","body":{"kind":"usage","reading":{"scope":"turn","metric":{"kind":metric},"amount":amount}}}})).unwrap();
+        observations.push(live_item(60 + seq, item));
+    }
+    let assistant=serde_json::from_value(json!({"id":"reply","turn":"measured","order":"8","firstSeenAtMs":11,
+        "body":{"kind":"assistant","group":{"id":"answer","order":"8"},"body":{"kind":"message","text":{"text":"done","cut":false}}}})).unwrap();
+    observations.push(live_item(68, assistant));
+    let (transport, mut events) = observe_loaded_page(vec![], observations).await;
+    for tag in [
+        "session.step.started",
+        "session.text.started",
+        "session.text.ended",
+    ] {
+        next_frame(&mut events, tag);
+    }
+    let step = next_frame(&mut events, "session.step.ended");
+    let info = get(&transport, "session/ses_demo").await;
+    let row = get(&transport, &format!("{PAGE}/saved%3Ah%3Agroup%3Aanswer")).await;
+    for value in [&step["data"], &info["data"], &row["data"]] {
+        assert_eq!(
+            value["tokens"],
+            json!({"input":100,"output":20,"reasoning":10,"cache":{"read":5,"write":2}}),
+            "{value}"
+        );
+        assert_eq!(value["cost"], 0.125);
+    }
+    let catalog = get(&transport, "model").await;
+    assert!(
+        catalog["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == row["data"]["model"]["id"] && m["limit"]["context"] == 4096),
+        "{catalog}"
+    );
+}
+
+#[tokio::test]
+async fn unreported_assistant_usage_is_absent() {
+    let (t, _) = observe_loaded_page(vec![message_item(1, Some(1), "unmetered")], vec![]).await;
+    let row = get(&t, &format!("{PAGE}/saved%3Ah%3Agroup%3Ag1")).await;
+    assert!(row["data"].get("tokens").is_none() && row["data"].get("cost").is_none());
+    assert_eq!(row["data"]["type"], "assistant");
+}

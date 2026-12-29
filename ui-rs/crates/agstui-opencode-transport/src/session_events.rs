@@ -216,6 +216,9 @@ impl SwitchboardTransport {
             a.forget_first_page();
         }
         a.release_settled_page();
+        if !matches!(delta, ObservationDelta::LivePieceUpdated { .. }) {
+            a.labels.usage = crate::usage_readings::UsageWindow::read(&a.projection);
+        }
         let projection = &a.projection;
         if !projection.revoked()
             && (baseline

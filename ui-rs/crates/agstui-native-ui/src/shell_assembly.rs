@@ -416,14 +416,6 @@ fn run_with_adapter(
             }
             let _tabs = crate::tab_indicators::install(&tui, transport.clone(), handle.clone());
             desktop_actions::install(&tui, transport, clock, handle, resume);
-            if home {
-                let weak = tui.weak();
-                app.defer(move |_| {
-                    if let Some(tui) = weak.upgrade() {
-                        let _ = tui.keymap.dispatch("switchboard.sessions", None);
-                    }
-                });
-            }
             mounted(&tui);
             let result = app.clone().run().map_err(|_| StartupError::TerminalSetup);
             tui.plugins.deactivate_all();

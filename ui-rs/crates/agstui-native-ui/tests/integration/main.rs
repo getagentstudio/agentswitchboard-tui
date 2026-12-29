@@ -261,7 +261,8 @@ mod native_shell {
                 .join("\n");
             let keys: &[&str] = match (error, phase) {
                 (true, 0)
-                    if screen.contains("Sessions unavailable") && screen.contains("Refresh") =>
+                    if screen.contains("Sessions unavailable")
+                        && screen.contains("Press r to retry") =>
                 {
                     &["escape"]
                 }

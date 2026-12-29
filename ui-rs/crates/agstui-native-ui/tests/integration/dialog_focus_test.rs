@@ -159,13 +159,14 @@ fn exercise(window: Window) {
                             _ => "tap:Search",
                         }
                     }
-                    2 if screen.contains("Search sessions") => "needle",
+                    2 if window != Window::Chats && screen.contains("Search sessions") => "needle",
                     3 if screen.contains("match in history") && window == Window::Reload => "enter",
                     4 if screen.contains("Earlier passage 120") => "close:Jump to latest",
-                    2 if window == Window::Chats && screen.contains("Show archived") => {
-                        "tap:Show archived"
+                    2 if window == Window::Chats && screen.contains("Archived (") => {
+                        "tap:Archived ("
                     }
-                    3 if window == Window::Chats && screen.contains("Hide archived") => {
+                    3 if window == Window::Chats && screen.contains("Old chat") => "tap:All (",
+                    4 if window == Window::Chats && screen.contains("Native test") => {
                         "close:Native test"
                     }
                     3 if screen.contains("Open through latest") => "close:Open through latest",

@@ -31,6 +31,7 @@ agentstudio-gateway-contract.workspace = true
 agstui-opencode-transport.workspace = true
 agstui-switchboard-plugin.workspace = true
 agstui-driving-core.workspace = true
+agstui-projection.workspace = true
 local-peer-auth.workspace = true
 uuid.workspace = true
 rustix.workspace = true

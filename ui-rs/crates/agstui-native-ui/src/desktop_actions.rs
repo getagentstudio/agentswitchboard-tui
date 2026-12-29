@@ -293,6 +293,18 @@ pub(crate) fn install(
     handle: PluginHandle,
     resume: Rc<ResumeReport>,
 ) {
+    let show_sessions =
+        crate::session_picker_view::install(tui, handle.clone(), transport.clone(), clock.clone());
+    let show_sessions = Rc::new(show_sessions);
+    if matches!(&*tui.route(), Route::Home) {
+        let window = tui.weak();
+        let show = show_sessions.clone();
+        tui.app.defer(move |_| {
+            if let Some(ui) = window.upgrade() {
+                show(&ui);
+            }
+        });
+    }
     let home = transport.clone();
     let listener = handle.clone();
     let weak = tui.weak();
@@ -319,6 +331,7 @@ pub(crate) fn install(
         let handle = handle.clone();
         let clock = clock.clone();
         match action {
+            PluginAction::ShowSessions => show_sessions(&tui),
             PluginAction::OpenQuestion { parent, question } => {
                 crate::fork_question::send(&tui, transport, handle, parent, question)
             }

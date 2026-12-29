@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// Effects run on the desktop owner's executor. A jump must focus its target
 /// before passing the hit to ProjectionStoreBridge::jump.
 pub enum PluginAction {
+    ShowSessions,
     RefreshSessions,
     RemoveFiles(SessionRef),
     RefreshApprovals(SessionRef, u64),

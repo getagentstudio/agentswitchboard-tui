@@ -96,9 +96,9 @@ pub(crate) fn session_info(session: &ListedSession, execution: Option<&ChatState
     let mut info = json!({
         "id":session.session_id, "title":title,
         "projectID":crate::session_folder::UNKNOWN_PROJECT, "location":{"directory":UNREPORTED_FOLDER},
-        "cost":0, "time":{"created":registered,"updated":registered},
-        "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+        "time":{"created":registered,"updated":registered}
     });
+    crate::usage_readings::Measurements::default().write_session(&mut info);
     if let Some(execution) = execution {
         crate::session_execution::describe(execution, &mut info);
     }

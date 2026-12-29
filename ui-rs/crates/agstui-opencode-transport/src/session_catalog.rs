@@ -66,6 +66,13 @@ impl Screen {
             {
                 *field = title.into();
             }
+            if let Some(a) = self
+                .attachment
+                .as_ref()
+                .filter(|a| &a.target == target && !a.projection.revoked())
+            {
+                a.labels.usage.totals.write_session(&mut info);
+            }
             self.selection.describe(target, &mut info);
             if let Some(directory) = info
                 .pointer("/location/directory")

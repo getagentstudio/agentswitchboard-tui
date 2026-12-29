@@ -158,6 +158,24 @@ impl Lists {
             for model in labels.models() {
                 self.history_model(model.provider, &model.id, &model.name);
             }
+            if let Some((turn, capacity)) = &labels.usage.latest_context {
+                let (provider, id) = labels
+                    .turns
+                    .get(turn)
+                    .and_then(Option::as_ref)
+                    .map_or(("switchboard", "unreported"), |m| {
+                        (m.provider, m.id.as_str())
+                    });
+                if let Some(limit) = self
+                    .models
+                    .iter_mut()
+                    .chain(&mut self.history)
+                    .find(|row| row["providerID"] == provider && row["id"] == id)
+                    .and_then(|row| row.pointer_mut("/limit/context"))
+                {
+                    *limit = (*capacity).into();
+                }
+            }
         }
     }
 

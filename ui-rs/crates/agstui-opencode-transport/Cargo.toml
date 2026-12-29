@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 state-machine-core.workspace = true
+switchboard-session-payloads.workspace = true
 agstui-projection.workspace = true
 agstui-driving-core.workspace = true
 agentstudio-gateway-contract.workspace = true

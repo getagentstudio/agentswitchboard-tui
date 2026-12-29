@@ -46,7 +46,6 @@ pub(super) fn capability(id: &str) -> Option<Capability> {
         | "switchboard.close"
         | "switchboard.interrupt"
         | "switchboard.check_status"
-        | "switchboard.open_row"
         | "switchboard.open_source"
         | "switchboard.queue_delete"
         | "switchboard.queue_pull_back"

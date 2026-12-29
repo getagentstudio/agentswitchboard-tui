@@ -48,7 +48,17 @@ impl crate::answer_labels::AnswerLabels {
             .turn_id
             .as_ref()
             .is_some_and(|id| self.compactions.contains(id));
-        let row = render_row(message, fallback_ms, inactive, compact)?;
+        let mut row = render_row(message, fallback_ms, inactive, compact)?;
+        if let Some(reading) = self.usage.answer(message)
+            && let Some(fields) = row.as_object_mut()
+        {
+            if let Some(tokens) = reading.tokens() {
+                fields.insert("tokens".into(), json!(tokens));
+            }
+            if let Some(cost) = reading.cost {
+                fields.insert("cost".into(), cost.into());
+            }
+        }
         self.pending_rows.borrow_mut().remember(message, inactive);
         Some(row)
     }

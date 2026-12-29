@@ -18,6 +18,8 @@ mod prompt_wait;
 mod reopen_chat;
 mod resume_report;
 mod selection_recovery;
+mod session_picker_rows;
+mod session_picker_view;
 mod shell_assembly;
 #[cfg(test)]
 #[path = "../tests/support/shell_schedule.rs"]

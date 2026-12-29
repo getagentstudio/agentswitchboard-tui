@@ -264,7 +264,7 @@ fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
                 }
                 let key = match phase {
                     0 if matches!(case, Case::Home | Case::HomeRemoveSlash) && screen.contains("Native test") => {
-                        assert!(screen.contains("another Mac"));
+                        assert!(!screen.contains("another Mac"));
                         "escape"
                     }
                     0 if screen.contains("Native test") => "enter",

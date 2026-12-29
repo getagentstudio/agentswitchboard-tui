@@ -287,13 +287,19 @@ mod native_controls {
             .session_list(&Default::default())
             .await
             .unwrap();
-        host.open(&registry, "sessions", PICKER);
-        for grid in GRIDS {
-            let picker = host.render(&registry, PICKER, grid);
-            assert!(view_text(&picker).contains("Partial list — more sessions may exist"));
-        }
-        host.key(&registry, PICKER, "enter");
-        assert!(host.opened.borrow().is_none());
+        assert_eq!(host.command(&registry, PICKER), Handled::Consume);
+        assert!(matches!(rx.try_recv(), Ok(PluginAction::ShowSessions)));
+        let agstui_driving_core::SessionListViewState::Loaded {
+            generation,
+            sessions,
+            partial,
+            ..
+        } = handle.picker_snapshot().sessions
+        else {
+            panic!("missing picker list")
+        };
+        assert!(partial);
+        assert!(handle.open_painted_session(generation, &sessions[0]));
         let PluginAction::Focus(selected) = rx.try_recv().unwrap() else {
             panic!("missing focus")
         };

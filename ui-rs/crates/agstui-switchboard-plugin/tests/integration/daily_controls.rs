@@ -17,12 +17,9 @@ fn screen(session: &str) -> ScreenSnapshot {
 }
 
 #[test]
-fn stale_session_row_keeps_the_picker_and_explains_the_refusal() {
+fn stale_session_generation_refuses_the_painted_row() {
     use agentstudio_gateway_contract::session_list_wire::ListedSession;
     use agstui_driving_core::SessionListViewState;
-    const PICKER: &str = "switchboard.sessions";
-    let host = Desktop::default();
-    host.toasts.replace(Some(vec![]));
     let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
     let current = generation.clone();
     let handle = PluginHandle::new(SwitchboardPluginState::new(
@@ -46,27 +43,11 @@ fn stale_session_row_keeps_the_picker_and_explains_the_refusal() {
         },
         |_| panic!("a stale row must not open a chat"),
     ));
-    let mut registry = Registered::new(plugin().id, None);
-    with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
-    host.open(&registry, "sessions", PICKER);
-    let view = host.render(&registry, PICKER, (120, 36));
-    assert!(super::plugin_host::view_text(&view).contains("First"));
+    let SessionListViewState::Loaded { sessions, .. } = handle.picker_snapshot().sessions else {
+        panic!("missing list")
+    };
     generation.store(2, std::sync::atomic::Ordering::Relaxed);
-    host.key(&registry, PICKER, "enter");
-    registry
-        .commands()
-        .find(|(c, _)| c.name == "switchboard.open_row")
-        .unwrap()
-        .1(&host, Some("1:false:0"));
-    assert_eq!(host.opened.borrow().as_deref(), Some(PICKER));
-    let notices = host.toasts.take().unwrap();
-    assert_eq!(notices.len(), 2);
-    assert!(
-        notices
-            .iter()
-            .all(|notice| notice.message.contains("list changed"))
-    );
-    registry.dispose(Some(&host));
+    assert!(!handle.open_painted_session(1, &sessions[0]));
 }
 
 #[test]

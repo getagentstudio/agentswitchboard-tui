@@ -2,7 +2,7 @@
 use crate::{SwitchboardTransport, answer_labels::AnswerLabels};
 use adapter_api::generated::{
     SessionMessageAssistantFinish, SessionStepEndedData, SessionTextEndedData,
-    SessionTextStartedData, TokenUsageInfo,
+    SessionTextStartedData,
 };
 use agstui_projection::ProjectedMessage;
 use serde_json::{Value, json};
@@ -88,11 +88,19 @@ impl SwitchboardTransport {
         self.start_step_at(session, message, labels, start);
         if !streaming {
             let end = shown_time(message.seen_at_ms.map(|s| s.latest), fallback).max(start);
-            self.finish_step(session, &message.stable_id, end);
+            self.finish_step(session, message, labels, end);
         }
     }
 
-    fn finish_step(&self, session: &str, id: &str, completed: u64) {
+    fn finish_step(
+        &self,
+        session: &str,
+        message: &ProjectedMessage,
+        labels: &AnswerLabels,
+        completed: u64,
+    ) {
+        let id = message.stable_id.as_str();
+        let usage = labels.usage.answer(message);
         let _ = self.events.send(self.timestamped_event(
             "session.step.ended",
             json!(SessionStepEndedData {
@@ -101,8 +109,8 @@ impl SwitchboardTransport {
                 finish: SessionMessageAssistantFinish::Stop,
                 raw_finish: None,
                 native: None,
-                cost: 0.0,
-                tokens: TokenUsageInfo::default(),
+                cost: usage.and_then(|r| r.cost).unwrap_or_default(),
+                tokens: usage.and_then(|r| r.tokens()).unwrap_or_default(),
                 snapshot: None,
                 files: None,
             }),
@@ -208,7 +216,7 @@ impl SwitchboardTransport {
                 .pointer("/time/completed")
                 .and_then(Value::as_u64)
                 .unwrap_or(fallback_ms);
-            self.finish_step(session, id, completed);
+            self.finish_step(session, message, labels, completed);
             self.emit(
                 "session.message.content.updated",
                 json!({

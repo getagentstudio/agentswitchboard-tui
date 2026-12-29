@@ -168,7 +168,7 @@ fn newer_reports_reach_the_composer_without_overriding_a_pick() {
                         assert!(!tab.contains("Second line"));
                         &["/", "s","e","s","s","i","o","n","s","enter"]
                     }
-                    1 if open && raw.contains("> Garden plans") => &["escape"],
+                    1 if open && raw.contains("Garden plans") => &["escape"],
                     2 if !open => {
                         follow.send(json!({"kind":"titleChanged","title":"Late title"}));
                         &[]

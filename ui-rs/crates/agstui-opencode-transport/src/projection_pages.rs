@@ -335,6 +335,7 @@ impl PageJob {
                 .then(|| ShownMessages::of(a));
                 match a.publish_page(&pending.ticket, reply) {
                     Ok(()) => {
+                        a.labels.usage = crate::usage_readings::UsageWindow::read(&a.projection);
                         if let Some(shown) = shown {
                             shown.emit_missed(transport, a);
                         }

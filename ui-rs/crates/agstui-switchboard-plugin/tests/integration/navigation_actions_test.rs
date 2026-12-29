@@ -23,7 +23,7 @@ fn clicked(node: &Node, label: &str) -> Option<String> {
 fn slash_and_tap_invoke_each_action_at_phone_and_desktop_widths() {
     for width in [38, 120] {
         for (slash, label, command, title) in [
-            ("sessions", "Chats", "switchboard.sessions", "Chats"),
+            ("sessions", "Sessions", "switchboard.sessions", "Sessions"),
             ("search", "Search", "switchboard.search", "Search sessions"),
             (
                 "approvals",
@@ -164,6 +164,7 @@ fn slash_and_tap_invoke_each_action_at_phone_and_desktop_widths() {
                     Handled::Consume
                 );
                 match slash {
+                    "sessions" => assert!(matches!(rx.try_recv(), Ok(PluginAction::ShowSessions))),
                     "waiting" => assert!(host.select.borrow().is_some()),
                     "remove-attachments" => assert!(
                         matches!(rx.try_recv(),Ok(PluginAction::RemoveFiles(t)) if t==target)

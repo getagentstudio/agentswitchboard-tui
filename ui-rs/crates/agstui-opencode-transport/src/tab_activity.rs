@@ -191,3 +191,69 @@ impl SwitchboardTransport {
 #[cfg(test)]
 #[path = "tab_activity_test.rs"]
 mod tests;
+
+// A picker read never installs tab watches or changes execution state. The gateway
+// authorizes each target. A missing answer remains unknown.
+impl SwitchboardTransport {
+    pub async fn picker_activity(&self, generation: u64) -> HashMap<SessionRef, TabMark> {
+        use agstui_driving_core::SessionListViewState;
+        let targets = {
+            let screen = self.lock();
+            let SessionListViewState::Loaded {
+                sessions,
+                generation: current,
+                ..
+            } = screen.core.session_list()
+            else {
+                return HashMap::new();
+            };
+            if *current != generation || screen.tabs.unsupported || screen.connection.relay_closed()
+            {
+                return HashMap::new();
+            }
+            sessions
+                .iter()
+                .filter(|row| {
+                    row.session_state.as_deref() == Some("active")
+                        && screen.selection.machines.as_ref().is_some_and(|machines| {
+                            machines.iter().any(|machine| {
+                                machine.this_mac && machine.machine_id == row.machine_id
+                            })
+                        })
+                })
+                .filter_map(|row| {
+                    Some(SessionRef {
+                        endpoint: row.endpoint.clone()?,
+                        session_id: row.session_id.clone(),
+                    })
+                })
+                .filter(|id| {
+                    screen.focused.as_ref() != Some(id) && !screen.tabs.marks.contains_key(id)
+                })
+                .take(MAX_ACTIVITY_TARGETS)
+                .collect::<Vec<_>>()
+        };
+        let mut marks = HashMap::new();
+        if targets.is_empty() {
+            return marks;
+        }
+        let timeout = self
+            .clock
+            .sleep_until(self.clock.now().after(Duration::from_secs(5)));
+        let query = ActivityQuery {
+            targets: targets.clone(),
+        };
+        let reply = tokio::select! {
+            ()=timeout=>None,
+            result=self.backend.session_activity(query)=>result.ok().flatten()
+        };
+        if let Some(reply) = reply {
+            for (target, row) in targets.into_iter().zip(reply.rows) {
+                if row.target == target {
+                    marks.insert(target, TabMark::Unknown.after(row.activity.checked()));
+                }
+            }
+        }
+        marks
+    }
+}

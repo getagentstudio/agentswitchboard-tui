@@ -262,11 +262,11 @@ fn background_wait_has_a_distinct_sign_and_ctrl_c_exits_after_picker_close() {
                             ui.keymap.dispatch("switchboard.sessions", None);
                         });
                     }
-                    3 if shown.contains("Enter switch") => {
+                    3 if shown.contains("Search sessions…") => {
                         cx.app().defer(|cx| key(cx.app(), "escape"))
                     }
                     4 if !ui.dialogs.is_open()
-                        && !shown.contains("Enter switch")
+                        && !shown.contains("Search sessions…")
                         && !shown.contains("needs you") =>
                     {
                         assert_eq!(draft(&ui), "");

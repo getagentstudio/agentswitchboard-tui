@@ -40,7 +40,7 @@ fn setup_requires_a_scoped_binding_and_registers_controls() {
         );
     }
     assert!(!commands.contains(&"switchboard.btw"));
-    assert_eq!(registry.surfaces().len(), 3);
+    assert_eq!(registry.surfaces().len(), 2);
     assert_eq!(
         registry.renders().next().unwrap().1.path,
         "session.composer.top"
