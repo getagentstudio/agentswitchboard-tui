@@ -1,13 +1,25 @@
 import { appendFileSync } from "node:fs";
 
-type CiMode = "docs" | "ts_only" | "ui_only" | "full";
+import {
+  buildNextestExcludeFilter,
+  buildNextestIncludeFilter,
+  readFlakeQuarantine,
+  validateFlakeQuarantine,
+} from "./validate-flake-quarantine.ts";
+
+type CiMode = "docs" | "ts_only" | "ui_only" | "cache_warm" | "full";
 
 interface ChangedPath {
   readonly path: string;
   readonly symlink: boolean;
 }
 
-export function selectCiMode(event: string, changes: readonly ChangedPath[]): CiMode {
+export function selectCiMode(
+  event: string,
+  changes: readonly ChangedPath[],
+  options?: { readonly mergeQueueActive?: boolean },
+): CiMode {
+  if (event === "push" && options?.mergeQueueActive === true) return "cache_warm";
   if (event !== "pull_request" || changes.length === 0) return "full";
 
   let mode: CiMode = "docs";
@@ -83,17 +95,30 @@ function changedPaths(base = "", head = ""): ChangedPath[] {
   return parseGitChanges(diff.stdout.toString());
 }
 
+export function buildCiPlanOutputs(mode: CiMode, rawQuarantine: unknown, nowMs: number): string[] {
+  const entries = mode === "docs" ? [] : validateFlakeQuarantine(rawQuarantine, nowMs);
+  const runRootRust = mode === "full" || mode === "cache_warm";
+  return [
+    `mode=${mode}`,
+    `run_rust_checks=${runRootRust}`,
+    `run_rust_tests=${runRootRust}`,
+    `run_typescript=${mode !== "docs" && mode !== "cache_warm"}`,
+    `run_rust_ui=${runRootRust || mode === "ui_only"}`,
+    `quarantine_root_exclude=${buildNextestExcludeFilter(entries, "root")}`,
+    `quarantine_root_include=${buildNextestIncludeFilter(entries, "root")}`,
+    `quarantine_ui_exclude=${buildNextestExcludeFilter(entries, "ui-rs")}`,
+    `quarantine_ui_include=${buildNextestIncludeFilter(entries, "ui-rs")}`,
+  ];
+}
+
 if (import.meta.main) {
   const { CI_EVENT_NAME: event = "", CI_DIFF_BASE, CI_DIFF_HEAD, GITHUB_OUTPUT } = process.env;
   if (!GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
   const changes = event === "pull_request" ? changedPaths(CI_DIFF_BASE, CI_DIFF_HEAD) : [];
-  const mode = selectCiMode(event, changes);
-  const outputs = [
-    `mode=${mode}`,
-    `run_rust_checks=${mode === "full"}`,
-    `run_rust_tests=${mode === "full"}`,
-    `run_typescript=${mode !== "docs"}`,
-    `run_rust_ui=${mode === "full" || mode === "ui_only"}`,
-  ];
+  const mode = selectCiMode(event, changes, {
+    mergeQueueActive: process.env.CI_MERGE_QUEUE_ACTIVE === "true",
+  });
+  const policy = mode === "docs" ? undefined : readFlakeQuarantine();
+  const outputs = buildCiPlanOutputs(mode, policy, Date.now());
   appendFileSync(GITHUB_OUTPUT, `${outputs.join("\n")}\n`);
 }

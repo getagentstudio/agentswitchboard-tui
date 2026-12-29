@@ -4,9 +4,9 @@ The index of automated checks in this repository: what each proves, what it
 leaves to local proof, how a failure shows, and which skill owns diagnosis and
 repair. Procedures live in the skills and [REVIEW.md](REVIEW.md), not here.
 
-The `Validate changes` workflow selects a plan for every pull request and
-push to `main`. The selected jobs run in parallel on Linux. `CI Gate` checks
-the plan and all four job results, including skips.
+The `Validate changes` workflow selects a plan for every pull request,
+`merge_group` (`checks_requested`) and push to `main`. The selected jobs run
+in parallel on Linux. `CI Gate` checks the plan and all four job results, including skips.
 
 - `docs` skips all four for ordinary root Markdown and documentation assets
   under `docs/`. Policy files run review checks. Legal files always get full CI.
@@ -16,10 +16,54 @@ the plan and all four job results, including skips.
 - `ui_only` runs `typescript` and `rust-ui` for `ui-rs/` changes, optionally
   with guidance and docs. The UI job also runs the root architecture and cycle
   checks in this mode.
-- `full` runs all four on pushes, empty or unreadable diffs, and any other
-  path, including review code, tooling, shared Rust sources and vendor pins.
+- `full` runs all four for every merge group, pushes by default, empty or
+  unreadable diffs, and any other path, including review code, tooling, shared Rust sources and vendor pins.
+- `cache_warm` is restricted to pushes to `main`. Set the repository variable
+  `CI_MERGE_QUEUE_ACTIVE=true` only after the merge queue is active. Unset it
+  to restore full checks on push. The three Rust jobs retain compilation and
+  Clippy, build test targets with `mbx nextest run --no-run` and skip test
+  execution, cycle, dependency and release license checks. TypeScript skips.
+  CI Gate rejects any reduced plan for a merge group.
 
-All jobs default to `ubuntu-latest`. For same-repository PRs and pushes,
+## Flake quarantine
+
+Only a 🦁 Lead may approve an entry in [flake-quarantine.json](scripts/tooling/flake-quarantine.json).
+Record a unique ID, workspace (`root` or `ui-rs`), crate, exact test name,
+reason, approving 🦁 Lead and UTC timestamps. Every entry needs a GitHub or
+Linear tracking ticket (`issueUrl`) and a suspected root cause (`cause`, 10–300
+trimmed characters). If the cause is unknown, write `cause unknown, being looked at`.
+The addition time cannot be in the future. Expiry must follow it by at most
+14 days. Every non-docs plan rejects malformed, duplicate, future-dated or
+expired entries. Remove or fix them before retrying.
+
+The [validator](scripts/tooling/validate-flake-quarantine.ts) permits quarantine
+only for these workspace and crate pairs.
+
+| Workspace | Eligible crates |
+| --- | --- |
+| `root` | `agstui-projection`, `agstui-driving-core` |
+| `ui-rs` | `agstui-native-ui`, `agstui-opencode-transport` |
+
+A workspace mismatch fails validation. All other crates stay protected by
+default, including newly added crates, `local-peer-auth`, `agstui-launcher`
+and the daemon, broker, gateway, link, plugin, test support and architecture crates.
+
+Even in eligible crates, core safety and invariant tests must stay blocking.
+The validator matches whole test name segments regardless of case, including
+listed inflections such as `cancels`, `authenticated`, `receipts` and `persisted`.
+Protected terms cover lost messages and delivery, stop and interrupt handling,
+approvals, sign-in and authentication, security and key custody, store upgrades,
+migrations and recovery. Use the in-binary test path without the crate prefix.
+
+Each workspace excludes only validated crate and test pairs from its blocking
+suite and runs them separately with visible warnings. Feature-specific runs remain
+blocking. [CODEOWNERS](.github/CODEOWNERS) requests @ShravanSunder for
+workflows, actions, ownership, tooling and release, review and automation docs.
+Required approval depends on repository settings.
+
+## Workflow jobs
+
+All jobs default to `ubuntu-latest`. For same-repository PRs, merge groups and pushes,
 `TUI_RUST_RUNNER` overrides only `rust-tests` and `TUI_RUST_CHECKS_RUNNER`
 overrides only `rust-checks`. External fork PRs always use `ubuntu-latest`.
 
@@ -39,11 +83,11 @@ only by manual dispatch in the `production` environment, without shared caches.
 
 | Workflow and job | Trigger | Evidence and limits | Failure signal | Owning skills |
 | --- | --- | --- | --- | --- |
-| `ci.yml` · `plan` | Every PR and `main` push | Selects jobs from the PR merge-base diff, including both sides of renames. | Missing or invalid outputs fail the gate | `debug-investigation` |
-| `ci.yml` · `rust-checks` | `full` | Formatting, workspace Clippy with 34 denied lints, feature checks for `test-support`, `staged-bearer-file` and `fixture-broker`, the module-cycle ratchet and `cargo deny check`. Locked Cargo check and Clippy cover `agentstudio-link-core`, `agentstudio-gateway-core`, `agstui-projection` and `agstui-driving-core` on `aarch64-apple-ios`. Native linking and device execution remain separate. | Failing step names the file, lint, cycle or advisory | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
-| `ci.yml` · `rust-tests` | `full` | Builds default, staged and fixture gateways. Runs locked Nextest suites for the workspace (Tier 1–3 and architecture policies, including portable cores), default gateway peer refusal, link simulations, staged daemon and gateway journeys, broker fixtures and release-profile isolation. Installs `aarch64-apple-ios` for portable-core checks. | Failing build, test, policy or required test filter | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
-| `ci.yml` · `typescript` | All except `docs` | Frozen root Bun install, `bun test` for verification and tooling, and credential-free review checks with pnpm. | Failed step names the suite | `review-agentswitchboard-tui`, `sunstack-review-checks` |
-| `ci.yml` · `rust-ui` | `ui_only` and `full` | Stage OpenTUI, format, check `agstui-switchboard-plugin` independently of workspace features, verify release licenses, lint and test the native workspace, verify the tree-sitter-hcl pin and run cargo deny. | Failed build, test, pin or dependency check | `review-agentswitchboard-tui` |
+| `ci.yml` · `plan` | Every PR, merge group and `main` push | Selects jobs from the PR merge-base diff, including both sides of renames. | Missing or invalid outputs fail the gate | `debug-investigation` |
+| `ci.yml` · `rust-checks` | `full` and `cache_warm` | Both modes run formatting, workspace Clippy with 34 denied lints and feature checks for `test-support`, `staged-bearer-file` and `fixture-broker`. `full` runs the module-cycle ratchet and `cargo deny check`. `cache_warm` compiles the architecture tests without running them. Locked Cargo check and Clippy cover `agentstudio-link-core`, `agentstudio-gateway-core`, `agstui-projection` and `agstui-driving-core` on `aarch64-apple-ios`. Native linking and device execution remain separate. | Failing step names the file, lint, cycle or advisory | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
+| `ci.yml` · `rust-tests` | `full` and `cache_warm` | Builds default, staged and fixture gateways. In full mode runs locked Nextest suites for the workspace (Tier 1–3 and architecture policies, including portable cores), default gateway peer refusal, link simulations, staged daemon and gateway journeys, broker fixtures and release-profile isolation. Installs `aarch64-apple-ios` for portable-core checks. | Failing build, test, policy or required test filter | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
+| `ci.yml` · `typescript` | All except `docs` and `cache_warm` | Frozen root Bun install, quarantine validation, `bun test` for verification and tooling, and credential-free review checks with pnpm. | Failed step names the suite | `review-agentswitchboard-tui`, `sunstack-review-checks` |
+| `ci.yml` · `rust-ui` | `ui_only`, `full` and `cache_warm` | All modes stage OpenTUI, format, check `agstui-switchboard-plugin` independently of workspace features and run Clippy. `cache_warm` compiles UI tests without running them. `ui_only` and `full` run the tests, verify release licenses and the tree-sitter-hcl pin, and run cargo deny. `ui_only` also runs root architecture and cycle checks. | Failed build, test, pin or dependency check | `review-agentswitchboard-tui` |
 | `ci.yml` · `ci-gate` | Always | Requires a successful plan, consistent flags and success for every selected job. Others may succeed or skip. | Invalid plan, required skip, failure or cancellation | `debug-investigation` |
 | `release.yml` · `release` | Manual dispatch on a version tag, or on `main` with a tag input | Checks the exact tag and, for an input, ancestry on `main`. Builds, signs and verifies the macOS archive. | Failed validation, signing or archive step | `verify-agentswitchboard-tui` |
 
@@ -72,7 +116,8 @@ Cargo test or run executable before launch.
 | Bless a shrunk cycle baseline | `ARCHITECTURE_BLESS=1 cargo gc nextest run -p workspace-architecture-check --run-ignored only` | Rewrites `architecture/module-cycle-baseline.json`; refuses growth |
 | Dependency policy | `cargo deny check` | Advisories, licenses, bans, sources |
 | Workflow lint | `actionlint .github/workflows/ci.yml` and separately `actionlint .github/workflows/release.yml` | CI must exit 0. Compare release diagnostics with the merge base and require zero new findings. |
-| Workflow tests | `bun test scripts/tooling/select-ci-plan.test.ts scripts/tooling/ci-workflow.test.ts` | Path classification, job routing, gate outcomes, dispatch guards and release tag propagation |
+| Quarantine validation | `bun run scripts/tooling/validate-flake-quarantine.ts` | Checks schema, uniqueness and expiry. Use `--print-filter root` or `--print-include-filter ui-rs` to inspect Nextest filters. |
+| Workflow tests | `bun test scripts/tooling/select-ci-plan.test.ts scripts/tooling/ci-workflow.test.ts scripts/tooling/validate-flake-quarantine.test.ts` | Path classification, job routing, gate outcomes, dispatch guards and release tag propagation |
 | TypeScript tests | `bun test` | Tooling and verification-apparatus tests |
 | Review checks (judged R001–R003) | `node review/src/review-checks.ts --base <rev> --head <rev>` after `pnpm --dir review install --frozen-lockfile` | Nudges only; needs `OPENROUTER_API_KEY` for judged pieces |
 | Review apparatus | `pnpm --dir review run check`, `lint`, `format:check`, `test` | The runner itself, credential-free |
