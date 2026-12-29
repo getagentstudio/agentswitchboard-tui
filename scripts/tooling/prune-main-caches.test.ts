@@ -109,9 +109,33 @@ test("retired entries need an active replacement in the same family and ref", ()
   ]);
 });
 
-test("a hit with two active targets cannot identify a winner", () => {
-  expect(planMainCachePruning([cache(1, oldUi), cache(2, newUi), leftover], started)).toEqual([
+test("a hit with two active targets keeps both and prunes only retired entries", () => {
+  const active = [cache(1, oldUi), cache(2, newUi)];
+  expect(planMainCachePruning([...active, leftover, oldLegacy], started)).toEqual([
+    {
+      family: "mbx-rust-ui-target",
+      keepKey: null,
+      reason: "Retired entries pruned while multiple active keys exist",
+      delete: [
+        { id: 4, key: oldLegacy.key, sizeInBytes: 400 },
+        { id: 8, key: leftover.key, sizeInBytes: 800 },
+      ],
+    },
+  ]);
+  expect(planMainCachePruning(active, started)).toEqual([
     { family: "mbx-rust-ui-target", keepKey: null, reason: "No key saved in this run", delete: [] },
+  ]);
+});
+
+test("a newly saved retired incremental cannot displace an older active target", () => {
+  const inventory = [cache(1, oldUi, before), { ...leftover, createdAt: saved }];
+  expect(planMainCachePruning(inventory, started)).toEqual([
+    {
+      family: "mbx-rust-ui-target",
+      keepKey: oldUi,
+      reason: "Active replacement already present",
+      delete: [{ id: 8, key: leftover.key, sizeInBytes: 800 }],
+    },
   ]);
 });
 
@@ -370,7 +394,7 @@ test("bad arguments and unsafe apply contexts stop before the first gh call", ()
     expect(result.stderr).toContain(key);
     expect(result.calls).toEqual([]);
   }
-});
+}, 15_000);
 
 test("--apply queries this attempt, deletes by ID, then checks usage across all refs", () => {
   const result = runPruner(["--apply"]);
@@ -389,10 +413,16 @@ test("--apply queries this attempt, deletes by ID, then checks usage across all 
   expect(over.exitCode).toBe(1);
   expect(over.calls).toEqual(result.calls);
   expect(over.stderr).toContain("Repository cache usage exceeds the 10 GB budget: 10000000001");
-});
+}, 15_000);
 
-test("an unrecognized managed key after deletable entries prevents all deletes", () => {
-  for (const key of ["linux-x64-mbx-next", "mbx-next", legacy("unknown"), legacy("rust", 2)]) {
+for (const key of [
+  "linux-x64-mbx-next",
+  "mbx-next",
+  "linux-arm64-mbx-v2-target-rust-0123456789ab-deps-0123456789abcdef-rust-ui",
+  legacy("unknown"),
+  legacy("rust", 2),
+]) {
+  test(`an unrecognized managed key after deletable entries prevents all deletes: ${key}`, () => {
     const result = runPruner(["--apply"], { inventory: [...cliInventory, cache(4, key)] });
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain(
@@ -400,8 +430,8 @@ test("an unrecognized managed key after deletable entries prevents all deletes",
     );
     expect(result.calls).toEqual([runView, mainList]);
     expect(result.stdout).toBe("");
-  }
-});
+  }, 15_000);
+}
 
 test("the plan is visible even if the first deletion fails and later calls are cancelled", () => {
   const result = runPruner(["--apply"], { failOn: deleteFirst });

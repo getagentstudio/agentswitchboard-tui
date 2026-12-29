@@ -72,8 +72,7 @@ export function classifyMainCacheKey(key: string): ClassifiedCacheKey | null {
     return { family: `mbx-${job}-${kind}`, retired: payload?.startsWith("incremental") ?? false };
   }
   if (compilerPattern.test(key)) return { family: "mbx-compiler-pages", retired: true };
-  if (key.startsWith("linux-x64-mbx-") || key.startsWith("mbx-"))
-    throw new Error(`Unexpected mbx cache key: ${key}`);
+  if (/(?:^|-)mbx-/u.test(key)) throw new Error(`Unexpected mbx cache key: ${key}`);
 
   const legacy = legacyPattern.exec(key);
   if (legacy) {
@@ -133,10 +132,18 @@ function planFamily(
   if (!active.length)
     return { family, keepKey: null, reason: "No active replacement available", delete: [] };
 
-  // A hit can complete an interrupted migration only if the surviving key is unambiguous.
-  const replacement = activeKeys.size === 1 && active.length < entries.length;
-  if (!saved.size && !replacement)
-    return { family, keepKey: null, reason: "No key saved in this run", delete: [] };
+  if (!saved.size) {
+    if (active.length === entries.length)
+      return { family, keepKey: null, reason: "No key saved in this run", delete: [] };
+    if (activeKeys.size > 1) {
+      return {
+        family,
+        keepKey: null,
+        reason: "Retired entries pruned while multiple active keys exist",
+        delete: entries.filter((entry) => entry.retired).map(plannedDeletion),
+      };
+    }
+  }
 
   const [keepKey] = saved.size ? saved : activeKeys;
   if (!keepKey) throw new Error(`Missing replacement key for ${family}`);

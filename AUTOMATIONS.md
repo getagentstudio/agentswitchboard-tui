@@ -74,15 +74,18 @@ finish saving its caches.
 
 CI sets `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`.
 `MBX_RESTORE_HARDLINK=0` and `MBX_STORE_HARDLINK=0` disable hardlinks on
-restore and save. Each Rust job uses its own GitHub cache through `mbx` with
+restore and save. Each Rust job uses its own cache through `mbx` with
 `cache-generation: v2`, `incremental: "false"` and `compiler-warm: "false"`.
 Only successful Rust jobs on pushes to `main` can save Rust caches. The
 gateway variants live in `$RUNNER_TEMP` outside the cached build tree.
 
 On pushes to `main`, once the plan and all three Rust jobs succeed,
 `prune-caches` deletes superseded caches on `refs/heads/main` and checks the
-10 GB repository budget across all refs. PR caches count toward the budget
-and remain untouched. CI Gate does not wait for pruning.
+10 GB repository budget across all refs in GitHub's Actions cache store.
+PR caches count toward the budget and remain untouched. The job neither
+prunes nor counts caches stored outside GitHub by third-party runners,
+such as a Blacksmith runner selected through `TUI_RUST_RUNNER`.
+CI Gate does not wait for pruning.
 
 Signed Apple Silicon journeys still require local proof through
 `verify-agentswitchboard-tui`. The separate macOS release workflow runs
@@ -96,7 +99,7 @@ only by manual dispatch in the `production` environment, without shared caches.
 | `ci.yml` · `typescript` | All except `docs` and `cache_warm` | Frozen root Bun install, quarantine validation, `bun test` for verification and tooling, and credential-free review checks with pnpm. | Failed step names the suite | `review-agentswitchboard-tui`, `sunstack-review-checks` |
 | `ci.yml` · `rust-ui` | `ui_only`, `full` and `cache_warm` | All modes stage OpenTUI, format, check `agstui-switchboard-plugin` independently of workspace features and run Clippy. `cache_warm` compiles UI tests without running them. `ui_only` and `full` run the tests, verify release licenses and the tree-sitter-hcl pin, and run cargo deny. `ui_only` also runs root architecture and cycle checks. | Failed build, test, pin or dependency check | `review-agentswitchboard-tui` |
 | `ci.yml` · `ci-gate` | Always | Requires a successful plan, consistent flags and success for every selected job. Others may succeed or skip. | Invalid plan, required skip, failure or cancellation | `debug-investigation` |
-| `ci.yml` · `prune-caches` | Push to `main` after Rust cache writers succeed | Logs the plan before deleting superseded main caches by ID, then checks repository usage. | Invalid inventory, ambiguous saves, GitHub CLI failure or usage above 10 GB | `debug-investigation` |
+| `ci.yml` · `prune-caches` | Push to `main` after Rust cache writers succeed | Logs the plan before deleting superseded main caches by ID, then checks usage across all refs. Both operations cover only GitHub's Actions cache store. | Invalid inventory, ambiguous saves, GitHub CLI failure or usage above 10 GB | `debug-investigation` |
 | `release.yml` · `release` | Manual dispatch on a version tag, or on `main` with a tag input | Checks the exact tag and, for an input, ancestry on `main`. Builds, signs and verifies the macOS archive. | Failed validation, signing or archive step | `verify-agentswitchboard-tui` |
 
 ## Local commands
