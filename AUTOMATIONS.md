@@ -4,37 +4,46 @@ The index of automated checks in this repository: what each proves, what it
 leaves to local proof, how a failure shows, and which skill owns diagnosis and
 repair. Procedures live in the skills and [REVIEW.md](REVIEW.md), not here.
 
-The `Validate changes` workflow in `.github/workflows/ci.yml` runs all four
-jobs in parallel on every pull request and every push to `main`: `rust-checks`,
-`rust-tests`, `typescript` and `rust-ui`. All jobs run on Linux. Signed Apple
-Silicon builds, compiled TUI journeys and other checks that require the
-Developer ID need local proof through `verify-agentswitchboard-tui`.
+The `Validate changes` workflow selects a plan for every pull request and
+push to `main`. The selected jobs run in parallel on Linux. `CI Gate` checks
+the plan and all four job results, including skips.
 
-All jobs default to GitHub Free `ubuntu-latest`. To speed up `boring-sys` and
-other Rust builds, set the repository or organization variable `TUI_RUST_RUNNER`
-to `blacksmith-4vcpu-ubuntu-2404` or `blacksmith-8vcpu-ubuntu-2404` on
-Blacksmith Free. Both Rust jobs use `vars.TUI_RUST_RUNNER` for
-same-repository PRs and pushes to `main`. External fork PRs, `typescript` and
-`rust-ui` always use `ubuntu-latest`. Clear the variable to restore the default.
+- `docs` skips all four for root Markdown and documentation assets under
+  `docs/`. Legal files always get full CI.
+- `ts_only` runs `typescript` for skill guidance and links, optionally with docs.
+- `ui_only` runs `typescript` and `rust-ui` for `ui-rs/` changes, optionally
+  with guidance and docs. The UI job also runs the root architecture and cycle
+  checks in this mode.
+- `full` runs all four on pushes, empty or unreadable diffs, and any other
+  path, including review code, tooling, shared Rust sources and vendor pins.
+
+All jobs default to `ubuntu-latest`. For same-repository PRs and pushes,
+`TUI_RUST_RUNNER` overrides only `rust-tests` and `TUI_RUST_CHECKS_RUNNER`
+overrides only `rust-checks`. External fork PRs always use `ubuntu-latest`.
 
 The `ci-${{ github.ref }}` concurrency group uses
 `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`. New PR runs
 cancel older runs for the same PR. A push to `main` lets the running workflow
 finish saving its caches.
 
-CI sets `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and
-`CARGO_INCREMENTAL=0` to reduce build output. Each Rust cache has one writer,
-which saves only on successful pushes to `main`. `rust-checks` saves `ci-rust`
-and `rust-tests` saves `ci-rust-tests`. The separate test cache lets PRs reuse
-dependencies compiled for test binaries. The `typescript` Bun setup step
-disables caching.
+CI sets `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`. Each
+Rust job uses its own GitHub cache through `mbx`. Only successful pushes to
+`main` can save Rust caches. The gateway variants live in `$RUNNER_TEMP`
+outside the cached build tree.
+
+Signed Apple Silicon journeys still require local proof through
+`verify-agentswitchboard-tui`. The separate macOS release workflow runs
+only by manual dispatch in the `production` environment, without shared caches.
 
 | Workflow and job | Trigger | Evidence and limits | Failure signal | Owning skills |
 | --- | --- | --- | --- | --- |
-| `ci.yml` · `rust-checks` | Every PR and `main` push | Formatting, workspace Clippy with 34 denied lints, feature checks for `test-support`, `staged-bearer-file` and `fixture-broker`, the module-cycle ratchet and `cargo deny check`. Locked Cargo check and Clippy cover `agentstudio-link-core`, `agentstudio-gateway-core`, `agstui-projection` and `agstui-driving-core` on `aarch64-apple-ios`. Native linking and device execution remain separate. | Failing step names the file, lint, cycle or advisory | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
-| `ci.yml` · `rust-tests` | Every PR and `main` push | Builds default, staged and fixture gateways. Runs locked Nextest suites for the workspace (Tier 1–3 and architecture policies, including portable cores), default gateway peer refusal, link simulations, staged daemon and gateway journeys, broker fixtures and release-profile isolation. Installs `aarch64-apple-ios` for portable-core checks. | Failing build, test, policy or required test filter | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
-| `ci.yml` · `typescript` | Every PR and `main` push | Frozen root Bun install, `bun test` for verification and tooling, and credential-free review checks with pnpm. | Failed step names the suite | `review-agentswitchboard-tui`, `sunstack-review-checks` |
-| `ci.yml` · `rust-ui` | Every PR and `main` push | Stage OpenTUI, format, check the plugin independently, verify release licenses, lint and test the native workspace, verify the tree-sitter-hcl pin and run cargo deny. | Failed build, test, pin or dependency check | `review-agentswitchboard-tui` |
+| `ci.yml` · `plan` | Every PR and `main` push | Selects jobs from the PR merge-base diff, including both sides of renames. | Missing or invalid outputs fail the gate | `debug-investigation` |
+| `ci.yml` · `rust-checks` | `full` | Formatting, workspace Clippy with 34 denied lints, feature checks for `test-support`, `staged-bearer-file` and `fixture-broker`, the module-cycle ratchet and `cargo deny check`. Locked Cargo check and Clippy cover `agentstudio-link-core`, `agentstudio-gateway-core`, `agstui-projection` and `agstui-driving-core` on `aarch64-apple-ios`. Native linking and device execution remain separate. | Failing step names the file, lint, cycle or advisory | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
+| `ci.yml` · `rust-tests` | `full` | Builds default, staged and fixture gateways. Runs locked Nextest suites for the workspace (Tier 1–3 and architecture policies, including portable cores), default gateway peer refusal, link simulations, staged daemon and gateway journeys, broker fixtures and release-profile isolation. Installs `aarch64-apple-ios` for portable-core checks. | Failing build, test, policy or required test filter | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
+| `ci.yml` · `typescript` | All except `docs` | Frozen root Bun install, `bun test` for verification and tooling, and credential-free review checks with pnpm. | Failed step names the suite | `review-agentswitchboard-tui`, `sunstack-review-checks` |
+| `ci.yml` · `rust-ui` | `ui_only` and `full` | Stage OpenTUI, format, verify release licenses, lint and test the native workspace, verify the tree-sitter-hcl pin and run cargo deny. | Failed build, test, pin or dependency check | `review-agentswitchboard-tui` |
+| `ci.yml` · `ci-gate` | Always | Requires a successful plan, consistent flags and success for every selected job. Others may succeed or skip. | Invalid plan, required skip, failure or cancellation | `debug-investigation` |
+| `release.yml` · `release` | Manual dispatch on a version tag, or on `main` with a tag input | Checks the exact tag and, for an input, ancestry on `main`. Builds, signs and verifies the macOS archive. | Failed validation, signing or archive step | `verify-agentswitchboard-tui` |
 
 ## Local commands
 
@@ -60,6 +69,7 @@ Cargo test or run executable before launch.
 | Module-cycle ratchet | `cargo gc nextest run -p workspace-architecture-check --run-ignored only` | No new or grown module cycle (needs cargo-modules 0.28.0) |
 | Bless a shrunk cycle baseline | `ARCHITECTURE_BLESS=1 cargo gc nextest run -p workspace-architecture-check --run-ignored only` | Rewrites `architecture/module-cycle-baseline.json`; refuses growth |
 | Dependency policy | `cargo deny check` | Advisories, licenses, bans, sources |
+| Workflow checks | `actionlint .github/workflows/ci.yml .github/workflows/release.yml` and `bun test scripts/tooling/select-ci-plan.test.ts scripts/tooling/ci-workflow.test.ts` | Workflow syntax, path classification, job routing, gate outcomes and dispatch guards |
 | TypeScript tests | `bun test` | Tooling and verification-apparatus tests |
 | Review checks (judged R001–R003) | `node review/src/review-checks.ts --base <rev> --head <rev>` after `pnpm --dir review install --frozen-lockfile` | Nudges only; needs `OPENROUTER_API_KEY` for judged pieces |
 | Review apparatus | `pnpm --dir review run check`, `lint`, `format:check`, `test` | The runner itself, credential-free |
