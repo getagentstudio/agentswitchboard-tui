@@ -367,6 +367,7 @@ fn startup_mixed_requests_mount_the_question_at_phone_width() {
                     && ui.keymap.mode() == opencode_tui::routes::session::form::FORM_MODE
                 {
                     assert_eq!(ui.data.read(|state| state.forms(SESSION, None).len()), 1);
+                    assert!(!frame.text().contains("asks:"), "{}", frame.text());
                     mounted.set(true);
                     cx.quit();
                 }

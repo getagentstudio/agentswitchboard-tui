@@ -196,28 +196,3 @@ async fn two_windows_each_retry_on_their_own_connection() {
     })
     .await;
 }
-
-#[tokio::test]
-async fn rotated_feed_epoch_renews_on_the_first_denied_page_without_waiting_for_expiry() {
-    use super::super::loopback_ticket_desk::fixture_id;
-    use agentstudio_link_core::AuthorityFeedEpoch;
-    on_two_macs([LONG, LONG], async |scene| {
-        let mac = &scene.macs[1];
-        let prior = mac.authority.fence().feed_epoch;
-        mac.authority.update_fence(|fence| fence.feed_epoch = None);
-        scene.clock.advance(seconds(1));
-        let replacement = AuthorityFeedEpoch::new(fixture_id(41)).unwrap();
-        assert_ne!(prior, Some(replacement));
-        mac.authority
-            .update_fence(|fence| fence.feed_epoch = Some(replacement));
-        assert_ne!(scene.page(1).await, (200, json!("ok")));
-        scene
-            .read_until(1, |reply| reply == &(200, json!("ok")))
-            .await;
-        assert_eq!(mac.daemon.stats().tickets_accepted, 2);
-        assert_eq!(mac.desk.issued_after(), [seconds(0), seconds(1)]);
-        assert_eq!(scene.macs[0].desk.issued_after(), [seconds(0)]);
-        scene.assert_serves(1).await;
-    })
-    .await;
-}

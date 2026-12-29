@@ -26,11 +26,14 @@ fn failures_wake_only_the_admitted_link_and_bursts_are_bounded() {
                 reason: agentstudio_link_wire::PageRefusalReason::NotAdmitted,
             },
         },
-        refusal(id),
     ] {
         wake.observe(id, &signal);
+        assert!(rx.try_recv().is_err());
+    }
+    for _ in 0..2 {
+        wake.observe(id, &refusal(id));
         rx.try_recv().unwrap();
-        wake.observe(id, &signal);
+        wake.observe(id, &refusal(id));
         assert!(rx.try_recv().is_err());
         clock.advance(super::super::person_link_ticket_refresh::RETRY_AFTER);
     }

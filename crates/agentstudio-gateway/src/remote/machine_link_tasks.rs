@@ -374,23 +374,15 @@ struct RefreshWake {
 }
 impl RefreshWake {
     fn observe(&mut self, connection: ConnectionNumber, output: &GatewayOutput) {
-        use agentstudio_link_wire::{FollowEnd, PageEnd, PageRefusalReason, TicketRefusalReason};
-        let refused = match output {
-            GatewayOutput::FollowEnded(FollowEnd::Stop | FollowEnd::NotAdmitted)
-            | GatewayOutput::PageEnded {
-                end:
-                    PageEnd::Refused {
-                        reason: PageRefusalReason::NotAdmitted,
-                    },
-                ..
-            } => true,
-            GatewayOutput::WorkspaceTicketRefused {
-                connection: current,
-                reason: TicketRefusalReason::AuthorityUnavailable,
-            } => *current == connection,
-            _ => false,
+        // A session refusal can mean scope loss or revocation, not a stale ticket.
+        let GatewayOutput::WorkspaceTicketRefused {
+            connection: current,
+            reason: agentstudio_link_wire::TicketRefusalReason::AuthorityUnavailable,
+        } = output
+        else {
+            return;
         };
-        if !refused {
+        if *current != connection {
             return;
         }
         let now = self.clock.now();

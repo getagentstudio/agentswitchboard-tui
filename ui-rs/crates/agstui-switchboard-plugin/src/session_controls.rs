@@ -12,72 +12,10 @@ use opencode_plugin_abi::{
     interact::Handled, task::Cx,
 };
 
-const WAITING: &str = "switchboard.waiting_prompts";
-const SEND: &str = "switchboard.queue_send_now";
-const DELETE: &str = "switchboard.queue_delete";
-const PULL: &str = "switchboard.queue_pull_back";
-const RESUME: &str = "switchboard.queue_resume";
-const RENAME: &str = "switchboard.rename";
-const FORK: &str = "switchboard.btw";
-const REWIND: &str = "switchboard.rewind";
-const REOPEN: &str = "switchboard.reopen";
-const CLOSE: &str = "switchboard.close";
-const ARCHIVE: &str = "switchboard.archive";
-const COMMANDS: [(&str, &str); 11] = [
-    (WAITING, "Waiting prompts"),
-    (REOPEN, "Open chat again"),
-    (REWIND, "Undo Switchboard message"),
-    (SEND, "Send now"),
-    (DELETE, "Delete queued prompt"),
-    (PULL, "Take back"),
-    (RESUME, "Resume queue"),
-    (RENAME, "Rename Switchboard session"),
-    (FORK, "Ask a question in a new chat (/btw)"),
-    (CLOSE, "Close chat"),
-    (ARCHIVE, "Archive chat"),
-];
-
-fn sendable(entry: &WaitingPromptSummary) -> bool {
-    use agentstudio_gateway_contract::observation_records::WaitingPromptState as S;
-    matches!(entry.state, S::Queued | S::Paused)
-}
-fn registered(name: &str) -> bool {
-    use agstui_driving_core::client_capability::{Answer, Capability};
-    name != FORK || matches!(Capability::SideChat.declaration(), Answer::Served(_))
-}
-fn enabled(active: &ActiveSession, name: &str) -> bool {
-    match name {
-        REOPEN => active.closed && !active.archived,
-        CLOSE => !active.closed && !active.archived,
-        RENAME | FORK | REWIND | ARCHIVE => registered(name) && !active.archived,
-        WAITING => active.has_waiting_prompts(),
-        SEND => active.waiting_prompts.iter().any(sendable),
-        RESUME => {
-            !active.waiting_prompts.is_empty()
-                && matches!(
-                    active.queue_paused,
-                    Some(
-                        QueuePauseReason::Restart
-                            | QueuePauseReason::UserInterrupt
-                            | QueuePauseReason::Unspecified
-                    )
-                )
-        }
-        _ => !active.waiting_prompts.is_empty(),
-    }
-}
-
-fn command_states(active: Option<&ActiveSession>) -> [bool; COMMANDS.len()] {
-    COMMANDS.map(|(name, _)| active.is_some_and(|session| enabled(session, name)))
-}
-
-#[derive(Default)]
-pub(crate) struct PublishedControls([bool; COMMANDS.len()]);
-impl PublishedControls {
-    pub(crate) fn matches(&self, active: &ActiveSession) -> bool {
-        self.0 == command_states(Some(active))
-    }
-}
+use crate::plugin_state::control_state::{
+    ARCHIVE, CLOSE, COMMANDS, DELETE, FORK, PULL, PublishedControls, RENAME, REOPEN, RESUME,
+    REWIND, SEND, WAITING, command_states, enabled, registered, sendable,
+};
 fn update(host: &dyn Host, handle: &PluginHandle) {
     let states = command_states(handle.state().snapshot().active.as_ref());
     for ((name, _), available) in COMMANDS.into_iter().zip(states) {

@@ -113,7 +113,24 @@ fn connection_then_approval_then_hold_then_queue_then_closed_share_one_row() {
             "{}",
             row()
         );
-        edit(|a| a.approvals = None);
+        fixture.screen.lock().unwrap().send_block = None;
+        edit(|a| a.unreadable_waiting = None);
+        assert!(matches!(
+            session(
+                fixture.handle.state(),
+                &TestRead,
+                None,
+                width,
+                &mut Delay::default(),
+                true
+            ),
+            Render::Hide
+        ));
+        fixture.screen.lock().unwrap().send_block = Some("Not sent.");
+        edit(|a| {
+            a.approvals = None;
+            a.unreadable_waiting = std::num::NonZeroU32::new(1);
+        });
         assert_eq!(row(), "Not sent.");
         fixture.screen.lock().unwrap().send_block = None;
         assert_eq!(row(), "1 waiting prompt can't be read");
@@ -131,4 +148,26 @@ fn connection_then_approval_then_hold_then_queue_then_closed_share_one_row() {
         assert_eq!(row(), "Chat archived. Read-only.");
         assert_eq!(paint(&fixture, width, "home.footer"), "");
     }
+}
+
+#[test]
+fn router_outage_escalates_after_thirty_seconds_until_relay_closure() {
+    let mut chat = active();
+    chat.connection.lose(0, LossCause::Router);
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(chat),
+        ..Default::default()
+    });
+    let row = || paint(&fixture, 48, "session.composer.top");
+    for (at, expected) in [
+        (0, LOST),
+        (30000, LOST),
+        (30001, "Router unreachable. Retrying…"),
+    ] {
+        fixture.now.store(at, Ordering::SeqCst);
+        assert_eq!(row(), expected);
+    }
+    fixture.screen.lock().unwrap().closed_relay_at_ms = Some(30002);
+    assert_eq!(row(), CLOSED);
+    assert_eq!(paint(&fixture, 48, "home.footer"), CLOSED);
 }

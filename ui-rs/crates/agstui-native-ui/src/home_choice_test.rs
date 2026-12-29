@@ -318,3 +318,56 @@ fn autocomplete_prefix_enter_and_nonselected_tap_open_models() {
         );
     }
 }
+
+#[test]
+fn mode_alias_opens_agents_instead_of_models() {
+    for word in ["/mode", "/agents"] {
+        shell_at(
+            peer(Order::Explicit),
+            Route::Home,
+            move |ui, source, _, _| {
+                let window = ui.weak();
+                let mut phase = 0;
+                ui.app.on_headless_frame(move |cx, frame| {
+                    let ui = window.upgrade().unwrap();
+                    let screen = frame.text();
+                    assert!(!screen.contains("Search models"), "{screen}");
+                    match phase {
+                        0 if ui.dialogs.is_open() => {
+                            phase = 1;
+                            cx.app().defer(move |_| ui.dialogs.clear());
+                        }
+                        1 if !ui.dialogs.is_open()
+                            && ui.local.catalog_ready()
+                            && source.start_folder().is_some()
+                            && screen.contains("/demo")
+                            && screen.contains("Claude · Auto")
+                            && ui.textarea.borrow().as_ref().is_some_and(|area| {
+                                ui.app.focused().is_some_and(|focus| focus.is(area))
+                            }) =>
+                        {
+                            assert!(crate::command_access::local_words(&ui).contains("mode"));
+                            phase = 2;
+                            cx.app().defer(move |cx| type_text(cx.app(), word));
+                        }
+                        2 if screen.contains(word)
+                            && ui
+                                .textarea
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|area| area.text() == word) =>
+                        {
+                            phase = 3;
+                            cx.app().defer(move |cx| {
+                                cx.app()
+                                    .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
+                            });
+                        }
+                        3 if screen.contains("Search agents") => cx.quit(),
+                        _ => {}
+                    }
+                });
+            },
+        );
+    }
+}

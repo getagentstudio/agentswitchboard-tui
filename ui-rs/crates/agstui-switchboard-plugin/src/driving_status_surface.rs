@@ -26,8 +26,8 @@ const COMMANDS: [(&str, &str); 5] = [
 
 #[path = "command_status.rs"]
 mod command_status;
-use command_status::{command_label, pending, pollable};
-pub(crate) use command_status::{stop_failed, stop_reason};
+use crate::plugin_state::command_lifecycle::{pending, pollable};
+use command_status::command_label;
 #[path = "pull_back_receipts.rs"]
 mod pull_back_receipts;
 pub(crate) use pull_back_receipts::{
