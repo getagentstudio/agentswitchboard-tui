@@ -147,7 +147,7 @@ fn exercise_navigation(case: Case) {
                     && source.home_offers_agent("Claude · Plan") == Some(true) =>
                 {
                     if case == Case::Carry {
-                        assert_eq!(ui.local.agent().unwrap().id.as_str(), "Claude · Plan");
+                        assert_eq!(ui.local.agent().unwrap().id.as_str(), "Claude · Auto");
                     } else {
                         assert_eq!(ui.local.agent().unwrap().id, *picked.as_ref().unwrap());
                     }
@@ -376,6 +376,9 @@ fn choices_refusal_does_not_revoke_the_attached_session() {
 fn no_cycle_keeps_the_carried_agent_when_options_arrive() {
     exercise_navigation(Case::Carry);
 }
+
+#[path = "home_start_mode_test.rs"]
+mod home_start_mode;
 
 #[test]
 fn home_refuses_reserved_words_before_creation() {

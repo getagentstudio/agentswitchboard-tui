@@ -61,12 +61,12 @@ fn run(case: Case) {
         no_approvals: true,
         home: Some(StartPeer {
             order: match case {
-                Case::LateAgent => Order::CarryAgent,
-                Case::MissingAgent
+                Case::MissingAgent => Order::MissingAgent,
+                Case::LateAgent
                 | Case::New
                 | Case::Clear
                 | Case::PaletteNew
-                | Case::PaletteClear => Order::MissingAgent,
+                | Case::PaletteClear => Order::CarryAgent,
                 Case::Mac | Case::MacOnly => Order::OtherMac,
                 Case::Workspace | Case::WorkspaceOnly => Order::OtherWorkspace,
                 _ => Order::Late,
@@ -179,11 +179,7 @@ fn run(case: Case) {
                     && ui
                         .local
                         .models(|ms| ms.iter().any(|model| model.id == "default"))
-                    && screen.contains(if case == Case::LateAgent {
-                        "Claude · Plan"
-                    } else {
-                        "Claude · Auto"
-                    }) =>
+                    && screen.contains("Claude · Auto") =>
                 {
                     let tabs = ui.tabs.tabs(&ui);
                     assert!(tabs.iter().any(|tab| tab.session_id == FIRST));

@@ -143,13 +143,13 @@ impl StartPeer {
                 if self.order == Order::WithoutOpus {
                     agents[0]["models"] = json!([{"id":"sonnet","name":"Sonnet","efforts":[]}]);
                 }
-                if self.order == Order::Explicit {
+                if matches!(self.order, Order::Explicit | Order::Decline) {
                     agents[0]["modes"] = json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"},{"id":"bypassPermissions","name":"Bypass Permissions"}]);
                     agents[0]["models"][1]["efforts"] = json!(["low", "high"]);
                 }
                 if self.order == Order::CarryAgent {
-                    agents[0]["modes"] =
-                        json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}]);
+                    agents[0]["modes"] = json!([{"id":"code","name":"Code"},{"id":"auto","name":"Auto"},{"id":"plan","name":"Plan"}]);
+                    agents.push(json!({"agentProgram":"antigravity","endpoint":endpoint,"modes":[{"id":"plan","name":"Plan"}],"models":[],"catalogue":"lastSeen"}));
                 }
                 if self.order == Order::CycleAgent {
                     agents[0]["modes"] = json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"},{"id":"ask","name":"Ask"}]);

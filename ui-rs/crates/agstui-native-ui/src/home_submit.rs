@@ -14,7 +14,7 @@ struct Pending {
     target: Option<HomeTarget>,
 }
 struct CarriedAgent {
-    id: String,
+    provider: String,
     target: Option<HomeTarget>,
 }
 struct HomeSend {
@@ -28,50 +28,9 @@ struct HomeSend {
 }
 type Hold = Rc<HomeSend>;
 
-// A refresh can still expose the previous session's rows. Wait for
-// Home's own list and require the host to have published the same agent.
-fn apply_home_agent(ui: &Tui, source: &SwitchboardTransport, hold: &HomeSend) {
-    if !matches!(&*ui.route(), Route::Home) || !source.home_is_current() {
-        return;
-    }
-    let Some(agent) = hold.agent.take() else {
-        return;
-    };
-    // A list refresh temporarily hides the destination. Wait for its
-    // answer rather than treating a missing snapshot as a user choice.
-    let target = source.home_target();
-    if target.is_none() && source.prompt_loss_reason(None).is_none() {
-        hold.agent.replace(Some(agent));
-        return;
-    }
-    if agent
-        .target
-        .as_ref()
-        .zip(target.as_ref())
-        .is_some_and(|(before, now)| !before.permits(now))
-    {
-        return;
-    }
-    match source.home_offers_agent(&agent.id) {
-        Some(false) => {}
-        Some(true)
-            if ui
-                .local
-                .agents()
-                .iter()
-                .any(|row| row.id.as_str() == agent.id) =>
-        {
-            ui.local.set_agent(&agent.id);
-        }
-        _ => {
-            hold.agent.replace(Some(agent));
-        }
-    }
-}
-
 #[path = "home_program.rs"]
 mod home_program;
-use home_program::{RejectedChoice, guard_program};
+use home_program::{RejectedChoice, apply_home_agent, guard_program};
 
 struct ShownChoice {
     agent: String,
@@ -239,7 +198,7 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     let pending = Rc::new(Pending {
         wait: crate::prompt_wait::PromptWait::begin(ui, source, &hold.handle, text),
         target: source.home_target(),
-        shown: ShownChoice::capture(ui, source),
+        shown: ShownChoice::capture(ui, source).filter(|_| hold.agent.borrow().is_none()),
     });
     hold.pending.replace(Some(pending.clone()));
     read_choices(ui, source, hold, pending, source.home_list_deadline());
@@ -422,9 +381,22 @@ pub(super) fn install(
     });
     let window = tui.weak();
     let cancel = hold.clone();
+    let was_home = Cell::new(matches!(*tui.route(), Route::Home));
     let leave = tui.keymap.keymap().on_state(move || {
         let Some(ui) = window.upgrade() else { return };
-        if !matches!(*ui.route(), Route::Home) || ui.dialogs.is_open() {
+        let home = matches!(*ui.route(), Route::Home);
+        if !was_home.replace(home)
+            && home
+            && let Some(model) = ui.local.agent().and_then(|row| row.model)
+        {
+            // A refused provisional chat can return without session.new.
+            cancel.agent.replace(Some(CarriedAgent {
+                provider: model.provider_id.0,
+                target: cancel.source.home_target(),
+            }));
+            apply_home_agent(&ui, &cancel.source, &cancel);
+        }
+        if !home || ui.dialogs.is_open() {
             cancel.end(Some(&ui), HomeEnd::Refused(INTERRUPTED.into()));
             cancel.agent.take();
             cancel.rejected.take();
@@ -578,9 +550,9 @@ pub(super) fn install(
         let action = Command::new(command, move |_| {
             if let Some(ui) = window.upgrade() {
                 carry.agent.take();
-                if let Some(id) = crate::host_commands::new_session(&ui, close, &home) {
+                if let Some(provider) = crate::host_commands::new_session(&ui, close, &home) {
                     carry.agent.replace(Some(CarriedAgent {
-                        id,
+                        provider,
                         target: home.home_target(),
                     }));
                     apply_home_agent(&ui, &home, &carry);

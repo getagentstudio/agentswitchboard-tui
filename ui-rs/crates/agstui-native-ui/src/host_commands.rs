@@ -117,7 +117,7 @@ pub(super) fn new_session(
     }
     location::navigate_home(ui, Some(home.record_home(at)));
     ui.dialogs.clear();
-    agent.map(|agent| agent.id.0)
+    agent?.model.map(|model| model.provider_id.0)
 }
 
 // A plugin command binding adds an untitled command of the same name.

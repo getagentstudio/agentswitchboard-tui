@@ -9,6 +9,26 @@ use agentstudio_gateway_contract::session_commands_ext_wire::client::{
 };
 use serde_json::{Value, json};
 
+const NEW_CHAT_START_MODE: &str = "auto";
+
+impl crate::SwitchboardTransport {
+    // Resolve against Home's answer, even if the host still shows the old chat's list.
+    pub fn home_start_agent(&self, provider: &str) -> Option<String> {
+        let state = self.lock();
+        let options = state.selection.home.as_ref()?.result.get()?.as_ref().ok()?;
+        let available = options
+            .agents
+            .iter()
+            .filter(|a| a.agent_program != AgentProgram::Codex);
+        let agent = available.min_by_key(|a| program(a.agent_program).0 != provider)?;
+        Some(agent_label(
+            agent.agent_program,
+            &agent.modes,
+            NEW_CHAT_START_MODE,
+        ))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Lists {
     models: Vec<Value>,
@@ -59,7 +79,10 @@ impl Lists {
         let choices = std::iter::once(own)
             .chain(models.iter().filter(|m| m.id != "default").cloned())
             .collect::<Vec<_>>();
-        self.add(agent, modes, &choices, &SessionChoices::default());
+        let mut home_modes = modes.to_vec();
+        // add() supplies a leading Auto when the Router omitted it.
+        home_modes.sort_by_key(|mode| mode.id != NEW_CHAT_START_MODE);
+        self.add(agent, &home_modes, &choices, &SessionChoices::default());
     }
 
     pub(super) fn add(

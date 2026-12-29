@@ -1,4 +1,34 @@
-use super::{Hold, Route, Tui};
+use super::{Hold, HomeSend, Route, SwitchboardTransport, Tui};
+
+// Home lists the start mode first for each provider. Carry only the
+// provider, never the previous chat's combined agent and mode label.
+pub(super) fn apply_home_agent(ui: &Tui, source: &SwitchboardTransport, hold: &HomeSend) {
+    if !matches!(*ui.route(), Route::Home) || !source.home_is_current() {
+        return;
+    }
+    let Some(agent) = hold.agent.take() else {
+        return;
+    };
+    let target = source.home_target();
+    if agent
+        .target
+        .as_ref()
+        .zip(target.as_ref())
+        .is_some_and(|(before, now)| !before.permits(now))
+    {
+        return;
+    }
+    if target.is_some()
+        && let Some(start) = source.home_start_agent(&agent.provider)
+        && ui.local.agents().iter().any(|row| row.id.as_str() == start)
+        && !source.mode_requires_approval(&start)
+    {
+        ui.local.set_agent(&start);
+    } else if source.prompt_loss_reason(None).is_none() {
+        hold.agent.replace(Some(agent));
+    }
+}
+
 pub(super) struct RejectedChoice {
     pub(super) reason: String,
     pub(super) agent: String,
