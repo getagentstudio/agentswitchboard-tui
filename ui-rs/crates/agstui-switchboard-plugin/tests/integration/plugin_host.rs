@@ -15,6 +15,7 @@ pub struct Desktop {
     enabled: RefCell<HashMap<String, bool>>,
     pub route: Route,
     pub dispatched: RefCell<Vec<String>>,
+    pub closed_tabs: RefCell<Vec<String>>,
     pub opened: RefCell<Option<String>>,
     pub composer: RefCell<Option<String>>,
     pub editor_hidden: std::cell::Cell<bool>,
@@ -76,9 +77,13 @@ impl Host for Desktop {
         panic!("open route")
     }
     fn edit_tab(&self, edit: opencode_plugin_abi::TabEdit) -> bool {
-        assert!(
-            matches!(edit,opencode_plugin_abi::TabEdit::Close{session:Some(id)} if matches!(&self.route,Route::Session{id:active} if *active==id))
-        );
+        match edit {
+            opencode_plugin_abi::TabEdit::Close { session: Some(id) } => {
+                assert!(matches!(&self.route, Route::Session { id: active } if *active == id));
+                self.closed_tabs.borrow_mut().push(id);
+            }
+            _ => panic!("expected a close for the current session"),
+        }
         true
     }
     fn navigate(&self, _: Route) {

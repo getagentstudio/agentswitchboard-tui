@@ -30,6 +30,9 @@ impl Screen {
     }
 
     pub(crate) fn action_block(&self, target: &SessionRef) -> Option<&'static str> {
+        if self.is_archived(target) {
+            return Some("This session is archived.");
+        }
         if let Some(a) = self
             .attachment
             .as_ref()
@@ -40,9 +43,6 @@ impl Screen {
             } else {
                 "This chat can't be read right now. Trying again."
             });
-        }
-        if self.is_archived(target) {
-            return Some("This session is archived.");
         }
         self.selection.send_block(target)
     }

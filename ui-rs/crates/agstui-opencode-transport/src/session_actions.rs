@@ -443,6 +443,21 @@ impl SwitchboardTransport {
             .as_ref()
             .and_then(|r| r.get("ending"))
             .ok_or_else(unconfirmed)?;
+        let kind = ending.get("kind").and_then(Value::as_str);
+        // These receipts confirm an admitted command without returning any session content.
+        match (&expected, kind) {
+            (Expected::Archived, Some("archived")) => {
+                self.record_archive(&target);
+                return Ok(json_response(200, json!({"data":{"archived":true}})));
+            }
+            (Expected::Closed, Some("closed")) => {
+                return Ok(json_response(200, json!({"data":{"closed":true}})));
+            }
+            (Expected::Reopened, Some("reopened")) => {
+                return Ok(json_response(200, json!({"data":{"reopened":true}})));
+            }
+            _ => {}
+        }
         {
             let state = self.lock();
             // Chat replies are delivered to the originating SessionRef in the plugin.
@@ -467,7 +482,7 @@ impl SwitchboardTransport {
                 return Err(action_refusal(route, "Session changed"));
             }
         }
-        match ending.get("kind").and_then(Value::as_str) {
+        match kind {
             Some("mayHaveHappened") => Err(action_refusal(
                 route,
                 agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
@@ -501,26 +516,6 @@ impl SwitchboardTransport {
                         "type":"compaction","payload":{},"delivery":"steer","compacted":true,"turnId":turn
                     }}),
                 ))
-            }
-            Some("reopened") if matches!(expected, Expected::Reopened) => {
-                Ok(json_response(200, json!({"data":{"reopened":true}})))
-            }
-            Some("closed") if matches!(expected, Expected::Closed) => {
-                Ok(json_response(200, json!({"data":{"closed":true}})))
-            }
-            Some("archived") if matches!(expected, Expected::Archived) => {
-                self.update_screen(|state| {
-                    state
-                        .recovery
-                        .recent
-                        .retain(|check| check.args.target != target);
-                    if state.recovery.worker {
-                        state.recovery.changed.notify_one();
-                    }
-                    state.change_availability(&target, AvailabilityEvent::Archived)
-                });
-                self.attached.send_replace(None);
-                Ok(json_response(200, json!({"data":{"archived":true}})))
             }
             Some("sideChatClosed") if matches!(expected, Expected::ChatClosed) => {
                 Ok(json_response(200, json!({"data":{"closed":true}})))

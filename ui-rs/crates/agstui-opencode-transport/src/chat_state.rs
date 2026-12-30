@@ -54,10 +54,27 @@ impl SwitchboardTransport {
                 self.attached
                     .send_replace(Some((screen.generation, target.clone())));
             }
-        } else if matches!(kind, Some("received" | "started" | "steered" | "archived")) {
+        } else if matches!(kind, Some("received" | "started" | "steered")) {
             screen.change_availability(target, agstui_projection::AvailabilityEvent::Opened);
         }
     }
+
+    pub(crate) fn record_archive(&self, target: &SessionRef) {
+        self.update_screen(|state| {
+            state
+                .recovery
+                .recent
+                .retain(|check| &check.args.target != target);
+            if state.recovery.worker {
+                state.recovery.changed.notify_one();
+            }
+            state.change_availability(target, agstui_projection::AvailabilityEvent::Archived);
+            self.attached.send_if_modified(|follow| {
+                follow.take_if(|(_, session)| session == target).is_some()
+            });
+        });
+    }
+
     pub fn chat_closed(&self, id: &str) -> bool {
         let state = self.lock();
         state.focused.as_ref().is_some_and(|target| {

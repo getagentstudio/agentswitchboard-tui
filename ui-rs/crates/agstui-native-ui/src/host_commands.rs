@@ -121,25 +121,37 @@ pub(super) fn new_session(
 }
 
 fn mode_alias(ui: &Tui) -> opentui::keymap::Disposer {
+    exact_slash_alias(ui, "agent.list", "mode")
+}
+
+fn model_alias(ui: &Tui) -> opentui::keymap::Disposer {
+    exact_slash_alias(ui, "model.list", "model")
+}
+
+fn exact_slash_alias(
+    ui: &Tui,
+    command_id: &'static str,
+    word: &'static str,
+) -> opentui::keymap::Disposer {
     use opencode_tui_ui::keymap::TuiCommand;
     use opentui::keymap::{Condition, Layer};
     let window = ui.weak();
+    let token = format!("/{word}");
     // Keep /mo ranked as /models. Only the exact word adds a visible alias.
     let mut layer = Layer::new().priority(5).enabled(Condition::when(move || {
         window.upgrade().is_some_and(|ui| {
-            ui.textarea
-                .borrow()
-                .as_ref()
-                .is_some_and(|area| area.text().split(char::is_whitespace).next() == Some("/mode"))
+            ui.textarea.borrow().as_ref().is_some_and(|area| {
+                area.text().split(char::is_whitespace).next() == Some(token.as_str())
+            })
         })
     }));
-    // Pass through to the same admission, catalog and archived-session guards as /agents.
-    let command = replace(ui, Command::new("agent.list", |_| false));
+    // Only add metadata. Dispatch still runs the original command and its guards.
+    let command = replace(ui, Command::new(command_id, |_| false));
     if let Some(mut data) = command.data_as::<TuiCommand>().cloned()
         && let Some(slash) = data.slash.as_mut()
-        && !slash.aliases.iter().any(|alias| alias == "mode")
+        && !slash.aliases.iter().any(|alias| alias == word)
     {
-        slash.aliases.push("mode".into());
+        slash.aliases.push(word.into());
         layer = layer.command(command.data(data));
     }
     ui.keymap.keymap().register_layer(layer)
@@ -158,6 +170,7 @@ pub(super) fn expose_guarded_commands(
     let mut installed = None;
     let mut initial = Some([
         mode_alias(ui),
+        model_alias(ui),
         navigation(ui),
         ui.keymap
             .keymap()
@@ -182,7 +195,8 @@ pub(super) fn expose_guarded_commands(
         drop(installed.take());
         // The session view mounts its own commands lazily after Home.
         drop(initial.take());
-        let alias_layer = mode_alias(&ui);
+        let modes = mode_alias(&ui);
+        let models = model_alias(&ui);
         let navigation_layer = navigation(&ui);
         let mut layer = Layer::new()
             .priority(2)
@@ -241,7 +255,8 @@ pub(super) fn expose_guarded_commands(
         installed = Some((
             route,
             [
-                alias_layer,
+                modes,
+                models,
                 navigation_layer,
                 map.register_layer(layer),
                 map.register_layer(admission),

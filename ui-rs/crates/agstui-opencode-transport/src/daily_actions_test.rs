@@ -27,6 +27,88 @@ async fn check_action(
     )
 }
 #[tokio::test]
+async fn only_matching_lifecycle_acknowledgements_survive_post_submit_revocation() {
+    use agentstudio_gateway_contract::observation_records::EndReason;
+    for (action_name, path, ending, confirmed) in [
+        ("archiveSession", "/archive", "archived", true),
+        ("closeSession", "/close", "closed", true),
+        ("reopenSession", "/reopen", "reopened", true),
+        ("archiveSession", "/archive", "closed", false),
+        ("renameSession", "", "renamed", false),
+    ] {
+        let (t, backend) = setup_with_backend(Backend {
+            expected_action: Some(action_name),
+            command_reply: Some((
+                SessionCommandOutcome::OnRecord { receipt: 3 },
+                Some(json!({"kind":"answered","ending":{"kind":ending,"title":"private"}})),
+            )),
+            release_command: Some(Default::default()),
+            ..Default::default()
+        });
+        open(&t).await;
+        let target = t.lock().focused.clone().unwrap();
+        if path == "/reopen" {
+            t.lock()
+                .change_availability(&target, agstui_projection::AvailabilityEvent::Closed);
+        }
+        let (method, body) = if path.is_empty() {
+            ("PATCH", json!({"title":"private"}))
+        } else {
+            ("POST", json!({}))
+        };
+        let mut pending = std::pin::pin!(action(&t, method, path, body));
+        assert!(futures_util::poll!(&mut pending).is_pending(), "{path}");
+        assert_eq!(backend.commands.lock().unwrap().len(), 1);
+        let generation = t.lock().generation;
+        t.apply_event(
+            generation,
+            SessionObservation::Ended(EndReason::NotAdmitted),
+        )
+        .unwrap();
+        backend.release_command.as_ref().unwrap().notify_one();
+        let (status, response) = pending.await;
+        if confirmed {
+            assert_eq!((status, response), (200, json!({"data":{(ending): true}})));
+        } else {
+            assert_eq!(status, 403);
+            assert!(!response.to_string().contains("private"));
+        }
+        assert_eq!(t.chat_archived(&target), ending == "archived");
+        assert!(t.with_projection(|p| p.revoked()).unwrap());
+        assert_eq!(action(&t, "POST", "/archive", json!({})).await.0, 403);
+        assert_eq!(backend.commands.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn late_archive_acknowledgement_keeps_the_new_chat_following() {
+    let (t, backend) = setup_with_backend(Backend {
+        expected_action: Some("archiveSession"),
+        command_reply: Some((
+            SessionCommandOutcome::OnRecord { receipt: 3 },
+            Some(json!({"kind":"answered","ending":{"kind":"archived"}})),
+        )),
+        release_command: Some(Default::default()),
+        extra_sessions: 1,
+        ..Default::default()
+    });
+    assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
+    get(&t, "session/ses_demo/message").await;
+    let original = t.lock().focused.clone().unwrap();
+    let mut pending = std::pin::pin!(action(&t, "POST", "/archive", json!({})));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    assert!(t.open_session("ses_1").await);
+    get(&t, "session/ses_1/message").await;
+    let follow = t.attached.borrow().clone().unwrap();
+    assert_eq!(follow.1.session_id, "ses_1");
+    backend.release_command.as_ref().unwrap().notify_one();
+    assert_eq!(pending.await, (200, json!({"data":{"archived":true}})));
+    assert!(t.chat_archived(&original));
+    assert!(!t.chat_archived(&follow.1));
+    assert_eq!(*t.attached.borrow(), Some(follow));
+}
+
+#[tokio::test]
 async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
     for (kind, method, path, body, wire, ending, response) in [
         (

@@ -10,6 +10,36 @@ const HOME_MAC: &str = "m";
 const OTHER_MAC: &str = "01a2a0dd-0000-7000-8000-0000000000b2";
 
 #[tokio::test]
+async fn archived_status_takes_precedence_over_a_revoked_attachment() {
+    use agentstudio_gateway_contract::observation_records::{EndReason, SessionObservation};
+    let (transport, _) = setup_with_backend(Backend::default());
+    crate::opencode_transport::tests::open(&transport).await;
+    let mut state = transport.lock();
+    let target = state.focused.clone().unwrap();
+    let generation = state.generation;
+    state
+        .attachment
+        .as_mut()
+        .unwrap()
+        .projection
+        .apply_observation(
+            generation,
+            SessionObservation::Ended(EndReason::NotAdmitted),
+        )
+        .unwrap();
+    assert_eq!(
+        state.action_block(&target),
+        Some("This chat can't be read right now. Trying again.")
+    );
+    state.change_availability(&target, agstui_projection::AvailabilityEvent::Archived);
+    assert_eq!(
+        state.action_block(&target),
+        Some("This session is archived.")
+    );
+    assert!(state.attachment.as_ref().unwrap().projection.revoked());
+}
+
+#[tokio::test]
 async fn a_late_catalog_read_cannot_mask_a_missing_home_mac() {
     let (transport, _) = setup_with_backend(Backend {
         directory: Some(
