@@ -24,10 +24,12 @@ use std::{
 
 struct Retry(Duration);
 struct ReadingApprovals;
+struct ColdReadAfterSubmit(usize);
 struct Outage {
     clock: ManualLinkClock,
     proxy: AppProxy,
     away: AtomicBool,
+    answered: AtomicBool,
 }
 impl LinkClock for Outage {
     fn now(&self) -> LinkInstant {
@@ -73,6 +75,9 @@ struct Peer {
     failed: usize,
     lists: usize,
     restarted_reads: usize,
+    submitted: bool,
+    cold_reads_after_submit: usize,
+    loaded_reads_after_answer: usize,
     gate: Option<std::sync::mpsc::Receiver<()>>,
 }
 impl relay_server::Script for Peer {
@@ -80,7 +85,9 @@ impl relay_server::Script for Peer {
         false
     }
     fn watch_opened(&mut self, id: u32, relay: &UnixStream) {
-        if self.first {
+        if self.first
+            || (self.turn == Turn::RestartedRouter && !self.timer.away.load(Ordering::SeqCst))
+        {
             self.first = false;
             assert!(
                 self.timer
@@ -103,6 +110,15 @@ impl relay_server::Script for Peer {
         Some(json!({"kind":"turnBaseline","openTurnId":running.then_some("observed")}))
     }
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+        if name == "session_command_submit" && self.turn == Turn::RestartedRouter {
+            assert!(!self.submitted);
+            let action = &args["request"]["action"];
+            assert_eq!(action["kind"], "autoPrompt");
+            assert_eq!(action["parts"][0]["text"], "tulip");
+            self.submitted = true;
+            return Some(json!({"commandId":args["request"]["requestId"],
+                "outcome":{"kind":"onRecord","receipt":1}}));
+        }
         if name == "session_read_page" && self.turn == Turn::RestartedRouter {
             let after = self.timer.now_unix_ms() > 0;
             let run = if after { "second" } else { "first" };
@@ -125,7 +141,11 @@ impl relay_server::Script for Peer {
         if name == "session_capabilities"
             && matches!(self.turn, Turn::ColdCatalog | Turn::RestartedRouter)
         {
-            let cold = self.timer.now_unix_ms() > 0;
+            let answered = self.timer.answered.load(Ordering::SeqCst);
+            if answered {
+                self.loaded_reads_after_answer += 1;
+            }
+            let cold = self.timer.now_unix_ms() > 0 && !answered;
             let mut caps = json!({"agentProgram":"claude","state":"loaded","workingDirectory":"/demo",
                 "current":{"mode":"manual","model":"haiku"},"modes":[{"id":"manual","name":"Manual"}],
                 "models":[{"id":"haiku","name":"Haiku 5.5","efforts":[]}],"skills":[],"commands":[],
@@ -135,6 +155,15 @@ impl relay_server::Script for Peer {
                 caps["current"] = json!({"mode":"default","model":"default"});
                 if self.turn == Turn::RestartedRouter {
                     self.restarted_reads += 1;
+                    if self.submitted {
+                        self.cold_reads_after_submit += 1;
+                        assert!(
+                            self.timer
+                                .proxy
+                                .send(ColdReadAfterSubmit(self.cold_reads_after_submit))
+                                .is_ok()
+                        );
+                    }
                     caps["state"] = json!("notLoaded");
                     caps["current"] = json!({});
                 }
@@ -181,6 +210,7 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
         clock: ManualLinkClock::new(),
         proxy: app.proxy(),
         away: AtomicBool::new(false),
+        answered: AtomicBool::new(false),
     });
     let (release, gate) = std::sync::mpsc::channel();
     let mut peer = Peer {
@@ -191,6 +221,9 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
         failed: 0,
         lists: 0,
         restarted_reads: 0,
+        submitted: false,
+        cold_reads_after_submit: 0,
+        loaded_reads_after_answer: 0,
     };
     let server = std::thread::spawn(move || {
         relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
@@ -204,6 +237,12 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
             relay: event.relay.try_clone().unwrap(),
             sequence: 1,
         }));
+        cx.app().request_redraw();
+    });
+    let cold_reads = Rc::new(std::cell::Cell::new(0));
+    let observed = cold_reads.clone();
+    app.on_message(move |cx, read: &ColdReadAfterSubmit| {
+        observed.set(read.0);
         cx.app().request_redraw();
     });
     let next = Rc::new(RefCell::new(None));
@@ -415,7 +454,42 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
                     }
                     11 if !window.upgrade().unwrap().dialogs.is_open()
                         && raw.contains("Claude · Last known · Manual · Haiku 5.5")
-                        && raw.contains("Native transcript after restart") =>
+                        && raw.contains("Native transcript after restart")
+                        && follow.borrow().is_some() =>
+                    {
+                        phase = 12;
+                        cx.app().defer(|cx| {
+                            for key in ["t", "u", "l", "i", "p", "enter"] {
+                                cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                            }
+                        });
+                    }
+                    // The prompt and turn start both refresh choices. Neither may
+                    // observe the loaded report reserved for turn completion.
+                    12 if cold_reads.get() == 1 => {
+                        phase = 13;
+                        let prompt = super::scripted_gateway::prompt(2, 2, "tulip");
+                        follow.borrow_mut().as_mut().unwrap().send(json!({"kind":"sessionItem","item":prompt["items"][0]}));
+                    }
+                    13 if raw.contains("tulip") => {
+                        phase = 14;
+                        follow.borrow_mut().as_mut().unwrap().send(json!({"kind":"turnActivity","activity":"running","turnId":"follow-up"}));
+                    }
+                    14 if busy && cold_reads.get() == 2 => {
+                        phase = 15;
+                        let mut answer = super::scripted_gateway::answer(3, 3, "Live answer after restart");
+                        answer["items"][0]["turn"] = json!("follow-up");
+                        follow.borrow_mut().as_mut().unwrap().send(json!({"kind":"sessionItem","item":answer["items"][0]}));
+                    }
+                    15 if busy && raw.contains("Live answer after restart") => {
+                        assert!(raw.contains("Claude · Last known · Manual · Haiku 5.5"), "{raw}");
+                        phase = 16;
+                        clock.answered.store(true, Ordering::SeqCst);
+                        follow.take().unwrap().send(json!({"kind":"turnActivity","activity":"ended","turnId":"follow-up"}));
+                    }
+                    16 if !busy && raw.contains("Live answer after restart")
+                        && raw.contains("Claude · Manual · Haiku 5.5")
+                        && !raw.contains("Last known") =>
                     {
                         done.set(true);
                         cx.quit();
@@ -429,11 +503,17 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
     let peer = server.join().unwrap();
     assert!(
         confirmed.get(),
-        "{turn:?}, {seconds}s, {} failed dials",
-        peer.failed
+        "{turn:?}, {seconds}s, {} failed dials, submitted={}, cold reads={}, live reads={}",
+        peer.failed,
+        peer.submitted,
+        peer.cold_reads_after_submit,
+        peer.loaded_reads_after_answer
     );
     if turn == Turn::RestartedRouter {
         assert!(peer.restarted_reads > 0);
+        assert!(peer.submitted);
+        assert_eq!(peer.cold_reads_after_submit, 2);
+        assert_eq!(peer.loaded_reads_after_answer, 1);
     }
     assert!(peer.lists > 0);
     assert_eq!(peer.failed > 0, seconds > 1);

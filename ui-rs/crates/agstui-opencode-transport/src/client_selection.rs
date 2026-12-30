@@ -121,6 +121,8 @@ impl ChoiceCatalog {
 pub(crate) struct StartAttempt {
     pub request: SessionCreateArguments,
     pub created: Option<SessionRef>,
+    /// The host echoes the original labels and model after a successful Home POST.
+    pub setup_echo: Option<StartInput>,
 }
 
 // The tab can outlive the POST. A failed tab must still return Home,

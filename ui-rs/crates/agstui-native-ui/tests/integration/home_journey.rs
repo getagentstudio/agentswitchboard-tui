@@ -206,3 +206,183 @@ fn slash_clear_has_no_agent_notice() {
 fn shortcut_has_no_agent_notice() {
     exercise(Catalog::Create, Order::KeysFirst, Some(&["ctrl+x", "n"]));
 }
+
+#[derive(Clone, Copy, Debug)]
+enum FirstReport {
+    NotLoaded,
+    Unavailable,
+}
+
+struct PlanStart {
+    first_report: FirstReport,
+    created: bool,
+    reports: usize,
+    submitted: bool,
+}
+
+impl relay_server::Script for PlanStart {
+    fn take_hold(&mut self) -> bool {
+        false
+    }
+
+    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+        let endpoint = json!({"endpointId":"antigravity-local","serviceId":"00000000-0000-0000-0000-000000000001"});
+        let target = json!({"sessionId":"ses_child","endpoint":endpoint});
+        let modes = json!([{"id":"auto","name":"Auto"},{"id":"plan","name":"Plan"}]);
+        let models = json!([{"id":"hydrogen","name":"Gemini Hydrogen","efforts":[]}]);
+        Some(match name {
+            "session_list" => {
+                let (id, title) = if self.created {
+                    ("ses_child", "Created session")
+                } else {
+                    (relay_server::SESSION, "Native test")
+                };
+                json!({"sessions":[{"sessionId":id,"machineId":"desktop","title":title,
+                    "workspaceId":WORKSPACE,"endpoint":endpoint}]})
+            }
+            "session_start_options" => {
+                json!({"agents":[{"agentProgram":"antigravity","endpoint":endpoint,"modes":modes,
+                    "models":models,"catalogue":"lastSeen"}],"folders":["/demo"],"foldersTruncated":false})
+            }
+            "session_create" => {
+                assert!(!self.created);
+                assert_eq!(args["agentProgram"], "antigravity");
+                assert_eq!(args["mode"], "plan");
+                assert_eq!(args["model"], "hydrogen");
+                assert_eq!(args["endpoint"], endpoint);
+                self.created = true;
+                json!({"status":"created","target":target,"centralSessionId":args["operationId"],"providerEndpoint":endpoint})
+            }
+            "session_capabilities" => {
+                assert!(self.created);
+                assert_eq!(args["target"], target);
+                self.reports += 1;
+                if !self.submitted && matches!(self.first_report, FirstReport::Unavailable) {
+                    return Some(
+                        json!({"mcpResult":"error","kind":"unavailable","message":"try again"}),
+                    );
+                }
+                let mut caps = json!({"agentProgram":"antigravity","state":"notLoaded","workingDirectory":"/demo",
+                    "current":{},"modes":[],"models":[],"skills":[],"commands":[],
+                    "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
+                    "can":{"changeSettings":{"yes":true},"attach":{"yes":true},"findFiles":{"yes":true},
+                        "fork":{"yes":true},"compact":{"yes":true}}});
+                if self.submitted {
+                    caps["state"] = json!("loaded");
+                    caps["current"] = json!({"mode":"plan","model":"hydrogen"});
+                    caps["modes"] = modes;
+                    caps["models"] = models;
+                }
+                caps
+            }
+            "session_settings_change" => panic!("creation already applied the selection"),
+            "session_approvals_list" => json!({"status":"ready","items":[]}),
+            "session_command_submit" => {
+                assert!(self.created && self.reports > 0 && !self.submitted);
+                assert_eq!(args["target"], target);
+                let request = &args["request"];
+                assert_eq!(request["action"]["kind"], "autoPrompt");
+                assert_eq!(
+                    request["action"]["parts"],
+                    json!([{"kind":"text","text":"check"}])
+                );
+                self.submitted = true;
+                json!({"commandId":request["requestId"],"outcome":{"kind":"onRecord","receipt":1}})
+            }
+            _ => return None,
+        })
+    }
+}
+
+#[test]
+fn home_plan_start_survives_empty_not_loaded_report() {
+    start_with_plan(FirstReport::NotLoaded);
+}
+
+#[test]
+fn home_plan_start_survives_transient_capability_failure() {
+    start_with_plan(FirstReport::Unavailable);
+}
+
+fn start_with_plan(first_report: FirstReport) {
+    use std::{cell::Cell, rc::Rc};
+    crate::shell_schedule::one_worker!();
+    let app = App::headless(opentui::app::HeadlessOptions {
+        width: 120,
+        height: 36,
+        ..Default::default()
+    })
+    .unwrap();
+    crate::shell_schedule::schedule_ui(&app);
+    let (stream, relay) = UnixStream::pair().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut peer = PlanStart {
+            first_report,
+            created: false,
+            reports: 0,
+            submitted: false,
+        };
+        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+        peer
+    });
+    let done = Rc::new(Cell::new(false));
+    let seen = done.clone();
+    run_with_stream(
+        app, stream,
+        CliOptions { machine: None, session: None, workspace: Some(WORKSPACE.parse().unwrap()) },
+        Arc::new(ManualLinkClock::new()), None,
+        |tui| {
+            let weak = tui.weak();
+            let mut phase = 0;
+            let mut budget = 600;
+            tui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let screen = frame.text();
+                assert!(budget > 0, "{first_report:?} phase {phase}: {screen}");
+                budget -= 1;
+                cx.app().request_redraw();
+                assert!(!screen.contains("Failed to set up session")
+                    && !screen.contains("The request could not be completed. Try again."), "{screen}");
+                if let Some(toast) = ui.toasts.current() {
+                    assert_ne!(toast.variant, opencode_tui_ui::toast::Variant::Error, "{}: {screen}",toast.message);
+                }
+                match phase {
+                    0 if screen.contains("Native test") => cx.app().defer(|cx| {
+                        cx.app().dispatch(Event::Key(KeyEvent::from_shortcut("escape").unwrap()));
+                    }),
+                    1 if !ui.dialogs.is_open() && ui.local.catalog_ready()
+                        && screen.contains("Antigravity · Auto") => cx.app().defer(move |_| {
+                            ui.keymap.dispatch("agent.cycle", None);
+                        }),
+                    2 if screen.contains("Antigravity · Plan") => cx.app().defer(move |_| {
+                        let mut model = ui.local.current().unwrap();
+                        model.model_id = "hydrogen".into();
+                        ui.local.toggle_favorite(&model);
+                        ui.keymap.dispatch("model.cycle_favorite", None);
+                    }),
+                    3 if screen.lines().any(|row|row.contains("Antigravity · Plan") && row.contains("Gemini Hydrogen")) => {
+                        assert!(matches!(&*ui.route(),opencode_tui::Route::Home));
+                        cx.app().defer(|cx| {
+                            for key in ["c","h","e","c","k","enter"] {
+                                cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                            }
+                        });
+                    }
+                    4 if matches!(&*ui.route(), opencode_tui::Route::Session{id} if id.as_str()=="ses_child")
+                        && screen.contains("Native transcript") => {
+                        seen.set(true);
+                        cx.quit();
+                    }
+                    _ => return,
+                }
+                phase += 1;
+            });
+        }
+    ).unwrap();
+    let peer = server.join().unwrap();
+    assert!(
+        done.get() && peer.submitted,
+        "{first_report:?}, reports={}",
+        peer.reports
+    );
+}

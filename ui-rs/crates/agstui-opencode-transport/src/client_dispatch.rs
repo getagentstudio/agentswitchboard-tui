@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 impl SwitchboardTransport {
     // Only the submit sequence (agent, model, prompt) may finish on the
     // retired ID. It can never select or reopen a chat.
-    fn admission_id(&self, id: &str) -> String {
+    pub(crate) fn admission_id(&self, id: &str) -> String {
         let screen = self.lock();
         if let Some((alias, target)) = &screen.selection.admission_alias
             && alias == id
@@ -94,11 +94,8 @@ impl SwitchboardTransport {
                 // Only explicit navigation changes focus. The page checks the active session.
                 self.page(id, PageQuery::from_url(&request.url)).await
             }
-            Route::SwitchAgent(id) => self.set_selection(&self.admission_id(id), body, true).await,
-            Route::SwitchModel(id) => {
-                self.set_selection(&self.admission_id(id), body, false)
-                    .await
-            }
+            Route::SwitchAgent(id) => self.set_selection(id, body, true).await,
+            Route::SwitchModel(id) => self.set_selection(id, body, false).await,
             Route::Command(id) | Route::Prompt(id) => {
                 let is_command = request.url.path().ends_with("/command");
                 let real = self.admission_id(id);

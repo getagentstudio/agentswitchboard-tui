@@ -7,6 +7,10 @@ pub(crate) struct EffortDraft {
 }
 
 impl EffortDraft {
+    pub(crate) fn has_pick(&self) -> bool {
+        self.picked.is_some()
+    }
+
     pub(crate) fn pick(&mut self, effort: &str) {
         self.picked = Some(effort.to_owned());
     }
