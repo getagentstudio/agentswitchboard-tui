@@ -17,8 +17,19 @@ struct CarriedAgent {
     provider: String,
     target: Option<HomeTarget>,
 }
+
+impl CarriedAgent {
+    fn capture(ui: &Tui, source: &SwitchboardTransport) -> Option<Self> {
+        Some(Self {
+            provider: ui.local.agent()?.model?.provider_id.0,
+            target: source.home_target(),
+        })
+    }
+}
+
 struct HomeSend {
     agent: RefCell<Option<CarriedAgent>>,
+    started: RefCell<Option<CarriedAgent>>,
     handle: agstui_switchboard_plugin::PluginHandle,
     pending: RefCell<Option<Rc<Pending>>>,
     replaying: Cell<bool>,
@@ -335,6 +346,8 @@ fn submit_ready(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &HomeSend, p
     pending.wait.finish();
     hold.replaying.set(true);
     let before = (!rest.is_empty()).then(|| crate::prompt_delivery::creating_chats(ui));
+    // A refusal before the first report can leave the prior chat's agent on screen.
+    hold.started.replace(CarriedAgent::capture(ui, source));
     let sent = ui.keymap.dispatch("prompt.submit", None);
     hold.replaying.set(false);
     let outcome = if sent == opentui::keymap::RunResult::Ok && area.text().is_empty() {
@@ -362,6 +375,7 @@ fn submit_ready(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &HomeSend, p
         HomeEnd::Refused(READ_FAILED.into())
     };
     if let HomeEnd::Refused(reason) = &outcome {
+        hold.started.take();
         crate::prompt_reason::remember(ui, reason);
     }
     outcome.report(Some(ui));
@@ -375,6 +389,7 @@ pub(super) fn install(
     let hold = Rc::new(HomeSend {
         handle,
         agent: Default::default(),
+        started: Default::default(),
         pending: Default::default(),
         replaying: Default::default(),
         notice: Default::default(),
@@ -391,9 +406,21 @@ pub(super) fn install(
         if !was_home.replace(home) && home {
             home_program::reset_start_mode(&ui, &cancel);
         }
+        // Closing a failed provisional tab can briefly select its neighbour.
+        if cancel.started.borrow().is_some()
+            && let Route::Session { id } = &*ui.route()
+            && !ui.data.read(|s| s.is_creating(id))
+            && !cancel.source.is_starting(id.as_str())
+            && !cancel.source.failed_start(id.as_str())
+            && !crate::attachment_editor::returning_draft(&ui)
+        {
+            cancel.started.take();
+        }
         if !home || ui.dialogs.is_open() {
             cancel.end(Some(&ui), HomeEnd::Refused(INTERRUPTED.into()));
-            cancel.agent.take();
+            if !home {
+                cancel.agent.take();
+            }
             cancel.rejected.take();
         } else if let Some(reason) = cancel.notice.take() {
             crate::toast_notices::show_error(&ui, reason);
@@ -493,6 +520,7 @@ pub(super) fn install(
         let action = Command::new(name, move |_| {
             preference.handle.state().clear_prompt_reason();
             preference.agent.take();
+            preference.started.take();
             let Some(ui) = window.upgrade() else {
                 return false;
             };
@@ -545,6 +573,7 @@ pub(super) fn install(
         let action = Command::new(command, move |_| {
             if let Some(ui) = window.upgrade() {
                 carry.agent.take();
+                carry.started.take();
                 if let Some(provider) = crate::host_commands::new_session(&ui, close, &home) {
                     carry.agent.replace(Some(CarriedAgent {
                         provider,

@@ -1,13 +1,13 @@
 use super::{Hold, HomeSend, Route, SwitchboardTransport, Tui};
 
 pub(super) fn reset_start_mode(ui: &Tui, hold: &HomeSend) {
-    let Some(model) = ui.local.agent().and_then(|row| row.model) else {
-        return;
-    };
-    hold.agent.replace(Some(super::CarriedAgent {
-        provider: model.provider_id.0,
-        target: hold.source.home_target(),
-    }));
+    // Both the route change and the failure notice can run before the list arrives.
+    let agent = hold
+        .started
+        .take()
+        .or_else(|| hold.agent.take())
+        .or_else(|| super::CarriedAgent::capture(ui, &hold.source));
+    hold.agent.replace(agent);
     apply_home_agent(ui, &hold.source, hold);
 }
 
@@ -20,21 +20,21 @@ pub(super) fn apply_home_agent(ui: &Tui, source: &SwitchboardTransport, hold: &H
     let Some(agent) = hold.agent.take() else {
         return;
     };
-    let target = source.home_target();
-    if agent
-        .target
-        .as_ref()
-        .zip(target.as_ref())
-        .is_some_and(|(before, now)| !before.permits(now))
-    {
-        return;
-    }
-    if target.is_some()
-        && let Some(start) = source.home_start_agent(&agent.provider)
+    // A refused chat may never report its directory. Wait for the Home
+    // catalog to resolve the default folder before comparing destinations.
+    if let Some(start) = source.home_start_agent(&agent.provider)
+        && source.start_folder().is_some()
+        && let Some(target) = source.home_target()
         && ui.local.agents().iter().any(|row| row.id.as_str() == start)
         && !source.mode_requires_approval(&start)
     {
-        ui.local.set_agent(&start);
+        if agent
+            .target
+            .as_ref()
+            .is_none_or(|before| before.permits(&target))
+        {
+            ui.local.set_agent(&start);
+        }
     } else if source.prompt_loss_reason(None).is_none() {
         hold.agent.replace(Some(agent));
     }

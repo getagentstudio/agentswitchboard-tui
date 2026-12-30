@@ -82,6 +82,15 @@ impl SwitchboardTransport {
         if let Some(retry) = screen.selection.choices_retry.take() {
             retry.abort();
         }
+        self.schedule_choices_retry(&mut screen, target, next);
+    }
+
+    pub(crate) fn schedule_choices_retry(
+        &self,
+        screen: &mut Screen,
+        target: SessionRef,
+        next: Arc<tokio::sync::Mutex<()>>,
+    ) {
         let revision = screen.focus_revision.clone();
         let owner = self.clone();
         let delay = self
