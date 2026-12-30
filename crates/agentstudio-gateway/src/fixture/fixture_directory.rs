@@ -118,8 +118,8 @@ impl FixtureWorkspaceExt {
         let mut machines = Vec::new();
         let mut workspaces = Vec::new();
         for (machine, label, local, workspace, name) in [
-            (MACHINE, "sunbook", true, WORKSPACE, "Switchboard"),
-            (REMOTE, "sunclaw", false, SECOND_WORKSPACE, "Garden"),
+            (MACHINE, "workstation", true, WORKSPACE, "Switchboard"),
+            (REMOTE, "studio-mac", false, SECOND_WORKSPACE, "Garden"),
         ] {
             let mut endpoints = Vec::new();
             for &(id, title, harness, minutes, remote, ended) in SHOWCASE {

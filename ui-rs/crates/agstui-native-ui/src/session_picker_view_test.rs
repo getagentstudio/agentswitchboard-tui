@@ -83,7 +83,7 @@ fn remote_active_sessions_without_activity_are_unknown_across_pages() {
     for index in 0..=agentstudio_gateway_contract::session_activity::MAX_ACTIVITY_TARGETS {
         let session=serde_json::from_value(serde_json::json!({
             "sessionId":format!("ses_{index}"),"title":"Build","machineId":"remote",
-            "machineLabel":"sunclaw.local","endpoint":{"endpointId":"claude-local","serviceId":"svc"},
+            "machineLabel":"studio-mac.local","endpoint":{"endpointId":"claude-local","serviceId":"svc"},
             "sessionState":"active"
         })).unwrap();
         let row = Row::new(
@@ -95,7 +95,7 @@ fn remote_active_sessions_without_activity_are_unknown_across_pages() {
             },
             0,
         );
-        assert_eq!(row.details, "Claude · sunclaw · Activity unknown");
+        assert_eq!(row.details, "Claude · studio-mac · Activity unknown");
         assert!(row.matches(Filter::All, &format!("ses_{index}")));
     }
 }

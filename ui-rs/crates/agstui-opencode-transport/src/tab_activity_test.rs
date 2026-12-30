@@ -383,14 +383,14 @@ async fn picker_batches_remote_sessions_even_after_an_unavailable_batch() {
     let sessions = (0..=MAX_ACTIVITY_TARGETS)
         .map(|i| {
             serde_json::json!({
-                "title":"Remote","sessionId":format!("ses_{i}"), "machineId":if i==0 {"local"} else {"sunclaw"},"sessionState":"active",
+                "title":"Remote","sessionId":format!("ses_{i}"), "machineId":if i==0 {"local"} else {"remote-mac"},"sessionState":"active",
                 "endpoint":{"serviceId":"remote","endpointId":"codex-local"}
             })
         })
         .collect::<Vec<_>>();
     let (source, backend) = setup_with_backend(Backend {
         directory: Some(serde_json::from_value(serde_json::json!({
-            "sessions":sessions, "machines":[{"machineId":"local","thisMac":true,"reachable":true,"endpoints":[]},{"machineId":"sunclaw","thisMac":false,"reachable":false,"endpoints":[]}]
+            "sessions":sessions, "machines":[{"machineId":"local","thisMac":true,"reachable":true,"endpoints":[]},{"machineId":"remote-mac","thisMac":false,"reachable":false,"endpoints":[]}]
         })).unwrap()),
         ..Default::default()
     });
