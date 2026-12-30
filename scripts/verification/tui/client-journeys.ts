@@ -211,8 +211,14 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
             adopted((rig.gatewayLog().slice(offset).match(/action=autoPrompt/g) ?? []).length === 1,"first prompt was not sent exactly once");
           }
         } else if (state === "codex-catalog") {
-          const reason = "The Router isn't connected to Codex yet. Open this chat in Codex.";
-          await screen.visible("codex-open", "Codex", reason);
+          const reason = "Codex chats can't be driven from this TUI yet. Open this chat in Codex.";
+          const strip = grid === "48x24" ? "Codex chats can't be driven from this TUI…" : reason;
+          await screen.visible("codex-open", "Codex", strip);
+          await rig.logged("codex page read", 0, /tool=session_read_page/);
+          adopted(
+            screen.flat().split("Codex chats can't be driven").length === 2,
+            "Codex driving notice duplicated or missing",
+          );
           await rig.capture(screen, "codex-open");
           await screen.type("/models");
           await screen.visible("models-command", "Switch model");
