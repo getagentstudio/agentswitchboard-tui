@@ -7,11 +7,10 @@ use opentui::{
 };
 use std::{rc::Rc, sync::Arc};
 
-pub(super) fn refresh(tui: &Tui, home: &Arc<SwitchboardTransport>) {
+pub(super) fn refresh(tui: &Tui, home: &Arc<SwitchboardTransport>) -> bool {
     home.publish_directory(&tui.data);
     let Route::Session { id } = &*tui.route() else {
-        home.clear_lost_activity(&tui.data);
-        return;
+        return home.clear_lost_activity(&tui.data);
     };
     if let Some(info) = home.take_reported_info(id.as_str()) {
         tui.data.remember(info);
@@ -20,7 +19,7 @@ pub(super) fn refresh(tui: &Tui, home: &Arc<SwitchboardTransport>) {
         home.restore_store(&tui.data, id.as_str(), running);
     }
     // A lagged projection can still name the turn that was running at close.
-    home.clear_lost_activity(&tui.data);
+    let cleared_busy = home.clear_lost_activity(&tui.data);
     if home.take_history_replacement(id.as_str()) {
         tui.data.evict_session(id);
         drop(tui.data.message_sync(id));
@@ -29,6 +28,7 @@ pub(super) fn refresh(tui: &Tui, home: &Arc<SwitchboardTransport>) {
         settle_latest(tui, home.clone(), id.clone());
     }
     restore_available(tui, home);
+    cleared_busy
 }
 
 // The transport wakes us before the store ingests the page. The first

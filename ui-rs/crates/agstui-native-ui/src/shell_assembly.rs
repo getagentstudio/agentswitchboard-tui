@@ -337,9 +337,16 @@ fn run_with_adapter(
     mounted: impl FnOnce(&Rc<Tui>),
 ) -> Result<(), StartupError> {
     let files = transport.clone();
-    let handle = desktop_actions::bind(app, transport.clone(), clock.clone()).with_composer_paste(
-        move |host, text| crate::attachment_editor::paste_attachment(&files, host, text),
-    );
+    let awaiting_idle_sync = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let handle = desktop_actions::bind(
+        app,
+        transport.clone(),
+        clock.clone(),
+        awaiting_idle_sync.clone(),
+    )
+    .with_composer_paste(move |host, text| {
+        crate::attachment_editor::paste_attachment(&files, host, text)
+    });
     let resume = Rc::new(resume);
     let upload_editor = crate::attachment_editor::install(app, transport.clone(), handle.clone());
     let form_keys = install_form_keys(app, clock.clone());
@@ -446,7 +453,15 @@ fn run_with_adapter(
                 crate::catalog_loading::load(&tui, transport.clone(), handle.clone());
             }
             let _tabs = crate::tab_indicators::install(&tui, transport.clone(), handle.clone());
-            desktop_actions::install(&tui, transport, clock, handle, resume, search);
+            desktop_actions::install(
+                &tui,
+                transport,
+                clock,
+                handle,
+                resume,
+                search,
+                awaiting_idle_sync,
+            );
             mounted(&tui);
             let result = app.clone().run().map_err(|_| StartupError::TerminalSetup);
             tui.plugins.deactivate_all();
