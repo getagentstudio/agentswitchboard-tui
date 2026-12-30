@@ -14,8 +14,8 @@ No production services. Writes private receipt.json, gateway.log and screen evid
 
 All modes check startup, the two-session /sessions picker, entry into 520 messages and Ctrl+C
 exit, terminal restoration, tracked PIDs, socket cleanup and binary digest stability.
-  core   Resolve two permissions and a five-field question with Review requests before rapid
-         PageUp/PageDown trim and restoration, /search hit #120, Reload live tail, prompt
+  core   Resolve two permissions and a five-field question via Approvals before rapid
+         PageUp/PageDown trim and restoration, /search hit #120, Jump to latest, prompt
          submission, live delivery, queue changes, interrupt, rename and refusals.
   idle   Quiet SSE survival and a fresh SIGUSR1 delivery after the wait.
   grids  Switch sessions and resize one child across ${ADOPTED_TUI_GRIDS.join(", ")}.

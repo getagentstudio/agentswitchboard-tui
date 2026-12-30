@@ -77,8 +77,11 @@ async fn exercise(actions: &[usize], reach: &mut ReachTracker) {
             assert!(client.connection().live());
             denied = false;
         }
+        // This history exercises the backoff path when a renewal probe fails.
+        peer.fail_dial.store(action == 1, SeqCst);
         tx.send(reason).unwrap();
         assert!(poll!(&mut task).is_pending());
+        peer.fail_dial.store(false, SeqCst);
         if action == 2 {
             denied = true;
             assert_eq!(peer.page_calls.load(SeqCst), pages);

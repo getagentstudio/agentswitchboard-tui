@@ -12,6 +12,7 @@ import {
   type MetadataPackageLicense,
   resolvedCollaborationCrates,
   resolvedCollaborationPackages,
+  reviewedCollaborationRevision as pinnedRevision,
 } from "./license-boundary-checks";
 
 const root = join(import.meta.dirname, "../..");
@@ -77,7 +78,7 @@ describe("verbatim Apache-2.0 texts", () => {
 
 for (const [workspace, count, direct, resolved] of [
   [".", 14, 10, 19],
-  ["ui-rs", 3, 1, 5],
+  ["ui-rs", 3, 2, 5],
 ] as const) {
   test(`${workspace} declares Apache-2.0 and all ${count} crates inherit it`, () => {
     const manifest = Bun.TOML.parse(read(join(workspace, "Cargo.toml"))) as {
@@ -121,7 +122,6 @@ package = "fleet-signin"
   expect(directCollaborationCrates(manifest)).toEqual(["fleet-signin"]);
 });
 
-const pinnedRevision = "a57f84a1a786bb4d6435e0c47300886de7616b3d";
 const gitSource = "git+https://github.com/agentswitchboard/agent-collaboration";
 const pinnedSource = `${gitSource}?rev=${pinnedRevision}#${pinnedRevision}`;
 const otherRevision = "0".repeat(40);

@@ -12,7 +12,7 @@ fn bypass_refusal_tracks_home_draft() {
                 ui.app.on_headless_frame(move |cx, frame| {
                     let ui = weak.upgrade().unwrap();
                     let screen = frame.text().split_whitespace().collect::<String>();
-                    let reason = screen.contains("BypassneedsanapprovalinSwitchboard.");
+                    let reason = screen.contains("Bypassneedsanapproval");
                     let key = match step {
                         0 if ui.dialogs.is_open() => {
                             cx.app().defer(move |_| ui.dialogs.clear());

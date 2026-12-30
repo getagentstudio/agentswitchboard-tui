@@ -139,7 +139,7 @@ fn exercise(fault: Fault, running: bool, drafting: bool) {
             };
             match phase {
                 0 if text.contains("Transcript ses_one")
-                    && text.contains(if running { "Running" } else { "Ready" })
+                    && (text.contains("esc interrupt") == running)
                     && ui.local.catalog_ready()
                     && !history.lock().unwrap().observations.is_empty() =>
                 {
@@ -182,7 +182,7 @@ fn exercise(fault: Fault, running: bool, drafting: bool) {
                     );
                     assert!(text.contains("Transcript ses_one"));
                     if running {
-                        assert!(text.contains("Running"), "{text}");
+                        assert!(text.contains("esc interrupt"), "{text}");
                     }
                     phase = 3;
                     cx.app().defer(move |cx| {

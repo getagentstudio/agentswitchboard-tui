@@ -120,6 +120,27 @@ export function gridText(grid: TerminalGrid): string {
     .join("\n");
 }
 
+export interface PickerSelection {
+  readonly title: string;
+  readonly details: string;
+}
+
+/** Reads the highlighted two-line row in the Wave 2 native Sessions picker from cell backgrounds. */
+export function selectedPickerRow(grid: TerminalGrid): PickerSelection | undefined {
+  const lines = gridLines(grid);
+  const header = lines.findIndex((line) => line.includes("Sessions") && line.includes("esc"));
+  if (header < 0) return undefined;
+  const baseBg = grid.cells[header]?.[0]?.bgRgb;
+  for (let row = header + 3; row < grid.rows; row++) {
+    const cell = grid.cells[row]?.[1];
+    const title = (lines[row] ?? "").trim().replace(/\s{2,}\S+$/, "");
+    if (!title || !cell || cell.bgRgb === baseBg) continue;
+    const details = (lines[row + 1] ?? "").trim();
+    return { title, details };
+  }
+  return undefined;
+}
+
 export function replayTerminal(
   core: GhosttyCore,
   bytes: Uint8Array,

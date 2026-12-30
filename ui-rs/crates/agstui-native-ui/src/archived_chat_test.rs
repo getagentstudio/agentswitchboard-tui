@@ -200,12 +200,12 @@ fn exercise_history(entry: Entry, refuse_archived_pages: bool) {
                         phase = 3;
                         cx.app().defer(|cx| submit(cx.app(), "/sessions"));
                     }
-                    3 if text.contains("Show archived") => {
+                    3 if text.contains("Archived (") => {
                         phase = 4;
                         cx.app()
-                            .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "Show archived"));
+                            .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "Archived ("));
                     }
-                    4 if text.contains("Hide archived") && text.contains("ended") => {
+                    4 if text.contains(" · Archived") => {
                         phase = 6;
                         cx.app().defer(|cx| submit(cx.app(), ""));
                     }

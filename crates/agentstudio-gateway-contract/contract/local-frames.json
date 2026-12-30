@@ -133,10 +133,10 @@
       "$ref": "#/$defs/SessionApprovalsReply"
     },
     "session_attachment_finalize": {
-      "$ref": "#/$defs/Routed6"
+      "$ref": "#/$defs/Routed10"
     },
     "session_attachment_stage": {
-      "$ref": "#/$defs/Routed5"
+      "$ref": "#/$defs/Routed9"
     },
     "session_body_range_arguments": {
       "$ref": "#/$defs/SessionBodyRangeArguments"
@@ -163,7 +163,7 @@
       "$ref": "#/$defs/SessionCreateReply"
     },
     "session_files_find": {
-      "$ref": "#/$defs/Routed3"
+      "$ref": "#/$defs/Routed7"
     },
     "session_focus_arguments": {
       "$ref": "#/$defs/SessionFocusArguments"
@@ -178,10 +178,28 @@
       "$ref": "#/$defs/SessionListReply"
     },
     "session_settings_change": {
+      "$ref": "#/$defs/Routed8"
+    },
+    "session_side_dispose": {
+      "$ref": "#/$defs/Routed5"
+    },
+    "session_side_fork": {
+      "$ref": "#/$defs/Routed3"
+    },
+    "session_side_keep": {
       "$ref": "#/$defs/Routed4"
     },
-    "session_start_options": {
+    "session_side_question": {
       "$ref": "#/$defs/Routed2"
+    },
+    "session_side_question_cancel": {
+      "$ref": "#/$defs/Routed2"
+    },
+    "session_side_question_status": {
+      "$ref": "#/$defs/Routed2"
+    },
+    "session_start_options": {
+      "$ref": "#/$defs/Routed6"
     },
     "snapshot_end": {
       "$ref": "#/$defs/SnapshotEndFrame"
@@ -202,6 +220,12 @@
     "session_capabilities_arguments",
     "session_capabilities_reply",
     "client_tool",
+    "session_side_question",
+    "session_side_question_cancel",
+    "session_side_question_status",
+    "session_side_fork",
+    "session_side_keep",
+    "session_side_dispose",
     "session_start_options",
     "session_files_find",
     "session_settings_change",
@@ -344,6 +368,9 @@
         },
         "name": {
           "type": "string"
+        },
+        "requiresFullAccessApproval": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false,
@@ -712,7 +739,7 @@
     "ClientReply2": {
       "anyOf": [
         {
-          "$ref": "#/$defs/StartOptions"
+          "$ref": "#/$defs/SideQuestionReply"
         },
         {
           "$ref": "#/$defs/ClientEnding"
@@ -722,7 +749,7 @@
     "ClientReply3": {
       "anyOf": [
         {
-          "$ref": "#/$defs/FileResults"
+          "$ref": "#/$defs/SideFork"
         },
         {
           "$ref": "#/$defs/ClientEnding"
@@ -730,6 +757,46 @@
       ]
     },
     "ClientReply4": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SideKeep"
+        },
+        {
+          "$ref": "#/$defs/ClientEnding"
+        }
+      ]
+    },
+    "ClientReply5": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SideDispose"
+        },
+        {
+          "$ref": "#/$defs/ClientEnding"
+        }
+      ]
+    },
+    "ClientReply6": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StartOptions"
+        },
+        {
+          "$ref": "#/$defs/ClientEnding"
+        }
+      ]
+    },
+    "ClientReply7": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FileResults"
+        },
+        {
+          "$ref": "#/$defs/ClientEnding"
+        }
+      ]
+    },
+    "ClientReply8": {
       "anyOf": [
         {
           "$ref": "#/$defs/SettingsChange"
@@ -750,6 +817,198 @@
     "ClientTool": {
       "description": "Local routing is removed before the daemon supplies the Router address.",
       "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "arguments": {
+              "type": "object",
+              "properties": {
+                "question": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "target": {
+                  "$ref": "#/$defs/SessionRef"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target",
+                "requestId",
+                "question"
+              ]
+            },
+            "tool": {
+              "type": "string",
+              "const": "session_side_question"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "arguments"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "arguments": {
+              "type": "object",
+              "properties": {
+                "requestId": {
+                  "type": "string"
+                },
+                "target": {
+                  "$ref": "#/$defs/SessionRef"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target",
+                "requestId"
+              ]
+            },
+            "tool": {
+              "type": "string",
+              "const": "session_side_question_cancel"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "arguments"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "arguments": {
+              "type": "object",
+              "properties": {
+                "requestId": {
+                  "type": "string"
+                },
+                "target": {
+                  "$ref": "#/$defs/SessionRef"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target",
+                "requestId"
+              ]
+            },
+            "tool": {
+              "type": "string",
+              "const": "session_side_question_status"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "arguments"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "arguments": {
+              "type": "object",
+              "properties": {
+                "requestId": {
+                  "type": "string"
+                },
+                "target": {
+                  "$ref": "#/$defs/SessionRef"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target",
+                "requestId"
+              ]
+            },
+            "tool": {
+              "type": "string",
+              "const": "session_side_fork"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "arguments"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "arguments": {
+              "type": "object",
+              "properties": {
+                "leaseId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "target": {
+                  "$ref": "#/$defs/SessionRef"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target",
+                "requestId",
+                "leaseId"
+              ]
+            },
+            "tool": {
+              "type": "string",
+              "const": "session_side_keep"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "arguments"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "arguments": {
+              "type": "object",
+              "properties": {
+                "leaseId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "target": {
+                  "$ref": "#/$defs/SessionRef"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target",
+                "requestId",
+                "leaseId"
+              ]
+            },
+            "tool": {
+              "type": "string",
+              "const": "session_side_dispose"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "arguments"
+          ]
+        },
         {
           "type": "object",
           "properties": {
@@ -3014,6 +3273,18 @@
         "live"
       ]
     },
+    "KeptSession": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session"
+      ]
+    },
     "LargeBodyRef": {
       "description": "Where the full body of a large user message is kept (R78): its blob, type, name, size,\nhash and its order among the message's parts. A reader verifies the whole body against\nthe hash before using it (R79).",
       "type": "object",
@@ -4883,6 +5154,16 @@
         }
       ]
     },
+    "Routed10": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Compatibility"
+        },
+        {
+          "$ref": "#/$defs/CommandResponse"
+        }
+      ]
+    },
     "Routed2": {
       "anyOf": [
         {
@@ -4919,7 +5200,7 @@
           "$ref": "#/$defs/Compatibility"
         },
         {
-          "$ref": "#/$defs/StageResponse"
+          "$ref": "#/$defs/ClientReply5"
         }
       ]
     },
@@ -4929,7 +5210,37 @@
           "$ref": "#/$defs/Compatibility"
         },
         {
-          "$ref": "#/$defs/CommandResponse"
+          "$ref": "#/$defs/ClientReply6"
+        }
+      ]
+    },
+    "Routed7": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Compatibility"
+        },
+        {
+          "$ref": "#/$defs/ClientReply7"
+        }
+      ]
+    },
+    "Routed8": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Compatibility"
+        },
+        {
+          "$ref": "#/$defs/ClientReply8"
+        }
+      ]
+    },
+    "Routed9": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Compatibility"
+        },
+        {
+          "$ref": "#/$defs/StageResponse"
         }
       ]
     },
@@ -6100,6 +6411,131 @@
       "description": "A whole body's SHA-256, as 64 lower-case hex digits.",
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
+    },
+    "SideDispose": {
+      "type": "object",
+      "properties": {
+        "disposed": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "disposed"
+      ]
+    },
+    "SideFork": {
+      "type": "object",
+      "properties": {
+        "child": {
+          "$ref": "#/$defs/SessionRef"
+        },
+        "leaseId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "child",
+        "leaseId"
+      ]
+    },
+    "SideKeep": {
+      "type": "object",
+      "properties": {
+        "kept": {
+          "$ref": "#/$defs/KeptSession"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kept"
+      ]
+    },
+    "SideQuestionFailureReason": {
+      "type": "string",
+      "enum": [
+        "timedOut",
+        "cancelled",
+        "endedUnknown",
+        "providerFailed"
+      ]
+    },
+    "SideQuestionRefusalReason": {
+      "type": "string",
+      "enum": [
+        "notOfferedByAgent",
+        "chatNotLoaded",
+        "busy"
+      ]
+    },
+    "SideQuestionReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "answered"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "outcome",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "running"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "outcome"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "$ref": "#/$defs/SideQuestionRefusalReason"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "outcome",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "failed"
+            },
+            "reason": {
+              "$ref": "#/$defs/SideQuestionFailureReason"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "outcome",
+            "reason"
+          ]
+        }
+      ]
     },
     "SkillsNote": {
       "type": "string",

@@ -74,7 +74,7 @@ fn around_is_unpinned_and_fresh_cut_supersedes_older() {
     let (older, _) = p.request_older().unwrap();
     let (ticket, args) = p.request_around(hit(5));
     assert_eq!(args.selector, PageSelector::Around { hit: hit(5) });
-    assert_eq!((args.message_limit, args.max_bytes), (60, 400 * 1024));
+    assert_eq!((args.message_limit, args.max_bytes), (60, 1280 * 1024));
     assert!(p.request_older().is_none());
     assert_eq!(
         p.publish(older, reply(users(1, 9))),
@@ -108,7 +108,7 @@ fn search_depth_six_hundred_keeps_hit_and_continuation() {
         args.selector,
         PageSelector::NewestThroughHit { hit: hit(20) }
     );
-    assert_eq!((args.message_limit, args.max_bytes), (600, 400 * 1024));
+    assert_eq!((args.message_limit, args.max_bytes), (600, 1280 * 1024));
     let mut result = users(20, 619);
     result.hit_depth = Some(600);
     assert!(matches!(
@@ -323,8 +323,8 @@ fn approval_fences_distinguish_finite_replay_from_revocation_and_discontinuity()
 fn refused_newest_needs_an_observed_cut_and_never_mints_a_page_position() {
     let refusal = || ReadPageReply::MessageTooLarge {
         target: target(),
-        needed_bytes: 555555,
-        limit_bytes: 409600,
+        needed_bytes: 1_500_000,
+        limit_bytes: 1_310_720,
     };
     for snapshot_first in [true, false] {
         let (mut projection, ticket, _) =
@@ -355,4 +355,34 @@ fn refused_newest_needs_an_observed_cut_and_never_mints_a_page_position() {
             projection.revoked() && projection.approvals_fenced() && !projection.newest_too_large()
         );
     }
+}
+
+#[test]
+fn newest_keeps_a_large_group_whole_and_preserves_it_across_a_larger_refusal() {
+    let (mut projection, ticket, args) =
+        SessionProjection::open(target(), 1, ProjectionLimits::default()).unwrap();
+    let items = (1..=30)
+        .map(|n| {
+            assistant(
+                n,
+                1,
+                serde_json::json!({"kind":"message","text":bounded(&"x".repeat(30*1024))}),
+            )
+        })
+        .collect();
+    let group = agentstudio_gateway_contract::session_read_wire::MessageGroup { items };
+    projection
+        .publish(ticket, reply(page(1, vec![group])))
+        .unwrap();
+    assert_eq!(projection.messages()[0].items.len(), 30);
+    assert!(projection.retained_bytes() >= 900 * 1024);
+    let (refresh, _) = projection.refresh_newest();
+    let refusal = ReadPageReply::MessageTooLarge {
+        target: target(),
+        needed_bytes: 1_500_000,
+        limit_bytes: args.max_bytes,
+    };
+    projection.publish(refresh, refusal).unwrap();
+    assert!(projection.newest_too_large());
+    assert_eq!(projection.messages()[0].items.len(), 30);
 }

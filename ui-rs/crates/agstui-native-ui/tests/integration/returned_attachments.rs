@@ -65,14 +65,14 @@ fn take_back(case: Case, options: opentui::app::HeadlessOptions, cover: bool) {
                         cx.app()
                             .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
                     }),
-                    1 if screen.contains("1 waiting") => cx.app().defer(move |cx| {
+                    1 if screen.contains("1 waiting") => cx.app().defer(move |_| {
                         assert_eq!(
                             tui.keymap.dispatch("switchboard.queue_pull_back", None),
                             opentui::keymap::RunResult::Ok,
                             "visible queue must accept pull-back immediately"
                         );
                         if cover {
-                            crate::shell_schedule::tap_word(cx.app(), "Search");
+                            tui.keymap.dispatch("switchboard.search", None);
                         }
                     }),
                     2 if cover && tui.dialogs.is_open() && screen.contains("1 file: one.png") => {
@@ -100,10 +100,13 @@ fn take_back(case: Case, options: opentui::app::HeadlessOptions, cover: bool) {
                     }
                     2 | 3 if screen.contains("expired") && draft == "recovered text" => {
                         assert_eq!(phase, if case == Case::ExpiredReturn { 2 } else { 3 });
-                        assert!(screen.contains("Remove files"));
+                        assert!(!screen.contains("Remove files"));
                         phase = 3;
                         cx.app().defer(move |cx| {
-                            crate::shell_schedule::tap_word(cx.app(), "Remove files");
+                            assert_eq!(
+                                tui.keymap.dispatch("switchboard.remove_files", None),
+                                opentui::keymap::RunResult::Ok
+                            );
                             assert!(!tui.dialogs.is_open());
                             for key in ["end", "x", "y", "z"] {
                                 cx.app()

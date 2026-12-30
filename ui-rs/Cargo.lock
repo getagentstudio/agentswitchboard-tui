@@ -67,6 +67,7 @@ dependencies = [
  "agentstudio-test-support",
  "agstui-driving-core",
  "agstui-opencode-transport",
+ "agstui-projection",
  "agstui-switchboard-plugin",
  "base64 0.23.1",
  "futures-timer",
@@ -106,6 +107,7 @@ dependencies = [
  "serde",
  "serde_json",
  "state-machine-core",
+ "switchboard-session-payloads",
  "thiserror",
  "tokio",
  "url",
@@ -1597,8 +1599,8 @@ dependencies = [
 
 [[package]]
 name = "state-machine-core"
-version = "0.1.273"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=a57f84a1a786bb4d6435e0c47300886de7616b3d#a57f84a1a786bb4d6435e0c47300886de7616b3d"
+version = "0.1.281"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=beec085d414b98cf5d156a2556fa050b6e56962c#beec085d414b98cf5d156a2556fa050b6e56962c"
 dependencies = [
  "serde",
  "thiserror",
@@ -1624,8 +1626,8 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "switchboard-session-calls"
-version = "0.1.273"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=a57f84a1a786bb4d6435e0c47300886de7616b3d#a57f84a1a786bb4d6435e0c47300886de7616b3d"
+version = "0.1.281"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=beec085d414b98cf5d156a2556fa050b6e56962c#beec085d414b98cf5d156a2556fa050b6e56962c"
 dependencies = [
  "schemars",
  "serde",
@@ -1636,8 +1638,8 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-payloads"
-version = "0.1.273"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=a57f84a1a786bb4d6435e0c47300886de7616b3d#a57f84a1a786bb4d6435e0c47300886de7616b3d"
+version = "0.1.281"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=beec085d414b98cf5d156a2556fa050b6e56962c#beec085d414b98cf5d156a2556fa050b6e56962c"
 dependencies = [
  "schemars",
  "serde",
@@ -2528,8 +2530,8 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "workspace-capability-ticket"
-version = "0.1.273"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=a57f84a1a786bb4d6435e0c47300886de7616b3d#a57f84a1a786bb4d6435e0c47300886de7616b3d"
+version = "0.1.281"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=beec085d414b98cf5d156a2556fa050b6e56962c#beec085d414b98cf5d156a2556fa050b6e56962c"
 dependencies = [
  "base64 0.22.1",
  "thiserror",
@@ -2538,8 +2540,8 @@ dependencies = [
 
 [[package]]
 name = "workspace-ids"
-version = "0.1.273"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=a57f84a1a786bb4d6435e0c47300886de7616b3d#a57f84a1a786bb4d6435e0c47300886de7616b3d"
+version = "0.1.281"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=beec085d414b98cf5d156a2556fa050b6e56962c#beec085d414b98cf5d156a2556fa050b6e56962c"
 dependencies = [
  "schemars",
  "serde",

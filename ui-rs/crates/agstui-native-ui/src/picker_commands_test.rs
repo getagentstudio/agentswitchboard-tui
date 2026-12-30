@@ -209,3 +209,52 @@ fn check_registry(ui: &opencode_tui::Tui) {
         }
     }
 }
+
+#[test]
+fn live_query_and_filter_cycle_at_phone_and_desktop_width() {
+    use super::super::dialog_input::{shell_width, type_text};
+    for width in [48, 120] {
+        shell_width(
+            home_enter::peer(Order::Picker(12)),
+            Route::Home,
+            width,
+            move |ui, _, _, _| {
+                let owner = ui.weak();
+                let mut phase = 0;
+                ui.app.on_headless_frame(move |cx, frame| {
+                    let ui = owner.upgrade().unwrap();
+                    let text = frame.text();
+                    if !ui.dialogs.is_open() {
+                        return;
+                    }
+                    let key = match phase {
+                        0 if text.contains("Notebook 0") => {
+                            assert_eq!(frame.row(0).find("Sessions"), Some(1), "{text}");
+                            assert!(frame.row(0).trim_end().ends_with("esc"), "{text}");
+                            assert!(frame.row(1).contains("Search sessions…"), "{text}");
+                            assert!(frame.row(2).contains("Waiting"), "{text}");
+                            assert!(frame.row(3).trim().is_empty(), "{text}");
+                            assert!(frame.row(4).contains("Notebook 0"), "{text}");
+                            phase = 1;
+                            cx.app().defer(|cx| type_text(cx.app(), "BOOK 11"));
+                            return;
+                        }
+                        1 if text.contains("Notebook 11") && !text.contains("Notebook 0") => "tab",
+                        2 | 3 if text.contains("No matching sessions") => "tab",
+                        4 if text.contains("Notebook 11") => {
+                            assert!(text.contains("BOOK 11"), "{text}");
+                            cx.quit();
+                            return;
+                        }
+                        _ => return,
+                    };
+                    phase += 1;
+                    cx.app().defer(move |cx| {
+                        cx.app()
+                            .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()))
+                    });
+                });
+            },
+        );
+    }
+}

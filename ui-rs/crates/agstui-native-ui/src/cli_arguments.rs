@@ -14,10 +14,12 @@ pub enum Invocation {
     Help,
     Version,
     Launch(CliOptions),
+    Lookup(CliOptions, String),
 }
 
 pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, StartupError> {
     let mut options = CliOptions::default();
+    let mut lookup = None;
     while let Some(flag) = args.next() {
         let flag = flag.to_str().ok_or(StartupError::Arguments)?;
         let (name, inline) = match flag.split_once('=') {
@@ -27,7 +29,9 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, Sta
         let session = name == "--session";
         let slot = match name {
             "--help" | "--version" | "-h" | "-V"
-                if options == CliOptions::default() && args.next().is_none() =>
+                if lookup.is_none()
+                    && options == CliOptions::default()
+                    && args.next().is_none() =>
             {
                 return Ok(if matches!(name, "--help" | "-h") {
                     Invocation::Help
@@ -35,7 +39,7 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, Sta
                     Invocation::Version
                 });
             }
-            "--session" if options.session.is_none() => &mut options.session,
+            "--session" if lookup.is_none() && options.session.is_none() => &mut options.session,
             "--machine" if options.machine.is_none() => &mut options.machine,
             "--workspace" if options.workspace.is_none() => &mut options.workspace,
             _ => return Err(StartupError::Arguments),
@@ -45,6 +49,21 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, Sta
             .or_else(|| args.next())
             .and_then(|v| v.into_string().ok())
             .ok_or(StartupError::Arguments)?;
+        if session && Uuid::parse_str(&text).is_err() {
+            let query = crate::session_picker_rows::clean(&text);
+            if text.chars().any(char::is_control)
+                || query.is_empty()
+                || query.starts_with('-')
+                || (text.len() == 36
+                    && [8, 13, 18, 23]
+                        .iter()
+                        .all(|i| text.as_bytes().get(*i) == Some(&b'-')))
+            {
+                return Err(StartupError::Arguments);
+            }
+            lookup = Some(query);
+            continue;
+        }
         let text = if session {
             text.to_ascii_lowercase()
         } else {
@@ -60,7 +79,10 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, Sta
         }
         *slot = Some(id);
     }
-    Ok(Invocation::Launch(options))
+    Ok(match lookup {
+        Some(query) => Invocation::Lookup(options, query),
+        None => Invocation::Launch(options),
+    })
 }
 #[cfg(test)]
 #[path = "cli_arguments_hegel_test.rs"]
@@ -68,3 +90,7 @@ mod campaign;
 #[cfg(test)]
 #[path = "cli_arguments_test.rs"]
 mod tests;
+
+pub(crate) fn launch_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(Into::into)
+}

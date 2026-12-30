@@ -1,7 +1,6 @@
 use crate::{
     PluginAction, PluginHandle, SwitchboardPluginState,
     dialog_layout::{Cursor, Grid, close_on_input, key_name, layer, register_dialog},
-    driving_status_surface::LATEST,
     plugin_state::SearchState,
 };
 use agentstudio_gateway_contract::session_read_wire::{
@@ -36,7 +35,6 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
         rows: grid.rows.saturating_sub(2),
         ..grid
     };
-    let latest = state.snapshot().active.is_some_and(|a| a.newer_trimmed);
     let ui = state.interaction();
     let mut rows = vec![
         grid.row("heading", "Search sessions", true),
@@ -58,9 +56,7 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
             let selected = cursor.position.min(hits.len().saturating_sub(1));
             let refusal = hits.get(selected).and_then(too_deep);
             let refusal = refusal.map_or_else(Vec::new, |reason| grid.wrap(&reason));
-            let room = grid
-                .rows
-                .saturating_sub(rows.len() + 2 + usize::from(latest) + refusal.len());
+            let room = grid.rows.saturating_sub(rows.len() + 2 + refusal.len());
             for index in cursor.window(room, hits.len()) {
                 if let Some(hit) = hits.get(index) {
                     let selected = cursor.position == index;
@@ -83,12 +79,6 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
                 rows.push(grid.row(format!("too-deep-{index}"), line, true));
             }
         }
-    }
-    if latest {
-        rows.push(crate::dialog_layout::tappable(
-            "reload-tail",
-            grid.row("latest", "Reload live tail", true),
-        ));
     }
     let keys = if matches!(ui.search, SearchState::Idle) {
         "Enter to search · Esc close"
@@ -217,10 +207,6 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 if !matches!(event, Event::Submit { .. }) {
                     return Handled::Consume;
                 }
-            }
-            if crate::dialog_layout::tapped(event) == Some("reload-tail") {
-                host.dispatch(LATEST, None);
-                return close_on_input(host, NAME, event);
             }
             if crate::dialog_layout::tapped(event) == Some("through-hit") {
                 if submit(state, cursor.borrow().position, true) {

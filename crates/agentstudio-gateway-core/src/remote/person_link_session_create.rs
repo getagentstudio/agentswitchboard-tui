@@ -91,6 +91,13 @@ fn local_reply(reply: RemoteReply) -> Reply {
                 Refusal::ParentIsDelegate {} => Reason::ParentIsDelegate,
                 Refusal::FullAccessForbidden {} => Reason::FullAccessForbidden,
                 Refusal::MachineOffline {} => Reason::MachineOffline,
+                Refusal::MachineRequiresUpdate { .. } => {
+                    return Reply::Refused {
+                        reason: Reason::CapabilityUnavailable,
+                        detail: "Update Switchboard on the selected Mac before starting a session."
+                            .into(),
+                    };
+                }
                 Refusal::MachineDoesNotHandleCreate {} => Reason::MachineDoesNotHandleCreate,
                 Refusal::UnsupportedProgram {} => Reason::UnsupportedProgram,
                 Refusal::ExecutionFailed { message } => {

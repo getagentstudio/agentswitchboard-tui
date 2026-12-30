@@ -4,9 +4,9 @@ use agentstudio_gateway_contract::session_read_wire::{
 pub const DEFAULT_MAX_RETAINED_MESSAGES: usize = 400;
 /// Default ordinary page request size (matches opencode-store's 60-row window; <= 200).
 pub const DEFAULT_PAGE_MESSAGE_LIMIT: u32 = 60;
-/// Default per-page item byte budget (400 KiB; well inside gateway ReadLimits::CANDIDATE
+/// Default per-page item byte budget (1280 KiB; well inside gateway ReadLimits::CANDIDATE
 /// page_bytes = min(4 MiB, (RESPONSE_BYTES - 64 KiB) / 3) = 1,376,256 bytes at page_service.rs:39-57).
-pub const DEFAULT_PAGE_MAX_BYTES: u32 = 400 * 1024;
+pub const DEFAULT_PAGE_MAX_BYTES: u32 = 1280 * 1024;
 /// Default in-memory retained byte ceiling for one projected session window (4 MiB).
 pub const DEFAULT_MAX_RETAINED_BYTES: usize = 4 * 1024 * 1024;
 /// Default byte ceiling across all ephemeral LivePiece overlays for one session (256 KiB).

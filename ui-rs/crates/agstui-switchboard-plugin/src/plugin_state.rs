@@ -1,3 +1,7 @@
+#[path = "command_lifecycle.rs"]
+pub(crate) mod command_lifecycle;
+#[path = "control_state.rs"]
+pub(crate) mod control_state;
 use agentstudio_gateway_contract::{
     local_approval_wire::GatewayApprovalAnswer,
     observation_records::{QueuePauseReason, WaitingPromptSummary},
@@ -16,6 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// Effects run on the desktop owner's executor. A jump must focus its target
 /// before passing the hit to ProjectionStoreBridge::jump.
 pub enum PluginAction {
+    ShowSessions,
     RefreshSessions,
     RemoveFiles(SessionRef),
     RefreshApprovals(SessionRef, u64),
@@ -299,6 +304,7 @@ pub(crate) struct Interaction {
     pub query: String,
     pub search: SearchState,
     pub generation: u64,
+    pub published_controls: control_state::PublishedControls,
     pub armed: Option<crate::interrupt_gesture::FirstPress>,
     pub interrupted: Option<(SessionRef, String)>,
     pub questions: std::collections::HashSet<SessionRef>,
@@ -311,6 +317,7 @@ type ReturnWriting = dyn Fn(&SessionRef, &str, String) + Send + Sync;
 pub struct SwitchboardPluginState {
     pub(crate) return_writing: Option<Box<ReturnWriting>>,
     before_action: Option<Box<dyn Fn() + Send + Sync>>,
+    pub(crate) wake_after: Option<Box<dyn Fn(u64, Waker) + Send + Sync>>,
     pub(crate) clock: Option<Box<dyn Fn() -> u64 + Send + Sync>>,
     snapshot: Box<dyn Fn() -> ScreenSnapshot + Send + Sync>,
     dispatch: Box<dyn Fn(PluginAction) + Send + Sync>,
@@ -326,6 +333,7 @@ impl SwitchboardPluginState {
             before_action: None,
             return_writing: None,
             clock: None,
+            wake_after: None,
             snapshot: Box::new(snapshot),
             dispatch: Box::new(dispatch),
             interaction: Mutex::default(),
@@ -355,6 +363,11 @@ impl SwitchboardPluginState {
     }
 
     #[must_use]
+    pub fn with_notice_timer(mut self, wake: impl Fn(u64, Waker) + Send + Sync + 'static) -> Self {
+        self.wake_after = Some(Box::new(wake));
+        self
+    }
+    #[must_use]
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         self.clock = Some(Box::new(now));
         self
@@ -382,8 +395,7 @@ impl SwitchboardPluginState {
             .commands
             .iter()
             .find(|c| {
-                c.stopping_turn(&active.target, Some(&turn))
-                    && !crate::driving_status_surface::stop_failed(c)
+                c.stopping_turn(&active.target, Some(&turn)) && !command_lifecycle::stop_failed(c)
             })
             .map(|c| (turn, c.command_id.clone()))
     }
@@ -400,9 +412,9 @@ impl SwitchboardPluginState {
             .commands
             .iter()
             .find(|c| c.command_id == command_id && c.target == active.target)
-            && crate::driving_status_surface::stop_failed(command)
+            && command_lifecycle::stop_failed(command)
         {
-            return StopProgress::Failed(crate::driving_status_surface::stop_reason(command));
+            return StopProgress::Failed(command_lifecycle::stop_reason(command));
         }
         match active.running_turn_id.as_deref() {
             None => StopProgress::Ended,

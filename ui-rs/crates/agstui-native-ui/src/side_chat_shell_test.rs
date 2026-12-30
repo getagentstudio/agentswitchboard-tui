@@ -112,6 +112,7 @@ fn exercise(case: Case) {
     });
     let resume = crate::resume_report::ResumeReport::new(transport.clone(), None, None);
     let observed = calls.clone();
+    let connection = transport.clone();
     let parent = transport.read_chat(|_, _, _, _, _, target| target.unwrap().clone());
     let timer = clock.clone();
     let exercise = |tui: &Rc<opencode_tui::Tui>| {
@@ -206,7 +207,7 @@ fn exercise(case: Case) {
                 {
                     phase = 60;
                     cx.app().defer(move |cx| {
-                        crate::shell_schedule::tap_word(cx.app(),"Search");
+                        tui.keymap.dispatch("switchboard.search",None);
                         type_text(cx.app(), "build");
                     });
                 }
@@ -303,7 +304,7 @@ fn exercise(case: Case) {
                     });
                 }
                 10 if matches!(case, Case::Menu | Case::Elsewhere)
-                    && screen.contains("Enter opens it again.") =>
+                    && screen.contains("Enter to reopen.") =>
                 {
                     // This prompt was refused. Wait for the vendor's failure callback
                     // to restore it before simulating the user's deliberate clear.
@@ -345,7 +346,8 @@ fn exercise(case: Case) {
                     phase = 64;
                     cx.app().defer(move |cx| key(cx.app(), "enter"));
                 }
-                64 if !screen.contains("Enter opens it again.")
+                64 if !screen.contains("Enter to reopen.")
+                    && connection.connection().live()
                     && observed.lock().unwrap().observations.len() >= 2 =>
                 {
                     assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(), "");
@@ -355,7 +357,7 @@ fn exercise(case: Case) {
                         key(cx.app(), "enter");
                     });
                 }
-                10 if screen.contains("Enter opens it again.") => {
+                10 if screen.contains("Enter to reopen.") => {
                     phase = 11;
                     cx.app().defer(move |cx| {
                         type_text(
@@ -371,7 +373,7 @@ fn exercise(case: Case) {
                 }
                 11 if case == Case::ReopenEdit
                     && screen.contains("Not sent")
-                    && !screen.contains("Enter opens it again.")
+                    && !screen.contains("Enter to reopen.")
                     && observed.lock().unwrap().observations.len() >= 2 =>
                 {
                     assert_eq!(
@@ -382,18 +384,20 @@ fn exercise(case: Case) {
                     cx.quit();
                 }
                 11 if refuse_reopen && screen.contains("That turn has already ended.") => {
+                    // The toast can paint before the composer receives its wake.
+                    if tui.toasts.current().is_some(){cx.app().defer(move |_|tui.toasts.dismiss());return;}
                     assert_eq!(
                         tui.textarea.borrow().as_ref().unwrap().text(),
                         "continue here"
                     );
-                    assert!(screen.contains("Enter opens it again."));
+                    assert!(!screen.contains("Enter to reopen."));
                     assert!(!screen.contains("UnexpectedStatus"));
                     finished.set(true);
                     cx.quit();
                 }
                 11 if screen.contains("Answer after reopen")
                     && observed.lock().unwrap().actions.len() == 3
-                    && !screen.contains("Enter opens it again.") =>
+                    && !screen.contains("Enter to reopen.") =>
                 {
                     finished.set(true);
                     cx.quit();
@@ -406,7 +410,7 @@ fn exercise(case: Case) {
                 }
                 20 if screen.contains("/echo-tag") && screen.contains("Repeat a tag") => {
                     phase = 21;
-                    cx.app().defer(move |cx| key(cx.app(), "enter"));
+                    cx.app().defer(move |cx| {key(cx.app(),"escape");key(cx.app(),"enter");});
                 }
                 21 if screen.contains("No command or skill called /echo.") => {
                     assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(), "/echo");
@@ -420,6 +424,7 @@ fn exercise(case: Case) {
                     assert!(!tui.keymap.commands().iter().any(|cmd|cmd.slash.as_ref().is_some_and(|slash|slash.name=="btw")));
                     cx.app().defer(move |cx| {
                         type_text(cx.app(), "/btw");
+                        key(cx.app(), "escape");
                         key(cx.app(), "enter");
                     });
                 }

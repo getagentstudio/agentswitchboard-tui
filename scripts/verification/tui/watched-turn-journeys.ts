@@ -3,7 +3,7 @@ import { commands } from "./command-titles.ts";
 import { assistantItem, messageBody, fixtureOf, numberedHistory } from "./closure-fixtures.ts";
 import { callGatewayTool, fixtureSession, primarySession } from "./gateway-tool-client.ts";
 import { adopted, type Scenario } from "./journey-case-recorder.ts";
-import { checkLostFrame, primaryTitle, secondTitle, twoSessions } from "./stage1-journeys.ts";
+import { checkLostFrame, linkBanner, primaryTitle, secondTitle, twoSessions } from "./stage1-journeys.ts";
 
 const requestId = "01938a3e-7c2d-7a11-8b22-3344556678b1";
 const request = {
@@ -34,12 +34,12 @@ const scripts = {
   "compact-after-end": [[{ kind: "finishPrompt" }]],
 };
 const outcomes = {
-  "approval-while-watching": "Review requests appears without input and disappears after another client answers",
-  "approval-after-new": "The third prompt after /new shows Review requests even when the first approval read fails",
+  "approval-while-watching": "An approval prompt line appears without input and disappears after another client answers",
+  "approval-after-new": "The third prompt after /new shows the approval line even when the first approval read fails",
   "router-restart": "The next page brings back an answer that ended during the Router outage, without a key",
   "turn-from-outside": "An outside turn offers interrupt only while it runs",
   "reconnect-during-turn": "A fresh follow restores the running turn and receives its end",
-  "compact-after-end": "Compact succeeds immediately after Ready",
+  "compact-after-end": "Compact succeeds immediately once the turn goes idle",
 };
 const grids = ["120x36", "80x30", "48x24"] as const;
 
@@ -57,26 +57,26 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
       await rig.logged("follow subscribed", 0, /fixture-observe-open/);
       await cases.check(name, async () => {
         await rig.logged("initial approval read", 0, /fixture-observe-open[\s\S]*gateway-dispatch tool=session_approvals_list/);
-        await screen.visible("initial-ready", "Ready");
         await screen.settle("initial-cut-settled");
-        adopted(!/Running|Interrupt turn|Review requests/.test(screen.flat()), "unexpected initial activity");
+        adopted(!/\bReady\b|\bRunning\b|esc interrupt|Interrupt turn|asks:|Review requests/.test(screen.flat()), "unexpected initial activity");
         if (kind === "approval-while-watching" || kind === "approval-after-new") {
           const created = kind === "approval-after-new";
           if (created) {
             await screen.type("/new");
             screen.send("Enter");
             await screen.gone("home", "Message #2");
-            await screen.visible("home-agent", "Claude · Auto", "on another Mac");
+            await screen.visible("home-agent", "Claude · Auto");
+            adopted(!screen.flat().includes("on another Mac"), "Home showed retired remote label");
             for (const turn of [1, 2, 3]) {
               const offset = rig.gatewayLog().length;
               await screen.type("Prompt " + turn);
               screen.send("Enter");
               await rig.logged("prompt-" + turn, offset, /action=autoPrompt/);
               if (turn === 1) await rig.logged("child subscribed", offset, /fixture-observe-open/);
-              await screen.visible("running-" + turn, "Running", "Interrupt turn");
+              await screen.visible("running-" + turn, "esc interrupt");
               if (turn < 3) {
                 await rig.publish();
-                await screen.visible("ended-" + turn, "Ready");
+                await screen.gone("ended-" + turn, "esc interrupt");
               }
             }
           }
@@ -89,9 +89,9 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
           const target = fixtureSession(session);
           await rig.logged("early read", offset, created ? /fixture-approval-early .*failed=true/ : /fixture-approval-early .*failed=false/);
           await rig.logged("request visible", offset, /fixture-approval-visible/);
-          await screen.visible("arrived", "Review requests");
+          await screen.visible("arrived", "Claude asks: approval needed");
           await rig.capture(screen, name + "-waiting", true);
-          screen.tap("Review requests");
+          screen.tap("asks:");
           await screen.visible("open-request", "Read guide");
           const { body } = await callGatewayTool(rig.socket, "approval_decide", {
             target, requestId, operationId: Bun.randomUUIDv7(),
@@ -99,55 +99,55 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
           });
           adopted(body.includes("savedDecision"), "second client did not save the decision");
           await rig.logged("list after decision", offset, /tool=approval_decide[\s\S]*tool=session_approvals_list/);
-          await screen.gone("decided-elsewhere", "Review requests", "Read guide", "No waiting requests");
+          await screen.gone("decided-elsewhere", "asks:", "Read guide", "No waiting requests");
           await screen.type("draft after approval");
           await screen.visible("typing-again", "draft after approval");
-          if (created) await screen.visible("still-running", "Interrupt turn", "Running", "draft after approval");
+          if (created) await screen.visible("still-running", "esc interrupt", "draft after approval");
           else await screen.settle("approval-cleared");
-          adopted(!screen.flat().includes("Requests not readable"), "approval read failed");
+          adopted(!/Approvals unavailable|Requests not readable/.test(screen.flat()), "approval read failed");
         } else if (kind === "compact-after-end") {
           await screen.type("One prompt");
           screen.send("Enter");
-          await screen.visible("busy", "Running", "Interrupt turn");
+          await screen.visible("busy", "esc interrupt");
           await rig.publish();
-          await screen.visible("finished", "Ready");
+          await screen.gone("finished", "esc interrupt");
           const offset = rig.gatewayLog().length;
           await screen.command(commands.compact);
           await rig.logged("compact", offset, /action=compactSession/);
           await screen.visible("confirmed", "Session compacted");
         } else {
           await rig.publish();
-          await screen.visible("external", "Running", "Interrupt turn");
+          await screen.visible("external", "esc interrupt");
           await rig.capture(screen, name + "-running", true);
           if (kind === "router-restart") {
             await rig.publish();
-            const loss = await screen.visible("router-down", "The Router on this Mac", "hasn't answered", "Refresh");
-            adopted(!loss.includes("Ready"), "idle shown while the Router was away");
+            const loss = await screen.visible("router-down", linkBanner);
+            checkLostFrame(loss);
+            adopted(!loss.includes("esc interrupt"), "running hint shown while the Router was away");
             const offline = await screen.settle("router-down-settled");
-            adopted(offline.includes("hasn't answered") && !offline.includes("Ready"), "the offline state did not hold");
+            adopted(offline.includes(linkBanner) && !offline.includes("esc interrupt"), "the offline state did not hold");
             await rig.capture(screen, name + "-offline", true);
             const offset = rig.gatewayLog().length;
             await rig.publish();
             await rig.logged("resubscribe", offset, /fixture-observe-open/);
-            await screen.visible("answered", "Answer during the restart", "Ready");
-            await screen.gone("restored", "hasn't answered", "Refresh · Reconnect");
+            await screen.visible("answered", "Answer during the restart");
+            await screen.gone("restored", linkBanner, "esc interrupt");
           } else if (kind === "reconnect-during-turn") {
             const offset = rig.gatewayLog().length;
             await rig.publish();
-            const lost = await screen.visible("link-lost", "Connection lost at", "What you see is from then.", "Trying again …", "Refresh · Reconnect");
+            const lost = await screen.visible("link-lost", linkBanner);
             checkLostFrame(lost);
             // This outage heals on its own. Sample at resubscription instead of
             // asking the running animation to stop for a quiet interval.
             await rig.logged("new follow", offset, /fixture-observe-open/);
             const switching = screen.raw();
-            if (switching.includes("Connection lost at")) checkLostFrame(switching);
-            const resumed = await screen.observe("resumed", (text) => text.includes("Running") &&
-              text.includes("Interrupt turn") && !text.includes("Connection lost"));
-            adopted(!resumed.includes("Ready"), "idle shown after resuming an active turn");
+            if (switching.includes("Connection lost")) checkLostFrame(switching);
+            const resumed = await screen.observe("resumed", (text) =>
+              text.includes("esc interrupt") && !text.includes("Connection lost"));
+            adopted(!/\bReady\b/.test(resumed), "retired idle banner shown after resuming an active turn");
           }
           if (kind !== "router-restart") await rig.publish();
-          await screen.visible("ended-ready", "Ready");
-          await screen.gone("ended", "Running", "Interrupt turn");
+          await screen.gone("ended", "esc interrupt");
           adopted(!rig.gatewayLog().includes("action=autoPrompt"), "the UI started the outside turn");
         }
         await rig.capture(screen, name + "-after", kind === "approval-after-new");
@@ -167,32 +167,50 @@ const backgroundTabs: Scenario = {
     });
     await rig.startGateway(["--fixture-file", file, ...twoSessions]);
     const screen = await rig.openScreen("ui", "120x36");
+    const rowPair = (raw: string, title: string): [string, string] | undefined => {
+      const lines = raw.split("\n");
+      const at = lines.findIndex((row) => row.includes(title));
+      return at >= 0 ? [lines[at] ?? "", lines[at + 1] ?? ""] : undefined;
+    };
     await cases.check("background-tabs", async () => {
       await screen.pickSession(primaryTitle);
       await screen.visible("front", "Message #2");
       await rig.publish();
-      await screen.visible("running", "Running", "Interrupt turn");
+      await screen.visible("running", "esc interrupt");
       await screen.pickSession(secondTitle);
       await screen.visible("second", "Daily fixture assistant reply");
       screen.send("-l", "/sessions", "Enter");
-      await screen.observe("behind-running", (_, raw) => raw.split("\n").some(row => row.includes(primaryTitle) && row.includes("· running")));
+      await screen.observe("behind-running", (_, raw) => {
+        const pair = rowPair(raw, primaryTitle);
+        return !!pair && pair[1].includes("Running");
+      });
       await rig.publish();
-      await screen.observe("behind-done", (_, raw) => raw.split("\n").some(row => row.includes(primaryTitle) && row.includes("· done")));
+      await screen.observe("behind-done", (_, raw) => {
+        const pair = rowPair(raw, primaryTitle);
+        return !!pair && !pair[1].includes("Running");
+      });
       await rig.capture(screen, "behind-done", true);
       screen.send("Escape");
-      await screen.gone("closed", "Enter switch");
+      await screen.gone("closed", "Search sessions");
       await rig.publish();
-      await screen.visible("attention", "“Daily fixture” needs you", "Daily fixture assistant reply");
+      await screen.settle("behind-waits-settled");
+      await screen.visible("stays-second", "Daily fixture assistant reply");
       adopted(!screen.flat().includes("Read guide"), "a background approval opened a dialog");
       await rig.capture(screen, "behind-waits", true);
       screen.send("-l", "/sessions", "Enter");
-      await screen.observe("behind-first", (_, raw) => {
-        const rows = raw.split("\n").filter(row => row.includes("[claude]"));
-        return !!rows[0]?.includes(primaryTitle) && rows[0].includes("needs you");
+      await screen.observe("behind-first", (flat, raw) => {
+        const lines = raw.split("\n");
+        const first = lines.findIndex((row) => row.includes(primaryTitle));
+        const second = lines.findIndex((row) => row.includes(secondTitle));
+        return flat.includes("Waiting (1)") &&
+          raw.includes("Search sessions") &&
+          first >= 0 &&
+          (second < 0 || first < second) &&
+          (lines[first + 1] ?? "").includes("Needs approval");
       });
       screen.send("Escape");
-      await screen.gone("behind-picker-closed", "Enter switch");
-      await screen.visible("background-still-waiting", "needs you", "Daily fixture assistant reply");
+      await screen.gone("behind-picker-closed", "Search sessions");
+      await screen.visible("background-still-waiting", "Daily fixture assistant reply");
       adopted(!screen.flat().includes("Read guide"), "a background approval opened after closing /sessions");
     });
     await screen.exitCleanly();
@@ -208,12 +226,13 @@ const returningApproval: Scenario = {
     const screen = await rig.openScreen("ui", "120x36");
     await screen.pickSession(primaryTitle);
     await cases.check("returning-approval", async () => {
-      await screen.visible("ready", "Ready", "Message #2");
+      await screen.visible("ready", "Message #2");
+      await screen.settle("initial-ready");
       await rig.publish();
-      await screen.visible("running", "Running", "Interrupt turn");
+      await screen.visible("running", "esc interrupt");
       await rig.publish();
-      await screen.visible("waiting", "Review requests");
-      screen.tap("Review requests");
+      await screen.visible("waiting", "Claude asks: approval needed");
+      screen.tap("asks:");
       await screen.visible("before-cut", "Read guide", "Allow once");
       const offset = rig.gatewayLog().length;
       await rig.publish();
@@ -226,8 +245,8 @@ const returningApproval: Scenario = {
       adopted(!rig.gatewayLog().slice(offset).includes("tool=approval_decide"), "return submitted an answer");
       await rig.capture(screen, "approval-returned", true);
       screen.send("Escape");
-      await screen.gone("box-closed", "Read guide");
-      await screen.visible("still-waiting", "Running", "Review requests");
+      await screen.gone("box-closed", "Approval 1/1", "Allow once");
+      await screen.visible("still-waiting", "esc interrupt", "Claude asks: approval needed");
     });
     await screen.exitCleanly();
   },

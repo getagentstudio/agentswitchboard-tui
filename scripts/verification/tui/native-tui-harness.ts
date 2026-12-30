@@ -8,7 +8,7 @@ import { until, type Executable } from "./fixture-terminal.ts";
 import { assertEmptyEntitlements, buildNative, rootTarget, sign } from "./launcher-artifacts.ts";
 
 export const searchNeedle = "wterm-needle-beta-77";
-export const trimLabel = "Reload live tail";
+export const trimLabel = "Jump to latest";
 export const postIdleScripted = (turnCount: number = 520): string =>
   `Post-idle live SSE update #${turnCount + 2} confirming quiet stream survival.`;
 

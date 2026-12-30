@@ -131,7 +131,14 @@ fn exercise(ending: Ending) {
                 let screen = frame.text();
                 let keys: &[&str] = match phase {
                     0 if screen.contains("Native test") => &["enter"],
-                    1 if screen.contains("Claude · Code") && screen.contains("Sonnet 4") => {
+                    // Advancing the settings clock must not expire the independent startup approval read.
+                    1 if screen.contains("Claude · Code")
+                        && screen.contains("Sonnet 4")
+                        && agstui_switchboard_plugin::PluginHandle::for_window()
+                            .and_then(|handle| handle.picker_snapshot().active)
+                            .and_then(|chat| chat.approvals)
+                            .is_some_and(|slot| slot.fresh_items().is_some()) =>
+                    {
                         assert!(
                             ui.local
                                 .agents()
@@ -184,7 +191,7 @@ fn exercise(ending: Ending) {
                             &[]
                         }
                     }
-                    6 if ending == Ending::Failed && !screen.contains("Mode not known") => {
+                    6 if ending == Ending::Failed && !screen.contains("Couldn't read the mode") => {
                         clock.advance(Duration::from_secs(1));
                         cx.app().request_redraw();
                         return;
@@ -201,7 +208,10 @@ fn exercise(ending: Ending) {
                         assert_eq!(sent.get(), 0);
                         &["enter"]
                     }
-                    6 if screen.contains("Mode not known") && screen.contains("Press Enter to") => {
+                    6 if (screen.contains("The agent doesn't name its mode")
+                        || screen.contains("Couldn't read the mode"))
+                        && screen.contains("Press Enter to") =>
+                    {
                         assert_eq!(sent.get(), 0);
                         if ending == Ending::Pick {
                             &["shift+tab"]
@@ -226,7 +236,7 @@ fn exercise(ending: Ending) {
                             ending,
                             Ending::Unnamed | Ending::Unlisted | Ending::Locked | Ending::Failed
                         ) {
-                            phase == 7 && screen.contains("Mode not known")
+                            phase == 7 && !screen.contains("Press Enter to send")
                         } else {
                             ending == Ending::Same && screen.contains("Claude · Code")
                         });

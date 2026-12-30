@@ -95,6 +95,28 @@ pub struct SessionCapabilitiesArguments {
 pub use switchboard_session_calls::session_client::{
     self as client, FileFilter, SessionCapabilities,
 };
+pub use switchboard_session_calls::side_question;
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SideFork {
+    pub child: SessionRef,
+    pub lease_id: String,
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SideKeep {
+    pub kept: KeptSession,
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptSession {
+    pub session: SessionRef,
+}
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SideDispose {
+    pub disposed: bool,
+}
 pub use switchboard_session_calls::{CommandResponse, StageResponse};
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -117,6 +139,33 @@ pub enum Routed<T> {
     deny_unknown_fields
 )]
 pub enum ClientTool {
+    SessionSideQuestion {
+        target: SessionRef,
+        request_id: String,
+        question: String,
+    },
+    SessionSideQuestionCancel {
+        target: SessionRef,
+        request_id: String,
+    },
+    SessionSideQuestionStatus {
+        target: SessionRef,
+        request_id: String,
+    },
+    SessionSideFork {
+        target: SessionRef,
+        request_id: String,
+    },
+    SessionSideKeep {
+        target: SessionRef,
+        request_id: String,
+        lease_id: String,
+    },
+    SessionSideDispose {
+        target: SessionRef,
+        request_id: String,
+        lease_id: String,
+    },
     SessionCapabilities {
         target: SessionRef,
     },
@@ -165,7 +214,13 @@ impl ClientTool {
     pub fn target(&self) -> Option<&SessionRef> {
         match self {
             Self::SessionStartOptions { .. } => None,
-            Self::SessionCapabilities { target }
+            Self::SessionSideQuestion { target, .. }
+            | Self::SessionSideQuestionCancel { target, .. }
+            | Self::SessionSideQuestionStatus { target, .. }
+            | Self::SessionSideFork { target, .. }
+            | Self::SessionSideKeep { target, .. }
+            | Self::SessionSideDispose { target, .. }
+            | Self::SessionCapabilities { target }
             | Self::SessionFilesFind { target, .. }
             | Self::SessionSettingsChange { target, .. }
             | Self::SessionAttachmentBegin { target, .. }

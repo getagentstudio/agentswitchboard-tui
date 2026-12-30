@@ -30,6 +30,22 @@ pub(crate) fn decode_path_segment(segment: &str) -> Option<String> {
 }
 
 impl SwitchboardTransport {
+    /// Claim the one post-layout scroll for this focused attachment.
+    pub fn take_tail_reattached(&self, session_id: &str) -> bool {
+        let mut state = self.lock();
+        let Screen {
+            focused,
+            attachment,
+            ..
+        } = &mut *state;
+        attachment.as_mut().is_some_and(|a| {
+            a.target.session_id == session_id
+                && focused.as_ref() == Some(&a.target)
+                && !a.projection.newer_trimmed()
+                && std::mem::take(&mut a.reattached_tail)
+        })
+    }
+
     pub(crate) fn detach_locked(&self, state: &mut Screen) {
         state.store_lagged = false;
         state.selection.admission_alias = None;
@@ -79,6 +95,16 @@ impl SwitchboardTransport {
             .iter()
             .find(|message| message.items.iter().any(|item| item.item_id() == item_id))
             .map(|message| message.stable_id.clone())
+    }
+
+    /// Resolve the gateway item to the message group that OpenCode can center.
+    pub fn search_window_for_item(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+        item_id: &str,
+    ) -> Option<opencode_store::Window> {
+        self.message_stable_id_for_item(target, item_id)
+            .map(opencode_store::Window::Around)
     }
 
     fn begin_page(&self, id: &str, query: PageQuery) -> Result<(PageJob, PageStep), Response> {
@@ -335,6 +361,7 @@ impl PageJob {
                 .then(|| ShownMessages::of(a));
                 match a.publish_page(&pending.ticket, reply) {
                     Ok(()) => {
+                        a.labels.usage = crate::usage_readings::UsageWindow::read(&a.projection);
                         if let Some(shown) = shown {
                             shown.emit_missed(transport, a);
                         }
@@ -345,6 +372,15 @@ impl PageJob {
             };
             let blocked_changed = was_blocked || a.projection.newest_too_large();
             let newer_trimmed = a.projection.newer_trimmed();
+            if matches!(self.goal, PageGoal::Newest)
+                && pending.ticket.selector_kind == PageSelectorKind::Newest
+                && matches!(next, Ok(PageStep::Ready(_)))
+                && was_trimmed
+                && !newer_trimmed
+                && !a.projection.newest_too_large()
+            {
+                a.reattached_tail = true;
+            }
             let restart_follow = needed_fresh_cut && !a.projection.needs_fresh_cut();
             if can_follow
                 && live

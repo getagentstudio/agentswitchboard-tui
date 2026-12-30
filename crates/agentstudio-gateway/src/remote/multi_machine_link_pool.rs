@@ -31,6 +31,7 @@ struct MachineLinkSlot {
     serving: Option<ConnectionNumber>,
     _reconnector: OwnedTask,
     _refresher: OwnedTask,
+    _refresh_now: mpsc::Sender<()>,
     _handoff: OwnedTask,
     /// The reconnector runs until this is dropped.
     _reconnect_wake: watch::Sender<u64>,
@@ -142,8 +143,6 @@ impl MultiMachineLinkPool {
         let reconnector = link
             .redial
             .keep_connected(tickets, self.diagnostics.clone(), wake);
-        // Nothing asks for a ticket early: the clock alone drives this one.
-        let (_, refresh_now) = mpsc::channel(1);
         let refresher = keep_link_ticket_fresh(
             link.renewal,
             client,
@@ -151,7 +150,7 @@ impl MultiMachineLinkPool {
             self.clock.clone(),
             scope,
             issued.expires_at_ms,
-            refresh_now,
+            link.refresh_requests,
         );
         let slot = MachineLinkSlot {
             opened,
@@ -159,6 +158,7 @@ impl MultiMachineLinkPool {
             serving: Some(link.connection),
             _reconnector: reconnector,
             _refresher: refresher,
+            _refresh_now: link.refresh_now,
             _handoff: link.handoff,
             _reconnect_wake: reconnect_wake,
             _connection: link.open_connection,

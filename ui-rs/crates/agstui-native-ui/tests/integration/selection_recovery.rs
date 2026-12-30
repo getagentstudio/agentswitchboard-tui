@@ -153,7 +153,10 @@ fn open_at_width(choice: Choice, reopen: bool, width: u16) {
                         phase = 9;
                         &["g", "o", "enter"]
                     }
-                    10 if sent.get() == 1 && ready && screen.contains("Ready") => {
+                    10 if sent.get() == 1
+                        && ready
+                        && (!screen.contains("esc interrupt") && !screen.contains("Ready")) =>
+                    {
                         phase = 2;
                         cx.app().defer(move |_| {
                             tui.keymap.dispatch("variant.list", None);
@@ -269,7 +272,7 @@ fn open_at_width(choice: Choice, reopen: bool, width: u16) {
                             | Choice::Late
                             | Choice::Unlisted
                     ) && sent.get() == 1
-                        && screen.contains("Ready") =>
+                        && (!screen.contains("esc interrupt") && !screen.contains("Ready")) =>
                     {
                         assert_eq!(
                             screen.contains("high"),
@@ -317,7 +320,7 @@ fn open_at_width(choice: Choice, reopen: bool, width: u16) {
                     }
                     8 if sent.get() == 1
                         && choice == Choice::Unsupported
-                        && screen.contains("Ready")
+                        && (!screen.contains("esc interrupt") && !screen.contains("Ready"))
                         && screen.contains("Claude · Code · Opus Claude · medium") =>
                     {
                         // The transcript names the new effort before the composer updates.
@@ -382,7 +385,7 @@ fn open_at_width(choice: Choice, reopen: bool, width: u16) {
                             screen
                                 .split_whitespace()
                                 .collect::<String>()
-                                .contains(r#"Theagentrefusedthechange.Itkeeps"Code"."#),
+                                .contains(r#"Theagentrefusedthechange."#),
                             "{screen}"
                         );
                         phase = 8;
@@ -390,7 +393,7 @@ fn open_at_width(choice: Choice, reopen: bool, width: u16) {
                     }
                     9 if sent.get() == 1 + usize::from(choice == Choice::SecondDraft)
                         && !screen.contains("Not changed")
-                        && screen.contains("Ready") =>
+                        && (!screen.contains("esc interrupt") && !screen.contains("Ready")) =>
                     {
                         &[]
                     }

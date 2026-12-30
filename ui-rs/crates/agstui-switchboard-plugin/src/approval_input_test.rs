@@ -366,3 +366,59 @@ fn standalone_choice_needs_a_mark_or_completed_other() {
         }
     }
 }
+
+#[test]
+fn two_other_fields_advance_immediately_but_review_waits_for_a_fresh_confirmation() {
+    use std::sync::atomic::Ordering;
+    let f=fixture_for(serde_json::from_value(json!({"kind":"providerQuestion","requestId":"q","prompt":"Options","fields":[
+        {"kind":"singleChoice","fieldId":1,"label":"First","required":false,"options":[{"optionId":1,"label":"One"}]},
+        {"kind":"text","fieldId":2,"label":"Other","required":false},
+        {"kind":"singleChoice","fieldId":3,"label":"Second","required":false,"options":[{"optionId":1,"label":"Two"}]},
+        {"kind":"text","fieldId":4,"label":"Other","required":false}
+    ]})).unwrap());
+    let view = || text(&f.view_now(NAME, (80, 30)));
+    for (label, value) in [("First", "alpha"), ("Second", "beta")] {
+        assert!(view().contains("Other…"));
+        f.tap(NAME, "choice-1");
+        f.screen
+            .lock()
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap()
+            .live_revision += 1;
+        f.key(NAME, "enter");
+        let shown = view();
+        assert!(
+            shown.contains(&format!("{label} · Other")) && shown.contains("Type your answer"),
+            "{shown}"
+        );
+        f.event(NAME, json!({"type":"submit","node":"answer","text":value}));
+        assert!(f.actions.try_recv().is_err());
+    }
+    let review = view();
+    assert!(
+        review.contains("alpha") && review.contains("beta"),
+        "{review}"
+    );
+    f.now.store(699, Ordering::SeqCst);
+    f.key(NAME, "enter");
+    assert!(f.actions.try_recv().is_err());
+    f.now.store(700, Ordering::SeqCst);
+    f.screen
+        .lock()
+        .unwrap()
+        .active
+        .as_mut()
+        .unwrap()
+        .live_revision += 1;
+    f.key(NAME, "enter");
+    assert!(f.actions.try_recv().is_err());
+    view();
+    f.now.store(1400, Ordering::SeqCst);
+    f.key(NAME, "enter");
+    assert!(matches!(
+        f.actions.try_recv(),
+        Ok(PluginAction::Decide { .. })
+    ));
+}

@@ -349,3 +349,44 @@ pub(crate) struct StartInput {
     pub agent: String,
     pub model: adapter_api::generated::ModelRef,
 }
+
+impl crate::SwitchboardTransport {
+    pub fn picker_details(&self, row: &ListedSession) -> PickerDetails {
+        let state = self.lock();
+        let selection = &state.selection;
+        let target = row.endpoint.clone().map(|endpoint| SessionRef {
+            endpoint,
+            session_id: row.session_id.clone(),
+        });
+        let machine = selection
+            .machines
+            .as_ref()
+            .and_then(|all| all.iter().find(|m| m.machine_id == row.machine_id));
+        let workspace = selection.workspaces.iter().flatten().find(|w| {
+            Some(&w.workspace_id) == row.workspace_id.as_ref()
+                && w.machine_id.as_ref().is_none_or(|id| id == &row.machine_id)
+        });
+        PickerDetails {
+            machine: machine.and_then(|m| m.label.clone()),
+            local: machine.is_some_and(|m| m.this_mac),
+            workspace: workspace.and_then(|w| w.name.clone()),
+            folder: selection
+                .current
+                .as_ref()
+                .filter(|(id, _)| Some(id) == target.as_ref())
+                .and_then(|(_, caps)| caps.working_directory.clone()),
+            closed: target.as_ref().is_some_and(|id| state.is_closed(id)),
+            archived: target.as_ref().is_some_and(|id| state.is_archived(id)),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct PickerDetails {
+    pub machine: Option<String>,
+    pub local: bool,
+    pub workspace: Option<String>,
+    pub folder: Option<String>,
+    pub closed: bool,
+    pub archived: bool,
+}

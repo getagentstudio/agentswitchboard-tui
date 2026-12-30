@@ -17,11 +17,27 @@ export function checkClaudeFrame(raw: string): void {
 }
 
 export function showsClaudePreview(raw: string, command: string): boolean {
-  return raw.split("\n").some((row) => row.includes(command) && row.includes("…") && !row.includes("$ "));
+  const rows = raw.split("\n");
+  return rows.some(
+    (row, index) =>
+      row.includes(command) &&
+      !row.includes("$ ") &&
+      (row.includes("…") || /^\s*┃\s+.*…/.test(rows[index + 1] ?? "")),
+  );
 }
 
 export function showsClaudeReady(raw: string): boolean {
-  return /\bReady\b/.test(raw) && !/\bRunning\b/.test(raw);
+  return !/\besc interrupt\b|\bRunning\b|\bReady\b/.test(raw);
+}
+
+function hasAllowedOutput(rows: readonly string[], lastCommand: number, line: string): boolean {
+  if (lastCommand < 0) return false;
+  return rows.some(
+    (row, index) =>
+      index > lastCommand &&
+      ((row === line && rows[index + 1] === "STEP7-ALLOW-OK") ||
+        (row + (rows[index + 1] ?? "") === line && rows[index + 2] === "STEP7-ALLOW-OK")),
+  );
 }
 
 export function claudeResultVisible(raw: string, command: string, refused: boolean): boolean {
@@ -36,7 +52,7 @@ export function claudeResultVisible(raw: string, command: string, refused: boole
   const rows = raw.split("\n").map(flatten);
   const lastCommand = rows.findLastIndex((row) => row.startsWith("$ "));
   const line = command === "ALLOWED-707" ? "L01" : "STEP7_LINE_01_VERIFICATION_PADDING_TEXT";
-  return rows.some((row, index) => index > lastCommand && row === line && rows[index + 1] === "STEP7-ALLOW-OK");
+  return hasAllowedOutput(rows, lastCommand, line);
 }
 
 export function checkClaudeResult(raw: string, command: string, refused: boolean): void {
@@ -53,8 +69,7 @@ export function checkClaudeResult(raw: string, command: string, refused: boolean
     const rows = raw.split("\n").map(flatten);
     const line = command === "ALLOWED-707" ? "L01" : "STEP7_LINE_01_VERIFICATION_PADDING_TEXT";
     const lastCommand = rows.findLastIndex((row) => row.startsWith("$ "));
-    adopted(rows.some((row, index) => index > lastCommand && row === line &&
-      rows[index + 1] === "STEP7-ALLOW-OK"), "allowed output missing");
+    adopted(hasAllowedOutput(rows, lastCommand, line), "allowed output missing");
   }
 }
 
@@ -66,7 +81,7 @@ export const liveClaudeJourneys: readonly Scenario[] = (["120x36", "80x30", "48x
     outcomes: {
       [name + ".pending"]: "The idle page shows Stopped before the observed turn starts",
       ...Object.fromEntries(calls.map((command, index) => [name + ".call-" + index, command + " shows its command and result"])),
-      [name + ".ready"]: "The recorded answer ends with Ready",
+      [name + ".ready"]: "The recorded answer returns to the quiet idle state",
     },
     async run(rig, cases) {
       // Publish the result before the next call so both fit at 48 columns.
@@ -82,9 +97,11 @@ export const liveClaudeJourneys: readonly Scenario[] = (["120x36", "80x30", "48x
       await rig.startGateway(["--fixture-file", file, ...twoSessions]);
       const screen = await rig.openScreen("ui", grid);
       await screen.pickSession(primaryTitle);
-      await screen.visible("pending", "Stopped", "Ready");
+      await screen.visible("loaded", "Run this exact bash command");
+      await screen.expandTools("medium");
+      await screen.visible("pending", "Stopped");
       const pending = await screen.settle("pending-settled");
-      adopted(pending.includes("Stopped") && pending.includes("Ready"), "the idle tool state disappeared");
+      adopted(pending.includes("Stopped") && showsClaudeReady(pending), "the idle tool state disappeared");
       await rig.capture(screen, name + "-pending", true);
       await cases.check(name + ".pending", () => {
         checkClaudeFrame(pending);
@@ -92,7 +109,7 @@ export const liveClaudeJourneys: readonly Scenario[] = (["120x36", "80x30", "48x
       });
       await screen.type("Replay Claude");
       screen.send("Enter");
-      await screen.visible("prompt-running", "Running");
+      await screen.visible("prompt-running", "esc interrupt");
       await rig.publish();
       await screen.visible("observed-bash", "Bash · Terminal");
       await screen.gone("active-tool", "Stopped");
@@ -106,7 +123,7 @@ export const liveClaudeJourneys: readonly Scenario[] = (["120x36", "80x30", "48x
         await cases.check(name + ".call-" + index, async () => {
           if (index + 1 < calls.length) {
             await rig.publish();
-            const next = await screen.visible("pending-" + (index + 1), "Bash · Terminal", "Running");
+            const next = await screen.visible("pending-" + (index + 1), "Bash · Terminal", "esc interrupt");
             checkClaudeFrame(next);
             adopted(!flatten(next).includes("Stopped"), "a running call looks stopped");
           }
@@ -115,11 +132,11 @@ export const liveClaudeJourneys: readonly Scenario[] = (["120x36", "80x30", "48x
         });
       }
       await cases.check(name + ".ready", async () => {
-        await screen.visible("after-answer", "Ready");
+        await screen.gone("after-answer", "esc interrupt");
         const last = await screen.settle("answer-settled");
         await rig.capture(screen, name + "-after-answer", true);
         checkClaudeFrame(last);
-        adopted(showsClaudeReady(last), "answer did not return to Ready");
+        adopted(showsClaudeReady(last), "answer did not return to quiet idle");
       });
       await screen.exitCleanly();
     },

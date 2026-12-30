@@ -272,3 +272,163 @@ async fn listed_codex_without_a_log_refuses_reads_search_and_commands() {
         Err(SessionSourceError::Denied)
     ));
 }
+
+#[tokio::test]
+async fn showcase_directory_and_local_activity_come_from_the_script() {
+    use agentstudio_gateway_contract::session_activity::Activity;
+    let clock = Arc::new(TrackedClock::default());
+    let source = Arc::new(
+        FixtureSessionSource::from_recorded_turns_json(
+            r#"{"clientScenario":"gate0Showcase","turns":[]}"#,
+            clock.clone(),
+        )
+        .unwrap(),
+    );
+    let workspace = FixtureWorkspaceExt::new(source.clone(), clock).unwrap();
+    let list = workspace.list_sessions(None);
+    let machines = list.machines.unwrap();
+    assert_eq!(machines.len(), 2);
+    assert!(machines[0].this_mac && !machines[1].this_mac);
+    assert_eq!(machines[0].endpoints.len(), 4);
+    assert_eq!(machines[1].endpoints.len(), 1);
+    assert_eq!(list.sessions.len(), 7);
+    assert!(
+        list.sessions
+            .iter()
+            .any(|s| s.session_state.as_deref() == Some("ended"))
+    );
+    let first = source
+        .local_activity(fixture_target(), CancellationToken::new())
+        .await;
+    assert!(
+        matches!(
+            first,
+            Activity::Running {
+                waiting: Some(1..),
+                ..
+            }
+        ),
+        "{first:?}"
+    );
+    let second = source
+        .local_activity(
+            SessionRef {
+                session_id: SECOND.into(),
+                ..fixture_target()
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(
+        matches!(
+            second,
+            Activity::Running {
+                waiting: Some(0),
+                ..
+            }
+        ),
+        "{second:?}"
+    );
+}
+
+#[test]
+fn temporary_children_are_hidden_and_keep_is_final() {
+    let source = Arc::new(FixtureSessionSource::default());
+    let ext = FixtureWorkspaceExt::new(source.clone(), Arc::new(TrackedClock::default())).unwrap();
+    let count = || ext.list_sessions(None).sessions.len();
+    let before = count();
+    for keep in [false, true] {
+        let request_id = if keep { "keep" } else { "discard" }.to_string();
+        let reply = ext
+            .answer_client(ClientTool::SessionSideFork {
+                target: fixture_target(),
+                request_id: request_id.clone(),
+            })
+            .unwrap();
+        let target: SessionRef = serde_json::from_value(reply["child"].clone()).unwrap();
+        let lease_id = reply["leaseId"].as_str().unwrap().to_owned();
+        let dispose = |lease_id: String| {
+            ext.answer_client(ClientTool::SessionSideDispose {
+                target: target.clone(),
+                request_id: request_id.clone(),
+                lease_id,
+            })
+            .unwrap()
+        };
+        assert_eq!(count(), before);
+        assert_eq!(dispose("wrong".into())["kind"], "refused");
+        assert!(source.session_named(&target).is_ok());
+        if keep {
+            let saved = ext
+                .answer_client(ClientTool::SessionSideKeep {
+                    target: target.clone(),
+                    request_id: request_id.clone(),
+                    lease_id: lease_id.clone(),
+                })
+                .unwrap();
+            assert_eq!(saved["kept"]["session"], reply["child"]);
+            assert_eq!(dispose(lease_id)["kind"], "refused");
+            assert!(source.session_named(&target).is_ok());
+            assert_eq!(count(), before + 1);
+        } else {
+            assert_eq!(dispose(lease_id.clone())["disposed"], true);
+            assert_eq!(dispose(lease_id)["disposed"], true);
+            assert!(source.session_named(&target).is_err());
+            assert_eq!(count(), before);
+        }
+    }
+}
+
+#[test]
+fn inline_questions_poll_cancel_and_never_add_a_session() {
+    use agentstudio_gateway_contract::session_commands_ext_wire::side_question::SideQuestionReply;
+    let ext = FixtureWorkspaceExt::new(Arc::default(), Arc::new(TrackedClock::default())).unwrap();
+    let before = ext.list_sessions(None);
+    let call = |tool| {
+        let value = ext.answer_client(tool).unwrap();
+        serde_json::from_value::<SideQuestionReply>(value.clone()).unwrap();
+        value
+    };
+    for question in [
+        "notOfferedByAgent",
+        "chatNotLoaded",
+        "busy",
+        "timedOut",
+        "endedUnknown",
+        "providerFailed",
+        "answer",
+        "cancel",
+    ] {
+        let request_id = question.to_string();
+        let reply = call(ClientTool::SessionSideQuestion {
+            target: fixture_target(),
+            request_id: request_id.clone(),
+            question: question.into(),
+        });
+        let status = || {
+            call(ClientTool::SessionSideQuestionStatus {
+                target: fixture_target(),
+                request_id: request_id.clone(),
+            })
+        };
+        match question {
+            "answer" => {
+                assert_eq!(reply["outcome"], "running");
+                assert_eq!(status()["outcome"], "answered");
+            }
+            "cancel" => {
+                let cancelled = call(ClientTool::SessionSideQuestionCancel {
+                    target: fixture_target(),
+                    request_id: request_id.clone(),
+                });
+                assert_eq!(cancelled["reason"], "cancelled");
+                assert_eq!(status(), cancelled);
+            }
+            _ => {
+                assert_eq!(reply["reason"], question);
+                assert_eq!(status(), reply);
+            }
+        }
+    }
+    assert_eq!(ext.list_sessions(None), before);
+}

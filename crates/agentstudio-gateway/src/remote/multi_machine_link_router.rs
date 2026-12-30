@@ -115,6 +115,16 @@ impl<S: SessionSource> MultiMachineLinkRouter<S> {
 }
 
 impl<S: SessionSource> SessionSource for MultiMachineLinkRouter<S> {
+    async fn local_activity(
+        &self,
+        target: SessionRef,
+        cancel: CancellationToken,
+    ) -> agentstudio_gateway_contract::session_activity::Activity {
+        match self.link_of_session(&target) {
+            Ok(link) => link.local_activity(target, cancel).await,
+            Err(_) => agentstudio_gateway_contract::session_activity::Activity::Unknown,
+        }
+    }
     async fn inspect(
         &self,
         request: InspectArguments,

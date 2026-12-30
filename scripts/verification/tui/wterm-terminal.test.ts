@@ -14,6 +14,7 @@ import {
   parseGridDimensions,
   qualifyWtermEngine,
   replayTerminal,
+  selectedPickerRow,
   snapshotGrid,
 } from "./wterm-terminal-core.ts";
 
@@ -57,6 +58,30 @@ test("replay refuses unordered, fractional and out-of-range offsets", async () =
       const changes = offsets.map((byteOffset) => ({ byteOffset, columns: 40, rows: 24 }));
       expect(() => replayTerminal(core, Buffer.from("abc"), changes)).toThrow();
     }
+  } finally {
+    core.dispose();
+  }
+});
+
+test("selectedPickerRow reads the highlighted two-line Wave 2 picker row without a prefix", async () => {
+  const core = await createTerminalCore(76, 12);
+  try {
+    core.writeString(
+      "\x1b[48;2;20;20;20mSessions                                                          esc\r\n" +
+        "Search sessions…                                                     \r\n" +
+        "All (2)  Waiting  Archived                                           \r\n" +
+        "                                                                     \r\n" +
+        "Daily fixture                                                      2m\r\n" +
+        "Claude · Running                                                     \r\n" +
+        "\x1b[48;2;40;60;110mSecondary fixture                                                  5m\r\n" +
+        "Claude · Needs approval                                              \x1b[48;2;20;20;20m\r\n",
+    );
+    expect(selectedPickerRow(snapshotGrid(core))).toEqual({
+      title: "Secondary fixture",
+      details: "Claude · Needs approval",
+    });
+    core.writeString("\x1b[2J\x1b[HTranscript body\r\nMessage #20\r\n");
+    expect(selectedPickerRow(snapshotGrid(core))).toBeUndefined();
   } finally {
     core.dispose();
   }

@@ -150,10 +150,8 @@ fn exercise(window: Window) {
                         match window {
                             Window::Waiting if screen.contains("1 waiting") => "/waiting",
                             Window::Waiting => return,
-                            Window::Chats => "tap:Chats",
-                            Window::Request if screen.contains("Review requests") => {
-                                "tap:Review requests"
-                            }
+                            Window::Chats => "/sessions",
+                            Window::Request if screen.contains("asks:") => "tap:asks:",
                             Window::Request => return,
                             Window::Model => "/models",
                             Window::Mode => "/agents",
@@ -161,21 +159,17 @@ fn exercise(window: Window) {
                             _ => "tap:Search",
                         }
                     }
-                    2 if screen.contains("Search sessions") => "needle",
+                    2 if window != Window::Chats && screen.contains("Search sessions") => "needle",
                     3 if screen.contains("match in history") && window == Window::Reload => "enter",
-                    4 if screen.contains("Earlier passage 120") => "tap:Search",
-                    2 if window == Window::Chats && screen.contains("Show archived") => {
-                        "tap:Show archived"
+                    4 if screen.contains("Earlier passage 120") => "close:Jump to latest",
+                    2 if window == Window::Chats && screen.contains("Archived (") => {
+                        "tap:Archived ("
                     }
-                    3 if window == Window::Chats && screen.contains("Hide archived") => {
+                    3 if window == Window::Chats && screen.contains("Old chat") => "tap:All (",
+                    4 if window == Window::Chats && screen.contains("Native test") => {
                         "close:Native test"
                     }
                     3 if screen.contains("Open through latest") => "close:Open through latest",
-                    5 if screen.contains("Search sessions")
-                        && screen.contains("Reload live tail") =>
-                    {
-                        "close:Reload live tail"
-                    }
                     2 if screen.contains("Waiting prompts") => "tap:attachment prompt",
                     3 if screen.contains("Take back") => "close:Take back",
                     2 if screen.contains("Allow once") => {
@@ -218,7 +212,7 @@ fn exercise(window: Window) {
                         Window::Reload => screen.contains("Native transcript"),
                         Window::Request => screen.contains("xyz"),
                         Window::Folder => screen.contains("Not known yet"),
-                        Window::Waiting => screen.contains("Restore composer"),
+                        Window::Waiting => screen.contains("1 waiting"),
                         Window::Chats => screen.contains("Native transcript"),
                         _ => screen.contains("Not changed"),
                     } =>
@@ -266,7 +260,11 @@ fn exercise(window: Window) {
                                 key(app, k);
                             }
                         }
-                        crate::shell_schedule::tap_word(app, word);
+                        if word == "Search" {
+                            ui.keymap.dispatch("switchboard.search", None);
+                        } else {
+                            crate::shell_schedule::tap_word(app, word);
+                        }
                     } else {
                         if action == "escape" {
                             key(app, action);

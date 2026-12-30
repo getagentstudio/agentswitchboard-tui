@@ -517,3 +517,72 @@ async fn a_failed_turn_has_a_reason_in_place_of_ready() {
         Some("The provider reported the turn failed")
     );
 }
+
+#[tokio::test]
+async fn confirmed_close_without_turn_end_clears_busy_and_wakes_the_store() {
+    use crate::{opencode_route_table::ActionRoute, opencode_transport::tests::setup_with_backend};
+    use agentstudio_gateway_contract::session_command_wire::SessionCommandOutcome;
+    use opencode_store::SessionStatus;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for (kind, ending, route) in [
+        ("closeSession", "closed", ActionRoute::Close),
+        ("archiveSession", "archived", ActionRoute::Archive),
+    ] {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (transport, backend) = setup_with_backend(Backend {
+                    expected_action: Some(kind),
+                    command_reply: Some((
+                        SessionCommandOutcome::OnRecord { receipt: 3 },
+                        Some(json!({"kind":"answered","ending":{"kind":ending}})),
+                    )),
+                    ..Default::default()
+                });
+                let transport = Arc::new(transport);
+                let feed = feed_into(&backend);
+                open(&transport).await;
+                let bridge = crate::ProjectionStoreBridge::local(transport.clone()).unwrap();
+                let data = bridge.data();
+                let mut events = send(&transport, "event", None).await;
+                event(&mut events, "server.connected").await;
+                feed.send(live(1, started("running"))).unwrap();
+                let frames = execution_frames(&mut events);
+                assert_eq!(frames[0].0, "session.execution.started");
+                data.apply([serde_json::from_value::<adapter_api::generated::V2Event>(
+                    frames[0].1.clone(),
+                )
+                .unwrap()]);
+                let status = || data.read(|state| state.status("ses_demo"));
+                assert_eq!(status(), SessionStatus::Running);
+                assert_eq!(
+                    get(&transport, "session/active").await["data"]["ses_demo"]["type"],
+                    "busy"
+                );
+
+                let notified = Arc::new(AtomicBool::new(false));
+                let observed = notified.clone();
+                let target = transport.lock().focused.clone().unwrap();
+                let weak = Arc::downgrade(&transport);
+                transport.set_on_change(Arc::new(move || {
+                    if weak.upgrade().is_some_and(|source| {
+                        source.chat_closed("ses_demo") || source.chat_archived(&target)
+                    }) {
+                        observed.store(true, Ordering::SeqCst);
+                    }
+                }));
+                let reply = transport.session_action("ses_demo", route, b"{}").await;
+                drop(feed);
+                assert_eq!(reply.unwrap_or_else(|e| e).status, 200);
+                assert!(notified.load(Ordering::SeqCst));
+                assert_eq!(transport.chat_closed("ses_demo"), kind == "closeSession");
+                assert_eq!(get(&transport, "session/active").await, json!({"data":{}}));
+                transport.clear_lost_activity(data);
+                assert_eq!(status(), SessionStatus::Idle);
+                assert!(transport.read_chat(|_, _, _, _, chat, _| !chat.unwrap().running()));
+                assert!(execution_frames(&mut events).is_empty());
+                assert!(info(&transport).await.get("outcome").is_none());
+            })
+            .await;
+    }
+}

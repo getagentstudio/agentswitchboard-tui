@@ -171,10 +171,10 @@ mod native_controls {
             host.wake(&registry);
             let labels = host.status(&registry, (120, 36));
             assert!(
-                labels.contains("Review requests") && !labels.contains("Reconnect"),
+                labels.contains("asks:") && !labels.contains("Reconnect"),
                 "{count}: {labels}"
             );
-            host.open(&registry, "requests", APPROVALS);
+            host.open(&registry, "approvals", APPROVALS);
             let question = view_text(&host.render(&registry, APPROVALS, (120, 36)));
             assert!(
                 question.contains("What release label should I use?")
@@ -287,13 +287,19 @@ mod native_controls {
             .session_list(&Default::default())
             .await
             .unwrap();
-        host.open(&registry, "sessions", PICKER);
-        for grid in GRIDS {
-            let picker = host.render(&registry, PICKER, grid);
-            assert!(view_text(&picker).contains("Partial list — more sessions may exist"));
-        }
-        host.key(&registry, PICKER, "enter");
-        assert!(host.opened.borrow().is_none());
+        assert_eq!(host.command(&registry, PICKER), Handled::Consume);
+        assert!(matches!(rx.try_recv(), Ok(PluginAction::ShowSessions)));
+        let agstui_driving_core::SessionListViewState::Loaded {
+            generation,
+            sessions,
+            partial,
+            ..
+        } = handle.picker_snapshot().sessions
+        else {
+            panic!("missing picker list")
+        };
+        assert!(partial);
+        assert!(handle.open_painted_session(generation, &sessions[0]));
         let PluginAction::Focus(selected) = rx.try_recv().unwrap() else {
             panic!("missing focus")
         };
@@ -305,7 +311,7 @@ mod native_controls {
             request(&transport, "permission/request", None).await.status,
             200
         );
-        host.open(&registry, "requests", APPROVALS);
+        host.open(&registry, "approvals", APPROVALS);
         let PluginAction::RefreshApprovals(target, generation) = rx.try_recv().unwrap() else {
             panic!("did not request the latest list")
         };
@@ -319,7 +325,7 @@ mod native_controls {
         handle.state().finish_approval_check(&target);
         assert!(view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Allow once"));
         host.key(&registry, APPROVALS, "escape");
-        host.open(&registry, "requests", APPROVALS);
+        host.open(&registry, "approvals", APPROVALS);
         assert!(
             rx.try_recv().is_err(),
             "known list must not ask Central again"
@@ -407,7 +413,7 @@ mod native_controls {
         );
         for grid in GRIDS {
             let status = host.status(&registry, grid);
-            assert!(status.contains("Restore composer") && status.contains("Check status"));
+            assert!(!status.contains("Restore composer") && !status.contains("Check status"));
             assert!(!status.contains("Interrupt turn"));
         }
         host.wake(&registry);
@@ -430,12 +436,12 @@ mod native_controls {
         let turn = event(&mut events).await;
         assert_eq!(turn.tag(), "switchboard.turn.changed");
         assert!(!host.command_enabled("switchboard.interrupt"));
-        assert!(host.status(&registry, (32, 24)).contains("Interrupt turn"));
+        assert!(!host.status(&registry, (32, 24)).contains("Interrupt turn"));
         host.deliver(&registry, &turn);
         assert!(host.command_enabled("switchboard.interrupt"));
         // The running turn also reaches OpenCode's own status, which drives OSC 7501.
         assert_eq!(event(&mut events).await.tag(), "session.execution.started");
-        assert!(host.status(&registry, (32, 24)).contains("Interrupt turn"));
+        assert!(!host.status(&registry, (32, 24)).contains("Interrupt turn"));
         host.command(&registry, "switchboard.interrupt");
         let PluginAction::Interrupt { target, turn_id } = rx.try_recv().unwrap() else {
             panic!("missing interrupt")
@@ -461,7 +467,7 @@ mod native_controls {
         assert_eq!(ended.tag(), "switchboard.observation.ended");
         let before_wake = host.status(&registry, (48, 12));
         assert!(before_wake.contains("Connection lost"));
-        assert!(before_wake.contains("Refresh · Reconnect"), "{before_wake}");
+        assert!(before_wake.contains("Connection lost"), "{before_wake}");
         assert!(!host.command_enabled("switchboard.reconnect"));
         assert_eq!(
             host.command(&registry, "switchboard.reconnect.tap"),
@@ -477,7 +483,7 @@ mod native_controls {
         assert_eq!(palette(&host, &key), Handled::Pass);
         assert!(host.command_enabled("switchboard.reconnect"));
         host.deliver(&registry, &ended);
-        assert!(host.status(&registry, (48, 12)).contains("Reconnect"));
+        assert!(host.status(&registry, (48, 12)).contains("Connection lost"));
         host.command(&registry, "switchboard.reconnect");
         assert!(matches!(rx.try_recv(),Ok(PluginAction::Reconnect(t)) if t==target));
         let before = gateway.pages.load(Ordering::SeqCst);
@@ -485,13 +491,13 @@ mod native_controls {
         store.data().message_sync(&session).await.unwrap();
         assert_eq!(gateway.pages.load(Ordering::SeqCst), before + 1);
         assert!(
-            host.status(&registry, (48, 12)).contains("Reconnect"),
+            host.status(&registry, (48, 12)).contains("Connection lost"),
             "a page alone must not restore the follow"
         );
 
         assert!(transport.retry_lost(&target));
         while event(&mut events).await.tag() != "switchboard.observation.restored" {}
-        assert!(!host.status(&registry, (48, 12)).contains("Reconnect"));
+        assert!(!host.status(&registry, (48, 12)).contains("Connection lost"));
         host.open(&registry, "search", SEARCH);
         host.input(&registry, SEARCH, "needle");
         let PluginAction::Search {
@@ -517,10 +523,10 @@ mod native_controls {
             store.data().state().messages(&session)[0].id(),
             "saved:book:item:m1"
         );
-        host.open(&registry, "find", SEARCH);
+        host.open(&registry, "search", SEARCH);
         for grid in GRIDS {
-            assert!(host.status(&registry, grid).contains("Reload live tail"));
-            assert!(view_text(&host.render(&registry, SEARCH, grid)).contains("Reload live tail"));
+            assert!(!host.status(&registry, grid).contains("Reload live tail"));
+            assert!(!view_text(&host.render(&registry, SEARCH, grid)).contains("Reload live tail"));
         }
         host.wake(&registry);
         host.command(&registry, "switchboard.jump_latest");

@@ -184,10 +184,18 @@ impl Attachment {
         {
             rows.push(origin.clone());
         }
-        let previous = cursor.map(|value| {
-            self.cursors
-                .issue(format!("latest-{value}"), PageEdge::LiveTail)
-        });
+        let previous = match cursor {
+            Some(value) => Some(
+                self.cursors
+                    .issue(format!("latest-{value}"), PageEdge::LiveTail),
+            ),
+            // Publishing a search cut clears the attachment's cursor table.
+            None if self.projection.newer_trimmed() => Some(
+                self.cursors
+                    .issue("latest-trimmed".into(), PageEdge::LiveTail),
+            ),
+            None => None,
+        };
         let next = self.cursors.issue_next();
         json_response(
             200,

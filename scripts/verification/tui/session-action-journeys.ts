@@ -27,7 +27,7 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
       label,
       (screen) =>
         screen.includes("1 waiting") &&
-        screen.includes(label) &&
+        !screen.includes(label) &&
         log().slice(offset).includes("action=queuePrompt"),
     );
   };
@@ -70,7 +70,7 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   send("Enter");
   await observe(
     "running",
-    (s) => s.includes("Interrupt turn") && log().slice(start).includes("action=autoPrompt"),
+    (s) => s.includes("esc interrupt") && log().slice(start).includes("action=autoPrompt"),
   );
   send("Escape");
   await visible("first-turn-armed", "Press again to interrupt");
@@ -84,14 +84,14 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   send("Escape");
   await observe(
     "interrupt-ready",
-    (s) => !s.includes("Sessions") && s.includes("Interrupt turn"),
+    (s) => !s.includes("Sessions") && s.includes("esc interrupt"),
   );
   send("Escape");
   await visible("armed", "Press again to interrupt");
   send("Escape");
   await observe(
     "stopped",
-    (s) => !s.includes("Interrupt turn") && log().slice(start).includes("fixture-interrupted"),
+    (s) => !s.includes("esc interrupt") && log().slice(start).includes("fixture-interrupted"),
   );
   assert.equal(
     log()
@@ -112,7 +112,7 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
     (s) => s.includes("Daily fixture renamed") && log().includes("action=renameSession"),
   );
   send("-l", "/sessions", "Enter");
-  await visible("rename-picker", "> Daily fixture renamed");
+  await observe("rename-picker", (s) => s.includes("Sessions") && s.includes("Daily fixture renamed"));
   send("Escape");
   await observe("rename-closed", (s) => !s.includes("Sessions"));
   await palette("fork", commands.fork);

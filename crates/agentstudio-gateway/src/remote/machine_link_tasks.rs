@@ -76,6 +76,8 @@ pub(crate) struct OpenedMachineLink {
     pub(crate) outputs: mpsc::Receiver<GatewayOutput>,
     pub(crate) redial: MachineRedial,
     pub(crate) renewal: RenewalLink,
+    pub(crate) refresh_now: mpsc::Sender<()>,
+    pub(crate) refresh_requests: mpsc::Receiver<()>,
     /// Before the connection, so leaving that is not told as a loss.
     pub(crate) handoff: OwnedTask,
     pub(crate) open_connection: OpenConnection,
@@ -131,12 +133,18 @@ async fn open_version(
     let (to_source, outputs) = mpsc::channel(HANDOFF_QUEUE_CAPACITY);
     let (events, lifecycle) = mpsc::unbounded_channel();
     let (renew, answers) = mpsc::unbounded_channel();
+    let (refresh_now, refresh_requests) = mpsc::channel(1);
     let handoff = OwnedTask(tokio::spawn(hand_on_outputs(
         link_outputs,
         to_source,
         first_answer,
         events,
         renew,
+        RefreshWake {
+            sender: refresh_now.clone(),
+            clock: clock.clone(),
+            next: None,
+        },
     )));
     let dialer = Arc::new(QuicheLinkDialer {
         gateway: gateway.clone(),
@@ -168,7 +176,10 @@ async fn open_version(
     }
     let sender = gateway.clone();
     Ok(OpenedMachineLink {
+        refresh_now,
+        refresh_requests,
         renewal: RenewalLink {
+            reloads: None,
             events: answers,
             present: Box::new(move |ticket| {
                 sender.send(GatewayCommand::RefreshWorkspaceTicket(ticket))
@@ -261,10 +272,14 @@ async fn hand_on_outputs(
     first_answer: oneshot::Sender<TicketAnswer>,
     events: mpsc::UnboundedSender<LinkLifecycleEvent>,
     renewal: mpsc::UnboundedSender<RenewalEvent>,
+    mut refresh: RefreshWake,
 ) {
     let mut first_answer = Some(first_answer);
     let mut admitted = None;
     while let Some(output) = outputs.recv().await {
+        if let Some(connection) = admitted {
+            refresh.observe(connection, &output);
+        }
         let feedback = match &output {
             GatewayOutput::WorkspaceTicketAccepted { connection, .. }
                 if admitted == Some(*connection) =>
@@ -349,3 +364,43 @@ async fn hand_on_outputs(
         }
     }
 }
+
+/// One coalescing wake per admitted connection and retry interval. The
+/// handoff still forwards every terminal output to its original consumer.
+struct RefreshWake {
+    sender: mpsc::Sender<()>,
+    clock: Arc<dyn LinkClock>,
+    next: Option<(ConnectionNumber, agentstudio_link_core::LinkInstant)>,
+}
+impl RefreshWake {
+    fn observe(&mut self, connection: ConnectionNumber, output: &GatewayOutput) {
+        // A session refusal can mean scope loss or revocation, not a stale ticket.
+        let GatewayOutput::WorkspaceTicketRefused {
+            connection: current,
+            reason: agentstudio_link_wire::TicketRefusalReason::AuthorityUnavailable,
+        } = output
+        else {
+            return;
+        };
+        if *current != connection {
+            return;
+        }
+        let now = self.clock.now();
+        if self
+            .next
+            .is_some_and(|(owner, due)| owner == connection && now < due)
+        {
+            return;
+        }
+        if self.sender.try_send(()).is_ok() {
+            self.next = Some((
+                connection,
+                now.after(super::person_link_ticket_refresh::RETRY_AFTER),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "machine_link_tasks_test.rs"]
+mod tests;

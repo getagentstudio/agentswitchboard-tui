@@ -56,7 +56,11 @@ impl SearchOnItsWay {
     }
 }
 
-pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
+pub fn bind(
+    app: &App,
+    transport: Arc<SwitchboardTransport>,
+    clock: Arc<dyn LinkClock>,
+) -> PluginHandle {
     // Keep the plugin handle on the UI thread. Its snapshot owns the transport.
     let refresh = app.proxy();
     transport.set_on_change(Arc::new(move || {
@@ -64,6 +68,7 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
     }));
     let proxy = app.proxy();
     let timer = transport.clone();
+    let runtime = app.runtime();
     let returned = transport.clone();
     let sent = app.proxy();
     transport.set_before_action(Arc::new(move || {
@@ -100,7 +105,9 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                             active.connection = connection;
                             active.live_revision = revision;
                             if let Some(chat) = chat {
-                                active.closed = chat.closed();
+                                // A command wake can precede the UI refresh. Publish the reopen
+                                // hint once clear_lost_activity retires the running turn.
+                                active.closed = chat.closed() && !chat.running();
                                 active.archived = chat.archived();
                                 if let Some(turn) = active.running_turn_id.as_deref()
                                     && chat.running_turn_id() != Some(turn)
@@ -126,7 +133,8 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 if screen.active.is_none() {
                     screen.admission_notice = transport.admission_notice();
                     screen.home_notice = transport.catalog_notice();
-                    screen.start_location = Some(transport.start_location());
+                    screen.start_location =
+                        Some(transport.start_location()).filter(|s| !s.is_empty());
                     screen.empty_home_catalogs = transport.empty_home_catalogs();
                 }
                 if let Some(active) = screen.active.as_mut() {
@@ -147,6 +155,14 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
             returned.offer_return(target, operation, text)
         })
         .with_clock(move || timer.monotonic_ms())
+        .with_notice_timer(move |delay, waker| {
+            let wait =
+                clock.sleep_until(clock.now().after(std::time::Duration::from_millis(delay)));
+            runtime.spawn(async move {
+                wait.await;
+                waker.wake();
+            });
+        })
         .with_action_hook(move || {
             let _ = acted.send(DismissNotice);
         }),
@@ -167,7 +183,6 @@ pub(crate) fn watch_session_route(
             tui.toasts.dismiss();
         }
     });
-    delivery_notices::install(tui, transport.clone());
     crate::chat_recovery::install(tui, transport.clone());
     let was_open = std::cell::Cell::new(false);
     let previous = RefCell::new(tui.route());
@@ -202,6 +217,7 @@ pub(crate) fn watch_session_route(
             transport.cancel_upload();
         }
         let prior = previous.replace(route.clone());
+        crate::shell_assembly::sync_directory_slot(&tui, &transport);
         crate::chat_recovery::park_previous(&tui, &transport, &prior);
         resume.sync(&tui.app, &route);
         let Route::Session { id } = &*route else {
@@ -278,7 +294,23 @@ pub(crate) fn install(
     clock: Arc<dyn LinkClock>,
     handle: PluginHandle,
     resume: Rc<ResumeReport>,
+    search: Result<String, &'static str>,
 ) {
+    let show_sessions =
+        crate::session_picker_view::install(tui, handle.clone(), transport.clone(), clock.clone());
+    let show_sessions = Rc::new(show_sessions);
+    if matches!(&*tui.route(), Route::Home) {
+        let window = tui.weak();
+        let show = show_sessions.clone();
+        tui.app.defer(move |_| {
+            if let Some(ui) = window.upgrade() {
+                match search {
+                    Ok(query) => show(&ui, &query),
+                    Err(message) => ui.toasts.error(message),
+                };
+            }
+        });
+    }
     let home = transport.clone();
     let listener = handle.clone();
     let weak = tui.weak();
@@ -305,6 +337,7 @@ pub(crate) fn install(
         let handle = handle.clone();
         let clock = clock.clone();
         match action {
+            PluginAction::ShowSessions => show_sessions(&tui, ""),
             PluginAction::OpenQuestion { parent, question } => {
                 crate::fork_question::send(&tui, transport, handle, parent, question)
             }
@@ -518,8 +551,6 @@ pub(super) fn focus(
 #[path = "search_navigation.rs"]
 mod search_navigation;
 
-#[path = "delivery_notices.rs"]
-mod delivery_notices;
 #[cfg(test)]
 #[path = "desktop_actions_test.rs"]
 mod tests;

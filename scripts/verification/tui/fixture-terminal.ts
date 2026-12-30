@@ -254,6 +254,11 @@ export class TerminalHarness {
     return core ? gridText(snapshotGrid(core)) : "";
   }
 
+  grid(terminal: Terminal): TerminalGrid | undefined {
+    const core = this.session(terminal).core;
+    return core ? snapshotGrid(core) : undefined;
+  }
+
   async exited(
     terminal: Terminal,
     expected: number,

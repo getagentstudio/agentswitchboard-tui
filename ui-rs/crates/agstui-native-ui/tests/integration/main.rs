@@ -21,8 +21,12 @@ mod reconnect_history;
 mod relay_server;
 mod reported_choices;
 mod scripted_gateway;
+#[path = "search_navigation_test.rs"]
+mod search_navigation;
 mod selection_recovery;
 mod selection_relay;
+#[path = "session_lookup_test.rs"]
+mod session_lookup;
 #[path = "stopping_prompt_test.rs"]
 mod stopping_prompt;
 mod turn_footer;
@@ -107,7 +111,7 @@ mod native_shell {
                     let screen = (0..frame.height).map(|y|frame.row(y)).collect::<String>();
                     let key = match step {
                         0 if screen.contains("Native test") => "enter",
-                        1 if screen.contains("Native transcript") && screen.contains("Review requests") => "tap:Review requests",
+                        1 if screen.contains("Native transcript") && (screen.contains("Which notebook?") || screen.contains("asks:")) => "approvals",
                         2 if screen.contains("Read notebook") && screen.contains("Allow once") => {
                             // A second pending prompt is also absent from the next authoritative list.
                             let question: V2Event = serde_json::from_value(serde_json::json!({
@@ -134,7 +138,7 @@ mod native_shell {
                     };
                     eprintln!("approval frame {step}: dispatch {key}");
                     step+=1;
-                    cx.app().defer(move |cx|if let Some(word)=key.strip_prefix("tap:"){crate::shell_schedule::tap_word(cx.app(),word)} else {cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()))});
+                    cx.app().defer(move |cx|if key=="approvals"{tui.keymap.dispatch("switchboard.approvals",None);} else {cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()))});
                 });
                 let _watchdog = tui.app.set_timeout(Duration::from_secs(10), |cx| cx.quit());
             },
@@ -261,7 +265,8 @@ mod native_shell {
                 .join("\n");
             let keys: &[&str] = match (error, phase) {
                 (true, 0)
-                    if screen.contains("Sessions unavailable") && screen.contains("Refresh") =>
+                    if screen.contains("Sessions unavailable")
+                        && screen.contains("Press r to retry") =>
                 {
                     &["escape"]
                 }
@@ -276,9 +281,9 @@ mod native_shell {
                 }
                 (false, 1)
                     if screen.contains("Native transcript")
-                        && screen.contains("Review requests") =>
+                        && (screen.contains("Which notebook?") || screen.contains("asks:")) =>
                 {
-                    &["tap:Review requests"]
+                    &["command:approvals"]
                 }
                 (false, 2)
                     if screen.contains("Approval 1/2")
@@ -297,7 +302,7 @@ mod native_shell {
                     if screen.contains("Native transcript")
                         && !screen.contains("Question 1 of 1") =>
                 {
-                    &["tap:Chats"]
+                    &["command:sessions"]
                 }
                 (false, 5) if screen.contains("Partial list") && screen.contains("Native test") => {
                     &["escape"]
@@ -305,7 +310,7 @@ mod native_shell {
                 (false, 6)
                     if screen.contains("Native transcript") && !screen.contains("Partial list") =>
                 {
-                    &["tap:Search"]
+                    &["command:search"]
                 }
                 (false, 7) if screen.contains("Search sessions") => &["paste-needle"],
                 (false, 8) if screen.contains("Search sessions") && screen.contains("needle") => {
@@ -331,15 +336,9 @@ mod native_shell {
                     assert_eq!(anchor.message, "saved:book:item:m120");
                     assert_eq!(anchor.screen_y, 2.0);
                     assert!(!screen.contains("History row 150"));
-                    &["tap:Search"]
+                    &["tap:Jump to latest"]
                 }
                 (false, 11)
-                    if screen.contains("Reload live tail")
-                        && screen.contains("Search sessions") =>
-                {
-                    &["tap:Reload live tail"]
-                }
-                (false, 12)
                     if !screen.contains("Search sessions")
                         && screen.contains("Native transcript")
                         && !screen.contains("Reload live tail") =>
@@ -352,11 +351,9 @@ mod native_shell {
                     );
                     &["d", "r", "a", "f", "t"]
                 }
-                (true, 2) | (false, 13) if screen.contains("draft") => &[],
-                (true, 3) | (false, 14)
-                    if screen.contains("Connection lost at")
-                        && screen.contains("What you see is from then.")
-                        && screen.contains("Close this window and open it again.") =>
+                (true, 2) | (false, 12) if screen.contains("draft") => &[],
+                (true, 3) | (false, 13)
+                    if screen.contains("Connection closed. Restart agstui.") =>
                 {
                     assert!(screen.contains("draft"));
                     assert!(!screen.contains("Trying again"));
@@ -370,11 +367,21 @@ mod native_shell {
             };
             eprintln!("observed native frame {phase}");
             phase += 1;
+            let shell = current.clone();
             if keys.is_empty() {
                 end.shutdown(Shutdown::Both).unwrap();
             } else {
                 cx.app().defer(move |cx| {
                     for key in keys {
+                        if let Some(name) = key.strip_prefix("command:") {
+                            shell
+                                .borrow()
+                                .upgrade()
+                                .unwrap()
+                                .keymap
+                                .dispatch(&format!("switchboard.{name}"), None);
+                            continue;
+                        }
                         if let Some(word) = key.strip_prefix("tap:") {
                             crate::shell_schedule::tap_word(cx.app(), word);
                             continue;

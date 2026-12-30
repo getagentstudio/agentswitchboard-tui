@@ -88,6 +88,7 @@ async fn live_user_message_after_around_and_newest_reaches_the_store_once() {
         assert_eq!(transport.with_projection(|p| p.newer_trimmed()), Some(true));
         let data = bridge.data();
         assert!(data.state().message(&id, "saved:h:item:m120").is_some());
+        assert!(!data.state().has_newer_messages(&id));
         backend.newest_order.store(520, Ordering::SeqCst);
         data.evict_session(&id);
         data.message_sync(&id).await.unwrap();
@@ -427,6 +428,7 @@ async fn claude_usage_does_not_end_or_duplicate_a_streaming_answer() {
         "session.step.started",
         "session.text.started",
         "session.text.delta",
+        "model.updated",
         "session.text.delta",
         "session.text.ended",
         "session.step.ended",
@@ -439,4 +441,147 @@ async fn claude_usage_does_not_end_or_duplicate_a_streaming_answer() {
         t.with_projection(|p| p.context_usage("turn-a").is_some()),
         Some(true)
     );
+}
+
+#[tokio::test]
+async fn turn_usage_reaches_session_step_saved_answer_and_model_limit() {
+    let readings = [
+        ("inputTokens", json!({"kind":"count","value":"100"})),
+        ("outputTokens", json!({"kind":"count","value":"20"})),
+        ("reasoningTokens", json!({"kind":"count","value":"10"})),
+        ("cacheReadTokens", json!({"kind":"count","value":"5"})),
+        ("cacheWriteTokens", json!({"kind":"count","value":"2"})),
+        (
+            "contextUsed",
+            json!({"kind":"count","value":"137","capacity":"4096"}),
+        ),
+        (
+            "cost",
+            json!({"kind":"money","amount":"0.125","currency":"USD"}),
+        ),
+    ];
+    let mut observations = Vec::new();
+    for (seq, (metric, amount)) in (1u64..).zip(readings) {
+        let item=serde_json::from_value(json!({"id":format!("usage{seq}"),"turn":"measured","order":seq.to_string(),"firstSeenAtMs":10,
+            "body":{"kind":"session","body":{"kind":"usage","reading":{"scope":"turn","metric":{"kind":metric},"amount":amount}}}})).unwrap();
+        observations.push(live_item(60 + seq, item));
+    }
+    let assistant=serde_json::from_value(json!({"id":"reply","turn":"measured","order":"8","firstSeenAtMs":11,
+        "body":{"kind":"assistant","group":{"id":"answer","order":"8"},"body":{"kind":"message","text":{"text":"done","cut":false}}}})).unwrap();
+    observations.push(live_item(68, assistant));
+    let (transport, mut events) = observe_loaded_page(vec![], observations).await;
+    next_frame(&mut events, "model.updated");
+    for tag in [
+        "session.step.started",
+        "session.text.started",
+        "session.text.ended",
+    ] {
+        next_frame(&mut events, tag);
+    }
+    let step = next_frame(&mut events, "session.step.ended");
+    let info = get(&transport, "session/ses_demo").await;
+    let row = get(&transport, &format!("{PAGE}/saved%3Ah%3Agroup%3Aanswer")).await;
+    for value in [&step["data"], &info["data"], &row["data"]] {
+        assert_eq!(
+            value["tokens"],
+            json!({"input":100,"output":20,"reasoning":10,"cache":{"read":5,"write":2}}),
+            "{value}"
+        );
+        assert_eq!(value["cost"], 0.125);
+    }
+    let catalog = get(&transport, "model").await;
+    assert!(
+        catalog["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == row["data"]["model"]["id"] && m["limit"]["context"] == 4096),
+        "{catalog}"
+    );
+}
+
+#[tokio::test]
+async fn unreported_assistant_usage_is_absent() {
+    let (t, _) = observe_loaded_page(vec![message_item(1, Some(1), "unmetered")], vec![]).await;
+    let row = get(&t, &format!("{PAGE}/saved%3Ah%3Agroup%3Ag1")).await;
+    assert!(row["data"].get("tokens").is_none() && row["data"].get("cost").is_none());
+    assert_eq!(row["data"]["type"], "assistant");
+}
+
+#[tokio::test]
+async fn newest_large_answer_renders_all_parts_then_a_hard_refusal_keeps_the_previous_cut() {
+    let (transport, backend) = super::super::setup_with_backend(Backend {
+        large_assistant: true,
+        ..Default::default()
+    });
+    assert!(transport.refresh_sessions().await);
+    assert!(transport.open_session("ses_demo").await);
+    let content = |page: &Value| {
+        let rows = page["data"].as_array().unwrap();
+        let answer = rows.iter().find(|row| row["type"] == "assistant").unwrap();
+        let parts = answer["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 30);
+        for part in parts {
+            assert_eq!(part["text"].as_str().unwrap(), "x".repeat(30 * 1024));
+        }
+    };
+    let first = get(&transport, PAGE).await;
+    content(&first);
+    backend.oversized_newest.store(true, Ordering::SeqCst);
+    let refused = get(&transport, PAGE).await;
+    assert_eq!(
+        refused["data"][0]["text"],
+        "The newest message is too large to show here."
+    );
+    content(&refused);
+}
+
+#[tokio::test]
+async fn native_newer_cursor_at_a_search_cut_reattaches_to_the_latest_page() {
+    let scenario = async {
+        let (transport, backend) = setup();
+        backend.newest_order.store(520, Ordering::SeqCst);
+        let transport = Arc::new(transport);
+        let mut bridge = crate::ProjectionStoreBridge::local(transport.clone()).unwrap();
+        assert!(transport.refresh_sessions().await);
+        let id = adapter_api::generated::SessionID::from("ses_demo");
+        bridge.open(id.clone()).await.unwrap();
+        let target = transport.lock().focused.clone().unwrap();
+        backend.newest_order.store(120, Ordering::SeqCst);
+        SearchJump::Around(SearchHitRef {
+            history_id: "h".into(),
+            item_id: "m120".into(),
+            place: DecimalPosition(120),
+            revision: DecimalPosition(1),
+        })
+        .open(&transport, &target)
+        .await
+        .unwrap();
+        let data = bridge.data();
+        let window = transport.search_window_for_item(&target, "m120").unwrap();
+        assert!(data.message_window(&id, window, None).await.unwrap());
+        assert!(data.state().has_newer_messages(&id));
+        backend.newest_order.store(520, Ordering::SeqCst);
+        assert!(
+            data.message_window(&id, opencode_store::Window::Newer, None)
+                .await
+                .unwrap()
+        );
+        data.message_sync(&id).await.unwrap();
+        assert!(!data.state().has_newer_messages(&id));
+        assert!(data.state().message(&id, "saved:h:item:m520").is_some());
+    };
+    tokio::task::LocalSet::new().run_until(scenario).await;
+}
+
+#[path = "session_usage_test.rs"]
+mod session_usage;
+
+#[tokio::test]
+async fn session_context_and_cost_reach_answer_step_and_model_with_or_without_turn() {
+    for turn in [Some("measured"), None] {
+        for late in [false, true] {
+            session_usage::check_provider_report(turn, late).await;
+        }
+    }
 }

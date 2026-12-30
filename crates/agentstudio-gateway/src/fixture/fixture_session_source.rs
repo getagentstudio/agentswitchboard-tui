@@ -1,3 +1,5 @@
+#[path = "fixture_loader.rs"]
+mod fixture_loader;
 use std::{
     collections::VecDeque,
     sync::{
@@ -130,26 +132,10 @@ impl FixtureSessionSource {
     }
 
     fn parse_fixture_file(raw_json: &str) -> Result<(Self, ReadTiming), SessionSourceError> {
-        let parsed: FixtureFile =
-            serde_json::from_str(raw_json).map_err(|_| SessionSourceError::Unavailable)?;
-        let retained: Vec<OrderedRecord> = parsed
-            .turns
-            .into_iter()
-            .map(|entry| OrderedRecord {
-                sequence: entry.sequence,
-                event: TranscriptEvent::SessionItem {
-                    item: RawRouterItem::from_raw(entry.item),
-                },
-            })
-            .collect();
-        let mut source = Self::from_records(1, retained);
-        source.client_scenario = parsed.client_scenario;
-        source.live_script = Mutex::new(parsed.live_script.into());
-        Ok((source, parsed.timing))
+        fixture_loader::decode(raw_json)
     }
-
     pub fn oversized_item() -> Result<Self, SessionSourceError> {
-        let huge = "x".repeat(540 * 1024);
+        let huge = "x".repeat(1500 * 1024);
         let raw_json = format!(
             r#"{{"id":"item_oversized","turn":"t_big","order":"1","firstSeenAtMs":1700000000000,"body":{{"kind":"user","body":{{"kind":"message","sender":"","text":{{"cut":false,"text":"{huge}"}}}}}}}}"#
         );

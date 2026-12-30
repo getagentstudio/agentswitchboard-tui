@@ -78,6 +78,13 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
             .link_session(tool.target().ok_or(Denied)?)
             .ok_or(Denied)?;
         let (kind, params) = match tool {
+            // Link v2 has no side read or command discriminants.
+            Tool::SessionSideQuestion { .. }
+            | Tool::SessionSideQuestionCancel { .. }
+            | Tool::SessionSideQuestionStatus { .. }
+            | Tool::SessionSideFork { .. }
+            | Tool::SessionSideKeep { .. }
+            | Tool::SessionSideDispose { .. } => return Ok(json!({"kind":"olderRouter"})),
             Tool::SessionCapabilities { .. } => {
                 return self
                     .client_read::<client::CapabilitiesResponse>(

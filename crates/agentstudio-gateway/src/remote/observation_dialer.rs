@@ -12,7 +12,6 @@ use agentstudio_gateway_core::ports::{
 };
 use agentstudio_link_quiche::{GatewayCommand, LinkClock};
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use workspace_capability_ticket::MachineId;
 
 pub(crate) struct ObservationDialer<T: CentralEndpointTarget> {
@@ -65,7 +64,6 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
         // dial, so an abandoned observation can never redial in the background.
         let refresh = match (&self.tickets, expires) {
             (ReconnectTicketSource::Central { client, scope }, Some(expires)) => {
-                let (_, updates) = mpsc::channel(1);
                 keep_link_ticket_fresh(
                     link.renewal,
                     client.clone(),
@@ -73,7 +71,7 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
                     self.clock.clone(),
                     scope.clone(),
                     expires,
-                    updates,
+                    link.refresh_requests,
                 )
             }
             (ReconnectTicketSource::ConfigFile(current), _) => {
@@ -100,7 +98,12 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
         );
         Ok(ObservationLink {
             source,
-            lifetime: Box::new((refresh, link.handoff, link.open_connection)),
+            lifetime: Box::new((
+                refresh,
+                link.refresh_now,
+                link.handoff,
+                link.open_connection,
+            )),
         })
     }
 }

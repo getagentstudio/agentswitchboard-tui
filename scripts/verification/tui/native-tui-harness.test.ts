@@ -66,8 +66,8 @@ test("chronology rejects replay, duplicates and insufficient evidence", (): void
 });
 
 test("a trimmed window must advertise a usable live tail", (): void => {
-  assertTrimmedWindowBar("#119 #120\nReload live tail", "trim");
-  for (const screen of [tail, "409 Reload live tail", "Refresh · Reconnect\nReload live tail"]) {
+  assertTrimmedWindowBar("#119 #120\nJump to latest", "trim");
+  for (const screen of [tail, "409 Jump to latest", "Refresh · Reconnect\nJump to latest"]) {
     expect((): void => assertTrimmedWindowBar(screen, "trim")).toThrow("trim");
   }
 });
@@ -78,7 +78,7 @@ test("restoration requires the exact tail in order and a cleared trim indicator"
     "#399 #400",
     "#519 #5200",
     "#520 #519",
-    tail + "\nReload live tail",
+    tail + "\nJump to latest",
     tail + "\n409",
   ]) {
     expect((): void => assertTailRestored(screen, 520, "restored")).toThrow("restored");

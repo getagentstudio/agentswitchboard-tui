@@ -16,8 +16,10 @@ import { ManagedPty } from "./wterm-pty-session.ts";
 import {
   gridText,
   parseGridDimensions,
+  selectedPickerRow,
   snapshotGrid,
   type AdoptedTuiGrid,
+  type PickerSelection,
   type TerminalGrid,
 } from "./wterm-terminal-core.ts";
 
@@ -126,6 +128,13 @@ export class NativeScreen {
     return gridText(snapshotGrid(core));
   }
 
+  selectedRow(): PickerSelection | undefined {
+    const { core, proc } = this.pty;
+    assert(core && proc.exitCode === null && proc.signalCode === null, "native UI exited");
+    this.alive();
+    return selectedPickerRow(snapshotGrid(core));
+  }
+
   /** The frame as one line, so text that wraps at a narrow grid still matches. */
   flat(): string {
     return flatten(this.raw());
@@ -189,20 +198,22 @@ export class NativeScreen {
 
   async pickSession(title: string): Promise<void> {
     // Two chats open the picker at startup. Typing before it is painted would filter it instead.
-    if (!this.frames) await this.observe("startup-picker", (_flat, raw) => raw.includes(pickerTitle));
-    if (!this.raw().includes(pickerTitle)) {
+    const pickerOpen = (raw: string): boolean =>
+      raw.includes(pickerTitle) && raw.includes("Search sessions");
+    if (!this.frames) await this.observe("startup-picker", (_flat, raw) => pickerOpen(raw));
+    if (!pickerOpen(this.raw())) {
       this.send("-l", "/sessions", "Enter");
-      await this.observe("picker", (_flat, raw) => raw.includes(pickerTitle));
+      await this.observe("picker", (_flat, raw) => pickerOpen(raw));
     }
-    const row = (): string => /> (.*)/.exec(this.raw())?.[1] ?? "";
+    const row = (): string => this.selectedRow()?.title ?? "";
     await until("picker rows", () => (row() ? true : undefined));
     for (let moves = 0; !row().startsWith(title); moves++) {
-      assert(moves < 8, `${title} not reachable in the picker`);
+      assert(moves < 8, `${title} not reachable in the picker (selected: ${row()})`);
       this.send(moves < 4 ? "Down" : "Up");
       await Bun.sleep(120);
     }
     this.send("Enter");
-    await this.observe("picked", (_flat, raw) => !raw.includes(pickerTitle));
+    await this.observe("picked", (_flat, raw) => !pickerOpen(raw));
   }
 
   async command(title: import("./command-titles.ts").CommandTitle): Promise<void> {
@@ -211,6 +222,18 @@ export class NativeScreen {
     // Once as the typed words and once as the command they found.
     await this.observe("palette", (flat) => flat.split(title).length > 2);
     this.send("Enter");
+  }
+
+  /** Cycles Wave 2 R69 low verbosity default so collapsed tool rows render expanded. */
+  async expandTools(level: "medium" | "high" = "high"): Promise<void> {
+    const steps = level === "high" ? ["Verbosity: Low", "Verbosity: Medium"] : ["Verbosity: Low"];
+    for (const label of steps) {
+      this.send("C-p");
+      await this.type(label);
+      await this.observe("verbosity-palette", (flat) => flat.split(label).length > 2);
+      this.send("Enter");
+      await this.gone("verbosity-closed", label);
+    }
   }
 
   /** Ctrl+C twice at most, then the exit code, alternate screen and terminal flags. */

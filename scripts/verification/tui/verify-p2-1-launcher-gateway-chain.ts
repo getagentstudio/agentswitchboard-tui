@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { cargoArgs } from "../cargo-command.ts";
 import {
   buildSignedRelay,
@@ -33,6 +33,7 @@ import {
   verifySocket,
   type Terminal,
 } from "./fixture-terminal.ts";
+import { selectedPickerRow } from "./wterm-terminal-core.ts";
 
 function parameter(name: string): string {
   const value = process.env[name];
@@ -87,9 +88,20 @@ function checkIsolation(home: string): void {
 }
 
 async function exercise(policy: string, socket: string): Promise<void> {
+  const tempRoots = [tmpdir(), "/tmp", "/private/tmp"]
+    .filter((dir) => existsSync(dir))
+    .map((dir) => realpathSync(dir).replace(/\/+$/, ""));
+  const resolvedSocket = existsSync(dirname(socket))
+    ? join(realpathSync(dirname(socket)), basename(socket))
+    : socket;
   assert(
-    /^\/(?:private\/)?tmp\/[^/]+\/gateway\.sock$/.test(socket),
-    "expected isolated scene socket",
+    tempRoots.some((root) => {
+      if (!resolvedSocket.startsWith(root + "/") || !resolvedSocket.endsWith("/gateway.sock"))
+        return false;
+      const middle = resolvedSocket.slice(root.length + 1, -"/gateway.sock".length);
+      return middle.length > 0 && !middle.includes("/");
+    }),
+    `expected isolated scene socket, got ${resolvedSocket}`,
   );
   verifySocket(socket);
   const root = parameter("PICKER_ROOT");
@@ -146,7 +158,10 @@ async function exercise(policy: string, socket: string): Promise<void> {
     harness.sendKeys(left.pane, "-l", "/sessions", "Enter");
     await harness.visible(left.pane, "switch", picker, "parser fix", "release notes");
     harness.sendKeys(left.pane, "Down");
-    await harness.visible(left.pane, "selected", "> release notes");
+    await until("selected", () => {
+      const grid = harness.grid(left.pane);
+      return grid && selectedPickerRow(grid)?.title.startsWith("release notes") ? true : undefined;
+    });
     harness.sendKeys(left.pane, "Enter");
     await waitForPage(left.pane, "s-quiet");
     harness.sendKeys(right.pane, "Enter");

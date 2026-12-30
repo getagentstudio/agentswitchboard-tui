@@ -1,8 +1,6 @@
 //! The same commands back slash completion and the visible touch targets.
 use crate::{PluginAction, PluginHandle};
-use opencode_plugin_abi::{
-    Click, Command, Node, Placement, Render, Setup, Span, interact::Handled,
-};
+use opencode_plugin_abi::{Click, Command, Setup, interact::Handled};
 
 fn tap_name(name: &str) -> String {
     format!("{name}.tap")
@@ -36,32 +34,13 @@ pub(super) fn register_action(
 
 const REMOVE: &str = "switchboard.remove_files";
 
-fn link(label: &str, name: &str) -> Node {
-    Node::text([Span::new(label).underline()]).on_click(Click::command(name))
-}
-
-pub(super) fn with_removal(label: Node, width: u16, cells: u32) -> Node {
-    let remove = link("Remove files", REMOVE);
-    if cells.saturating_add(14) <= u32::from(width) {
-        Node::row(vec![label, Node::text([Span::new("  ")]), remove])
-    } else {
-        Node::column(vec![label, remove])
-    }
-}
-
-pub(super) fn register(
-    setup: &mut Setup<'_>,
-    handle: PluginHandle,
-    sessions: &'static str,
-    search: &'static str,
-) {
-    let chips = crate::plugin_binding::chips();
-    let editor = chips.clone();
-    let source = handle.clone();
+pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
+    let editor = crate::plugin_binding::chips();
+    let source = handle;
     setup.command(
         Command::new(REMOVE)
-            .title("Remove files")
-            .slash("remove-files")
+            .title("Remove attachments")
+            .slash("remove-attachments")
             .palette(),
         move |host, _| {
             let snapshot = source.state().snapshot();
@@ -72,7 +51,7 @@ pub(super) fn register(
                 ));
                 return Handled::Consume;
             }
-            let removed = editor.as_ref().is_some_and(|c| (c.remove)());
+            let removed = editor.as_ref().is_some_and(|c| (c.has)() && (c.remove)());
             if let Some(active) = snapshot.active.filter(|_| snapshot.can_remove_files) {
                 source
                     .state()
@@ -87,30 +66,6 @@ pub(super) fn register(
             Handled::Consume
         },
     );
-    for slot in ["home.footer", "session.composer.top"] {
-        let source = handle.clone();
-        let chips = chips.clone();
-        setup.slot(Placement::append(slot), move |_, _, _| {
-            let snapshot = source.state().snapshot();
-            let mut rows = vec![Node::row(vec![
-                link("Chats", sessions),
-                Node::text([Span::new("  ")]),
-                link("Search", search),
-            ])];
-            if snapshot.file_line.is_none() && chips.as_ref().is_some_and(|c| (c.has)()) {
-                rows.push(link("Remove files", REMOVE));
-            }
-            if let Some(line) = snapshot.waiting_line() {
-                rows.push(link(&line, sessions));
-            }
-            if slot == "home.footer"
-                && snapshot.start_location.as_deref() != Some("Choose a folder")
-            {
-                rows.push(link("Choose folder", "switchboard.folder"));
-            }
-            Render::Show(Node::column(rows))
-        });
-    }
 }
 
 impl crate::SwitchboardPluginState {

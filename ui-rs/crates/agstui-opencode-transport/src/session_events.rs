@@ -216,6 +216,50 @@ impl SwitchboardTransport {
             a.forget_first_page();
         }
         a.release_settled_page();
+        if !matches!(delta, ObservationDelta::LivePieceUpdated { .. }) {
+            let usage = crate::usage_readings::UsageWindow::read(&a.projection);
+            let prior = std::mem::replace(&mut a.labels.usage, usage);
+            if live
+                && matches!(
+                    delta,
+                    ObservationDelta::ItemApplied {
+                        usage_only: true,
+                        ..
+                    }
+                )
+            {
+                if prior.latest_context != a.labels.usage.latest_context {
+                    self.emit("model.updated", json!({}));
+                    if let Some((_, caps)) = screen
+                        .selection
+                        .current
+                        .as_ref()
+                        .filter(|(target, _)| target == &a.target)
+                        && let Some(directory) = caps
+                            .working_directory
+                            .as_deref()
+                            .filter(|dir| !dir.is_empty())
+                    {
+                        let _ =
+                            self.events
+                                .send(self.event_at("model.updated", json!({}), directory));
+                    }
+                }
+                // OpenCode edits a completed step by message ID. Streaming
+                // answers receive their measurements on their actual end.
+                for message in a.projection.messages() {
+                    if prior.answer(message) != a.labels.usage.answer(message)
+                        && !a.started_live_messages.contains(&message.stable_id)
+                    {
+                        let completed = crate::transcript_rows::shown_time(
+                            message.seen_at_ms.map(|span| span.latest),
+                            fallback_ms,
+                        );
+                        self.finish_step(&a.target.session_id, message, &a.labels, completed);
+                    }
+                }
+            }
+        }
         let projection = &a.projection;
         if !projection.revoked()
             && (baseline

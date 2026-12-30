@@ -95,9 +95,17 @@ impl std::ops::Deref for SelectedSession<'_> {
 impl FixtureSessionSource {
     #[cfg(any(test, feature = "fixture-gateway"))]
     pub(in crate::fixture) fn archived(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.driving.archived.load(Ordering::Acquire)
+    }
+
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    pub(in crate::fixture) fn discard_side_child(&self, id: &str) {
         self.driving
-            .archived
-            .load(std::sync::atomic::Ordering::Acquire)
+            .children
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id);
     }
 
     pub(in crate::fixture) fn fork_ids(&self) -> Vec<String> {

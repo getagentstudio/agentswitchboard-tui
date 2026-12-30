@@ -308,8 +308,8 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
                         Catalog::Older
                         | Catalog::LegacyFiles
                         | Catalog::Late
-                        | Catalog::Malformed => "Codex · The agent's own choice",
-                        Catalog::Refused => "Claude · The agent's own choice",
+                        | Catalog::Malformed => "Codex · Default",
+                        Catalog::Refused => "Claude · Default",
                         Catalog::Codex => "Codex · Auto",
                         Catalog::Empty => "Claude · Current Mode",
                         _ => "Claude · Code",
@@ -383,9 +383,7 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
                     1 if matches!(catalog, Catalog::Older)
                         && screen.contains("Native transcript") =>
                     {
-                        if order == Order::ListsFirst
-                            && !screen.contains("Codex · The agent's own choice")
-                        {
+                        if order == Order::ListsFirst && !screen.contains("Codex · Default") {
                             return;
                         }
                         assert!(!screen.contains("Gateway Switchboard"));
@@ -445,6 +443,13 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
                                 None,
                             );
                             continue;
+                        }
+                        if c == '\n'
+                            && matches!(keys, "/src/main.rs\n" | "/audit\n")
+                            && ui.keymap.mode() == "autocomplete"
+                        {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("escape").unwrap()));
                         }
                         let key = match c {
                             '\n' => "enter".to_owned(),

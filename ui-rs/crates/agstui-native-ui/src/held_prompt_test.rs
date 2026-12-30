@@ -129,7 +129,7 @@ fn run(case: Case) {
         let waiting = if narrow {
             "Waiting for another Mac …"
         } else {
-            "Waiting for another Mac. Your prompt goes out then."
+            "Waiting for another Mac"
         };
         tui.app.on_headless_frame(move |cx, frame| {
             let ui = window.upgrade().unwrap();
@@ -198,7 +198,7 @@ fn run(case: Case) {
                     &["g", "o", "enter"]
                 }
                 1 if home && arrived.get() == BOTH => &["g", "o", "enter"],
-                2 if case == Case::Deadline => {
+                2 if case == Case::Deadline && screen.contains(waiting) => {
                     assert!(screen.contains(waiting));
                     timer.advance(std::time::Duration::from_secs(15));
                     phase = 3;
@@ -315,7 +315,7 @@ fn run(case: Case) {
                     }
                 }
                 3 if case == Case::LostRelay
-                    && screen.contains("Not connected. Your text is still here.") =>
+                    && screen.contains("Connection closed. Restart agstui.") =>
                 {
                     assert!(!screen.contains("Waiting for "));
                     assert_eq!(editor_state(&ui).unwrap().0, "go");

@@ -3,6 +3,7 @@
 //! wins across machines.
 use super::*;
 use crate::session::gateway_scope::{MachineScope, SessionEndpointResolver};
+use agentstudio_gateway_contract::session_activity::Activity;
 use agentstudio_gateway_contract::{
     session_command_wire::SessionCommandOutcome,
     session_contract::{EndpointRef, HistoryAvailability, SessionReadiness},
@@ -107,6 +108,13 @@ impl RecordingLink {
 }
 
 impl SessionSource for RecordingLink {
+    async fn local_activity(&self, target: SessionRef, _: CancellationToken) -> Activity {
+        self.record("activity", target.endpoint);
+        Activity::Running {
+            turn_id: "remote".into(),
+            waiting: Some(1),
+        }
+    }
     async fn inspect(
         &self,
         request: InspectArguments,
@@ -467,6 +475,22 @@ fn two_machines() -> (Router, [Arc<RecordingLink>; 2]) {
     (router, links)
 }
 
+#[tokio::test]
+async fn activity_follows_the_owner_and_withdrawal_is_isolated() {
+    let (router, [local, remote]) = two_machines();
+    let read = |i| router.local_activity(shared_session(i), CancellationToken::new());
+    let running = Activity::Running {
+        turn_id: "remote".into(),
+        waiting: Some(1),
+    };
+    assert_eq!(read(1).await, running);
+    assert!(local.taken().is_empty());
+    router.withdraw_link_if_same(&machine_id(1), &remote);
+    assert_eq!(read(1).await, Activity::Unknown);
+    assert_eq!(read(0).await, running);
+    assert_eq!(remote.taken(), [("activity", endpoint(1))]);
+    assert_eq!(local.taken(), [("activity", endpoint(0))]);
+}
 const fn switched(accepted: bool, current_switch_number: u64) -> SessionFocusResult {
     SessionFocusResult {
         accepted,

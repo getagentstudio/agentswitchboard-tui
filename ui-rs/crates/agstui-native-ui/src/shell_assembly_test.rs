@@ -367,7 +367,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             if calls.oversized_newest {
                 return tab_json(
                     rpc,
-                    json!({"kind":"messageTooLarge","target":args["target"],"neededBytes":550000,"limitBytes":409600}),
+                    json!({"kind":"messageTooLarge","target":args["target"],"neededBytes":1500000,"limitBytes":1310720}),
                 );
             }
             let text = format!("Transcript {}", session());
@@ -497,7 +497,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_requests() {
                         cx.app().defer(move |_| tui.show_session(FIRST.into()));
                     }
                     2 if text.contains("Transcript ses_one")
-                        && text.contains("Review requests")
+                        && text.contains("asks:")
                         && evidence.lock().unwrap().focus == [FIRST, SECOND, FIRST] =>
                     {
                         phase = 3;
@@ -521,7 +521,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_requests() {
                             },
                             move |cx, statuses| {
                                 assert_eq!(statuses, [200, 200]);
-                                crate::shell_schedule::tap_word(cx.app(), "Review requests");
+                                crate::shell_schedule::tap_word(cx.app(), "asks:");
                             },
                         );
                     }

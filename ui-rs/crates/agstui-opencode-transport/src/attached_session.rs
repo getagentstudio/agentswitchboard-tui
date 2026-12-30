@@ -28,6 +28,8 @@ pub(crate) struct Attachment {
     pub walks: u64,
     /// The window holds a search hit's page that no request has carried to the store yet.
     pub jump_published: bool,
+    /// The newest page replaced a trimmed search window awaiting UI layout.
+    pub reattached_tail: bool,
     pub fork_row: Option<Value>,
     pub replace_history: bool,
     pub live_during_page: bool,
@@ -83,6 +85,7 @@ impl Attachment {
             first_window: None,
             walks: 0,
             jump_published: false,
+            reattached_tail: false,
             fork_row: None,
             replace_history: false,
             live_during_page: false,
@@ -132,6 +135,9 @@ impl Attachment {
         read: (PageTicket, ReadPageArguments),
         purpose: PagePurpose,
     ) -> PageRequest {
+        if matches!(purpose, PagePurpose::Jump) {
+            self.reattached_tail = false;
+        }
         self.live_during_page = false;
         let (request, on_its_way) = PageRequest::new(read, purpose);
         self.page_on_its_way = Some(on_its_way);

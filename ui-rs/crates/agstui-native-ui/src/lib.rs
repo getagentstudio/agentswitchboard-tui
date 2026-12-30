@@ -1,4 +1,5 @@
 //! Native Switchboard desktop composition over the inherited launcher socket.
+mod agstui_config;
 mod attachment_editor;
 mod catalog_loading;
 mod chat_recovery;
@@ -17,6 +18,8 @@ mod prompt_wait;
 mod reopen_chat;
 mod resume_report;
 mod selection_recovery;
+mod session_picker_rows;
+mod session_picker_view;
 mod shell_assembly;
 #[cfg(test)]
 #[path = "../tests/support/shell_schedule.rs"]
@@ -25,7 +28,7 @@ mod shutdown_guard;
 mod slash_commands;
 mod tab_indicators;
 pub use cli_arguments::CliOptions;
-pub use fd3_runtime::run_with_stream;
+pub use fd3_runtime::{run_with_query, run_with_stream};
 pub use shell_assembly::mount_switchboard_shell;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

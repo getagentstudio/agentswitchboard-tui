@@ -144,7 +144,10 @@ fn exercise(local: bool, path_known: bool) {
                         }
                         assert_eq!(text, BEFORE.replace("[PDF 1]", PATH));
                     }
-                    3 if sent.get() == 1 && text.is_empty() && screen.contains("Ready") => {
+                    3 if sent.get() == 1
+                        && text.is_empty()
+                        && (!screen.contains("esc interrupt") && !screen.contains("Ready")) =>
+                    {
                         observed.set(true);
                         cx.quit();
                         return;
@@ -325,7 +328,7 @@ fn paste_refused(local: bool, home: bool, width: u16, file: RefusedPaste) {
                     3 if sent.get() == 1
                         && text.is_empty()
                         && screen.contains("Native transcript")
-                        && screen.contains("Ready") =>
+                        && (!screen.contains("esc interrupt") && !screen.contains("Ready")) =>
                     {
                         observed.set(true);
                         cx.quit();

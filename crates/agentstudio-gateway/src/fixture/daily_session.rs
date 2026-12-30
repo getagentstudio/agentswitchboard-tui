@@ -184,7 +184,7 @@ impl FixtureSessionSource {
         Ok(())
     }
 
-    pub(super) fn start_daily_turn(&self, id: &str) -> Result<(), SessionSourceError> {
+    pub(in crate::fixture) fn start_daily_turn(&self, id: &str) -> Result<(), SessionSourceError> {
         if let Some(session) = self.daily()?.as_mut() {
             session.turn = Some(id.into());
             self.append_event(1, turn_signal(id, TurnState::Running)?)?;

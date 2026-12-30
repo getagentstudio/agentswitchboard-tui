@@ -405,7 +405,7 @@ fn home_refuses_reserved_words_before_creation() {
                                 .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
                         });
                     } else if typed
-                        && frame.text().contains(&if word == "usage" {
+                        && frame.text().contains(&if matches!(word, "usage" | "btw") {
                             format!("Open a chat first, then use /{word}.")
                         } else {
                             format!("No command or skill called /{word}.")

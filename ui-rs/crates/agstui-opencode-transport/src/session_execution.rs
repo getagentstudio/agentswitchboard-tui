@@ -62,6 +62,10 @@ impl SwitchboardTransport {
         };
         match ended {
             None => {
+                if record.closed() || record.archived() {
+                    record.lose_link();
+                    return;
+                }
                 let Some(turn) = attachment.projection.running_turn_id() else {
                     return;
                 };
@@ -116,21 +120,29 @@ impl SwitchboardTransport {
 
     /// Stop OpenCode's activity indicator without publishing an execution outcome.
     pub fn clear_lost_activity(&self, data: &opencode_store::Data) {
-        let lost = {
-            let state = self.lock();
-            state
-                .attachment
-                .as_ref()
-                .filter(|a| {
-                    !state.connection.live()
-                        || (a.projection.snapshot_received()
-                            && a.projection.running_turn_id().is_none())
-                })
-                .map(|a| a.target.session_id.clone())
+        let id = {
+            let mut state = self.lock();
+            let Some(a) = state.attachment.as_ref() else {
+                return;
+            };
+            let inactive = state.is_closed(&a.target) || state.is_archived(&a.target);
+            let lost = matches!(
+                state.connection,
+                agstui_driving_core::ChatConnection::Lost { .. }
+            ) || a.projection.observation_lost();
+            let idle = a.projection.snapshot_received() && a.projection.running_turn_id().is_none();
+            if !(inactive || lost || idle) {
+                return;
+            }
+            let target = a.target.clone();
+            // Close can detach the follow before the turn ending arrives. Retain
+            // the turn identity for a later real ending without showing it as busy.
+            if inactive && let Some(chat) = state.chats.get_mut(&target) {
+                chat.lose_link();
+            }
+            target.session_id
         };
-        if let Some(id) = lost {
-            data.set_status(&id.into(), opencode_store::SessionStatus::Idle);
-        }
+        data.set_status(&id.into(), opencode_store::SessionStatus::Idle);
     }
 
     /// `GET /api/session/active`: the sessions this terminal last saw running.
@@ -139,7 +151,7 @@ impl SwitchboardTransport {
         let active: serde_json::Map<String, Value> = state
             .chats
             .iter()
-            .filter(|(_, execution)| execution.running())
+            .filter(|(_, chat)| chat.running() && !chat.closed() && !chat.archived())
             .map(|(target, _)| (target.session_id.clone(), json!({"type":"busy"})))
             .collect();
         Ok(json_response(200, json!({"data":active})))

@@ -148,3 +148,59 @@ async fn one_gateway_remembers_the_catalog_across_a_router_restart() {
         assert_eq!(data["agents"][0]["catalogue"], "lastSeen");
     }
 }
+
+#[tokio::test]
+async fn side_tools_require_scoped_targets_and_dispatch_over_the_gateway() {
+    let fixture = FixtureWorkspaceExt::new(
+        Arc::default(),
+        Arc::new(agentstudio_link_quiche::ManualLinkClock::at_unix_ms(0)),
+    )
+    .unwrap();
+    let call_side = |name: &'static str, args| call(name, args, Some(&fixture), true);
+    let request =
+        json!({"target":fixture_target(),"requestId":"01938a3e-7c2d-7a11-8b22-334455667742"});
+    let mut ask = request.clone();
+    ask["question"] = json!("Explain the diff");
+    let mut wrong = ask.clone();
+    wrong["target"]["endpoint"]["endpointId"] = json!("unlisted");
+    assert_envelope(
+        dispatch("session_side_question", wrong).await,
+        403,
+        EnvelopeCode::ScopeDenied,
+    )
+    .await;
+    let mut blank = ask.clone();
+    blank["question"] = json!("   ");
+    assert_envelope(
+        dispatch("session_side_question", blank).await,
+        400,
+        EnvelopeCode::InvalidFrame,
+    )
+    .await;
+    assert_eq!(
+        call_side("session_side_question", ask).await.1["outcome"],
+        "running"
+    );
+    assert_eq!(
+        call_side("session_side_question_cancel", request.clone())
+            .await
+            .1["reason"],
+        "cancelled"
+    );
+    assert_eq!(
+        call_side("session_side_question_status", request.clone())
+            .await
+            .1["reason"],
+        "cancelled"
+    );
+    let fork = call_side("session_side_fork", request.clone()).await.1;
+    let child = json!({"target":fork["child"],"requestId":"01938a3e-7c2d-7a11-8b22-334455667743","leaseId":fork["leaseId"]});
+    assert_eq!(
+        call_side("session_side_keep", child.clone()).await.1["kept"]["session"],
+        fork["child"]
+    );
+    assert_eq!(
+        call_side("session_side_dispose", child).await.1["kind"],
+        "refused"
+    );
+}

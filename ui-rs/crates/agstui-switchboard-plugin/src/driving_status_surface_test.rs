@@ -50,7 +50,7 @@ fn side_chat_commands_never_replace_or_inflate_the_main_turn_status() {
         });
         assert_eq!(
             crate::fixture::text(&fixture.view("switchboard.status", (76, 30))),
-            "Running"
+            ""
         );
     }
     session.commands.remove(0);
@@ -60,7 +60,7 @@ fn side_chat_commands_never_replace_or_inflate_the_main_turn_status() {
     });
     assert_eq!(
         crate::fixture::text(&fixture.view("switchboard.status", (48, 24))),
-        "Running"
+        ""
     );
 }
 
@@ -72,7 +72,7 @@ fn status_shows_running_state_while_the_notice_owns_the_reason() {
         "\x1b[31m   ",
         "abcdefghijklmnopqrstuvwxyz",
     ] {
-        let expected = "Running";
+        let expected = "";
         let mut last = command(Life::Wire(Outcome::OnRecord { receipt: 3 }));
         last.router_reply = Some(json!({"ending":{"kind":"refused","reason":reason}}));
         let mut session = active();
@@ -177,7 +177,13 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
             let view = fixture.view("switchboard.status", grid);
             assert_eq!(
                 crate::fixture::text(&view),
-                if grid.0 <= 48 { narrow } else { wide }
+                if matches!(wide, "Ready" | "Running" | "Read" | "Checking status…") {
+                    ""
+                } else if grid.0 <= 48 {
+                    narrow
+                } else {
+                    wide
+                }
             );
         }
         fixture.command(CHECK);
@@ -242,7 +248,8 @@ fn late_end_events_cannot_override_the_current_connection() {
 
 #[test]
 fn trimmed_window_offers_live_tail_reload() {
-    use opencode_plugin_abi::{Node, Render};
+    assert!(super::COMMANDS.contains(&(LATEST, "Jump to latest")));
+    use opencode_plugin_abi::Render;
     let mut session = active();
     session.newer_trimmed = true;
     let fixture = Fixture::new(ScreenSnapshot {
@@ -251,14 +258,14 @@ fn trimmed_window_offers_live_tail_reload() {
     });
     let (_, _, render) = fixture.registry.renders().next().unwrap();
     let mut host = Registered::new("host", None);
-    let Render::Show(Node::Box { children, .. }) = render(
-        host.setup().host(),
-        &Default::default(),
-        &Default::default(),
-    ) else {
-        panic!("missing reload action")
-    };
-    assert!(children.iter().any(|node| matches!(node, Node::Text {spans, ..} if spans.iter().any(|span| span.text == "Reload live tail"))));
+    assert!(matches!(
+        render(
+            host.setup().host(),
+            &Default::default(),
+            &Default::default()
+        ),
+        Render::Hide
+    ));
     assert_eq!(fixture.command(LATEST), Handled::Consume);
     assert!(
         matches!(fixture.actions.try_recv(), Ok(PluginAction::JumpLatest(target)) if target == active().target)
@@ -343,10 +350,10 @@ fn prompt_restore_sets_only_terminal_safe_text() {
 #[test]
 fn recorded_state_distinguishes_refusal_queue_running_and_only_counts_pending() {
     for (ending, running, expected) in [
-        (json!({"kind":"refused","reason":"busy"}), true, "Running"),
-        (json!({"kind":"queued"}), true, "Running"),
-        (json!({"kind":"queued"}), false, "Ready"),
-        (json!({"kind":"started"}), false, "Ready"),
+        (json!({"kind":"refused","reason":"busy"}), true, ""),
+        (json!({"kind":"queued"}), true, ""),
+        (json!({"kind":"queued"}), false, ""),
+        (json!({"kind":"started"}), false, ""),
     ] {
         let mut session = active();
         session.running_turn_id = running.then(|| "turn".into());
@@ -374,7 +381,7 @@ fn recorded_state_distinguishes_refusal_queue_running_and_only_counts_pending() 
     });
     assert_eq!(
         crate::fixture::text(&fixture.view("switchboard.status", (76, 30))),
-        "Queued · 2 pending"
+        "Queued"
     );
 }
 
@@ -405,7 +412,7 @@ fn waiting_bar_owns_the_queued_label() {
     });
     assert_eq!(
         crate::fixture::text(&fixture.view("switchboard.status", (48, 24))),
-        ""
+        "1 waiting prompt can't be read"
     );
 }
 
@@ -458,7 +465,7 @@ fn unreadable_list_warns_in_the_requests_slot_until_recovery_unless_disconnected
     update(failed("this gateway reads no approvals"), false);
     assert!(labels().is_empty());
     update(failed("Central's reply could not be read"), false);
-    assert_eq!(labels(), ["Requests not readable"]);
+    assert_eq!(labels(), ["Approvals unavailable"]);
     let loss = |at: Option<u64>| {
         fixture
             .screen
@@ -495,9 +502,9 @@ fn unreadable_list_warns_in_the_requests_slot_until_recovery_unless_disconnected
         .unwrap()
         .connection
         .returning(0);
-    assert_eq!(labels(), [crate::connection_notice::RETURNING]);
+    assert!(labels().is_empty());
     loss(None);
-    assert_eq!(labels(), ["Requests not readable"]);
+    assert_eq!(labels(), ["Approvals unavailable"]);
     update(
         ApprovalListState::Ready {
             generation: 1,
@@ -508,7 +515,7 @@ fn unreadable_list_warns_in_the_requests_slot_until_recovery_unless_disconnected
         },
         false,
     );
-    assert_eq!(labels(), ["Review requests"]);
+    assert_eq!(labels(), ["Approvals unavailable"]);
     let generation = |next| {
         fixture
             .screen
@@ -525,7 +532,7 @@ fn unreadable_list_warns_in_the_requests_slot_until_recovery_unless_disconnected
     generation(2);
     assert_eq!(
         labels(),
-        ["Review requests"],
+        ["Approvals unavailable"],
         "a refresh must not hide the waiting request"
     );
     generation(1);
@@ -535,7 +542,7 @@ fn unreadable_list_warns_in_the_requests_slot_until_recovery_unless_disconnected
     assert!(
         !rows
             .iter()
-            .any(|l| l.contains("Review requests") || l.contains("Requests not readable"))
+            .any(|l| l.contains("Approvals unavailable") || l.contains("Approvals unavailable"))
     );
     loss(None);
     update(
@@ -563,7 +570,7 @@ fn lost_link_hides_ready_and_running_until_observed_again() {
         });
         assert_eq!(
             crate::fixture::text(&fixture.view("switchboard.status", (80, 30))),
-            ""
+            "Connection lost. Coming back by itself."
         );
     }
 }

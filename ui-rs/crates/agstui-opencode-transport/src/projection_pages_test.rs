@@ -188,6 +188,7 @@ async fn home_shows_the_first_page_oldest_first_and_pages_down_to_the_tail() {
                 .message_window(&reader.id, Window::Newer, None);
             assert!(read.await.unwrap());
             reader.data().message_sync(&reader.id).await.unwrap();
+            assert!(!reader.transport.take_tail_reattached(reader.id.as_str()));
             assert_eq!(reader.shown(), (1..=last).collect::<Vec<_>>());
         }
         assert!(!reader.data().state().has_newer_messages(&reader.id));
@@ -345,6 +346,49 @@ async fn leaving_the_session_cancels_the_page_on_its_way() {
             reader.bridge.open(reader.id.clone()).await.unwrap();
             assert_eq!(reader.shown(), (141..=200).collect::<Vec<_>>());
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn tail_reattachment_belongs_to_one_search_window_and_one_focus() {
+    local(async {
+        let mut reader = Reader::opened(520, 64, 60).await;
+        let source = reader.transport.clone();
+        let target = source.lock().focused.clone().unwrap();
+        let id = reader.id.clone();
+        let take = || source.take_tail_reattached(id.as_str());
+        assert!(!take());
+        reader.older().await.unwrap();
+        assert!(!take());
+        reader.data().message_invalidate(&id);
+        reader.data().message_sync(&id).await.unwrap();
+        assert!(!take());
+        for attempt in 0..4 {
+            crate::SearchJump::Around(reader.pages().hit(120))
+                .open(&source, &target)
+                .await
+                .unwrap();
+            let window = source.search_window_for_item(&target, "m120").unwrap();
+            assert!(
+                reader
+                    .data()
+                    .message_window(&id, window, None)
+                    .await
+                    .unwrap()
+            );
+            assert!(reader.data().state().has_newer_messages(&id));
+            assert!(!take());
+            reader.data().message_latest(&id).await.unwrap();
+            assert!(!reader.data().state().has_newer_messages(&id));
+            assert!(!source.take_tail_reattached("ses_other"));
+            if attempt == 0 || attempt == 2 {
+                assert!(take());
+                assert!(!take());
+            }
+        }
+        source.detach();
+        assert!(!take());
     })
     .await;
 }

@@ -57,3 +57,22 @@ fn session_v4_is_normalized_and_workspace_remains_v7() {
         .is_err()
     );
 }
+
+#[test]
+fn session_names_are_not_flags_control_sequences_or_blank() {
+    for bad in [
+        "",
+        "  ",
+        "--machine",
+        "lead\n",
+        "\tlead",
+        "lead\0",
+        "\x1b[2J",
+    ] {
+        assert!(parse(["--session".into(), bad.into()].into_iter()).is_err());
+    }
+    assert!(
+        matches!(parse(["--session=Daily Lead".into()].into_iter()), Ok(Invocation::Lookup(_,query)) if query=="Daily Lead")
+    );
+    assert!(parse(["--session=Lead".into(), "--session=Another".into()].into_iter()).is_err());
+}

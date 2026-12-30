@@ -47,7 +47,9 @@ import {
   gridText,
   installedWtermVersions,
   parseGridDimensions,
+  selectedPickerRow,
   snapshotGrid,
+  type PickerSelection,
 } from "./wterm-terminal-core.ts";
 
 const picker = "Sessions";
@@ -169,22 +171,24 @@ class NativeJourney {
     this.captures.push(checkpoint);
   }
 
+  private selectedRow(): PickerSelection | undefined {
+    const { core } = this.pty;
+    return core ? selectedPickerRow(snapshotGrid(core)) : undefined;
+  }
+
   async startup(): Promise<void> {
-    const pid = await until("native UI process", (): number | undefined =>
-      this.context.group.trackUi(this.pty.proc),
-    );
+    const pid = await until("native UI process", () => this.context.group.trackUi(this.pty.proc));
     this.evidence.uiPid = pid;
     await this.pty.corePromise;
-    await this.visible("startup", picker, "> Daily fixture", "Second daily session");
+    await this.observe("startup", (s) =>
+      s.includes(picker) && s.includes("Daily fixture") && s.includes("Second daily session") &&
+      Boolean(this.selectedRow()?.title.startsWith("Daily fixture")),
+    );
     assert(this.pty.core?.usingAltScreen(), "expected alternate screen");
     assert(!existsSync(join(this.context.home, ".cache/agentswitchboard-tui")), "profile created");
     this.completed.push("1 picker");
     this.send("Enter");
-    const tail = await this.visible(
-      "primary",
-      "Wterm user prompt #519",
-      "Wterm assistant reply #520",
-    );
+    const tail = await this.visible("primary", "Wterm user prompt #519", "Wterm assistant reply #520");
     assertTailRestored(tail, 520, "primary");
   }
 
@@ -225,9 +229,8 @@ class NativeJourney {
         !screen.includes(search) && screen.includes(searchNeedle) && screen.includes("#120"),
     );
     assertSearchJumpAnchored(frame, searchNeedle, 120, "jump");
-    this.send("-l", "/search", "Enter");
-    await this.visible("reload", search, trimLabel);
-    this.tap("Reload live tail");
+    await this.visible("reload", trimLabel);
+    this.tap(trimLabel);
     await this.observe(
       "reloaded",
       (screen: string): boolean => !screen.includes(search) && !screen.includes(trimLabel),
@@ -236,7 +239,7 @@ class NativeJourney {
       "restored",
       (screen: string): boolean => !screen.includes(search) && screen.includes("#520"),
     );
-    assertTailRestored(restored, 520, "Reload live tail");
+    assertTailRestored(restored, 520, trimLabel);
     this.completed.push("3 search jump and reload");
   }
 
@@ -271,9 +274,14 @@ class NativeJourney {
   }
 
   async approvals(): Promise<void> {
-    const waiting = await this.visible("requests", "Review requests");
+    const waiting = await this.observe(
+      "requests",
+      (s) => s.includes("How should the release go out?") || s.includes("Claude asks:"),
+    );
     assert(!waiting.includes("Permission required"), "a second prompt shows the approval");
-    this.tap("Review requests");
+    this.send("C-p", "-l", "Approvals");
+    await this.visible("approvals-palette", "Approvals");
+    this.send("Enter");
     const first = await this.visible(
       "first",
       "Approval 1/3",
@@ -322,7 +330,8 @@ class NativeJourney {
         frame.includes("Wterm assistant reply #520") &&
         !frame.includes("No waiting requests") &&
         !frame.includes("Permission required") &&
-        !frame.includes("Review requests"),
+        !frame.includes("Claude asks:") &&
+        !frame.includes("How should the release go out?"),
     );
     assertTailRestored(tail, 520, "after approvals");
     this.completed.push("5 resolved both permissions and question form");
@@ -349,15 +358,14 @@ class NativeJourney {
 
   async grids(): Promise<void> {
     this.send("-l", "/sessions", "Enter");
-    await this.visible("active-primary", picker, "> Daily fixture", "Second daily session");
-    this.send("Down");
-    await this.visible("selected", picker, "> Second daily session");
-    this.send("Enter");
-    await this.observe(
-      "switched",
-      (frame: string): boolean =>
-        !frame.includes(picker) && frame.includes("Daily fixture assistant reply"),
+    await this.observe("active-primary", (s) =>
+      s.includes(picker) && s.includes("Daily fixture") && s.includes("Second daily session") &&
+      Boolean(this.selectedRow()?.title.startsWith("Daily fixture")),
     );
+    this.send("Down");
+    await this.observe("selected", () => Boolean(this.selectedRow()?.title.startsWith("Second daily session")));
+    this.send("Enter");
+    await this.observe("switched", (f) => !f.includes(picker) && f.includes("Daily fixture assistant reply"));
     for (const grid of ADOPTED_TUI_GRIDS) {
       const dimensions = parseGridDimensions(grid);
       const { columns, rows } = dimensions;
@@ -366,29 +374,18 @@ class NativeJourney {
       if (resize) this.pty.resize(dimensions);
       const transcript = (frame: string): boolean =>
         !frame.includes(picker) && /Daily\s+fixture\s+assistant\s+reply/.test(frame);
-      await this.observe(
-        grid + "-transcript",
-        (frame: string): boolean =>
-          (!resize || this.pty.rawBytes().length > offset) && transcript(frame),
-      );
+      await this.observe(grid + "-transcript", (f) => (!resize || this.pty.rawBytes().length > offset) && transcript(f));
       assert.equal(this.pty.core?.getCols(), columns);
       assert.equal(this.pty.core?.getRows(), rows);
       assert.equal(this.pty.proc.pid, this.childPid);
-      assert.equal(
-        this.context.group.trackUi(this.pty.proc),
-        this.evidence.uiPid,
-        "UI child replaced",
-      );
+      assert.equal(this.context.group.trackUi(this.pty.proc), this.evidence.uiPid, "UI child replaced");
       await this.capture(grid + "-transcript");
       this.send("-l", "/sessions", "Enter");
-      const dialog = await this.visible(
-        grid + "-picker",
-        picker,
-        "Daily fixture",
-        "> Second daily session",
+      await this.observe(grid + "-picker", (s) =>
+        s.includes(picker) && s.includes("Daily fixture") && Boolean(this.selectedRow()?.title.startsWith("Second daily")),
       );
-      if (columns <= 40)
-        assert.match(dialog, /> Second daily session.*…/, `${grid} missing truncation`);
+      const selectedTitle = this.selectedRow()?.title ?? "";
+      assert(selectedTitle.length > 0 && selectedTitle.length <= columns, `${grid} selected row overflows width`);
       await this.capture(grid + "-picker");
       this.send("Escape");
       await this.observe(grid + "-closed", transcript);

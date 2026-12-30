@@ -73,7 +73,7 @@ impl Lists {
             .unwrap_or_default();
         let own = AgentModel {
             id: "default".into(),
-            name: "The agent's own choice".into(),
+            name: "Default".into(),
             efforts,
         };
         let choices = std::iter::once(own)
@@ -98,7 +98,7 @@ impl Lists {
         );
         let default = AgentModel {
             id: "default".into(),
-            name: "The agent's own choice".into(),
+            name: "Default".into(),
             efforts: vec![],
         };
         let models = if models.is_empty() {
@@ -111,6 +111,7 @@ impl Lists {
             self.models.push(json!({"id":model.id,"modelID":model.id,"providerID":id,"name":model.name,"status":"active","enabled":true,"capabilities":{"tools":false,"input":["text"],"output":["text"]},"limit":{"context":0,"output":0},"variants":variants,"time":{"released":0},"cost":[]}));
         }
         let auto = AgentMode {
+            requires_full_access_approval: false,
             id: "auto".into(),
             name: "Auto".into(),
         };
@@ -120,6 +121,7 @@ impl Lists {
             .as_ref()
             .filter(|id| *id != "auto" && !modes.iter().any(|m| m.id == **id))
             .map(|id| AgentMode {
+                requires_full_access_approval: false,
                 id: id.clone(),
                 name: "Current mode".into(),
             });
@@ -157,6 +159,24 @@ impl Lists {
         if let Some(labels) = labels {
             for model in labels.models() {
                 self.history_model(model.provider, &model.id, &model.name);
+            }
+            if let Some((turn, capacity)) = &labels.usage.latest_context {
+                let (provider, id) = turn
+                    .as_deref()
+                    .and_then(|id| labels.turns.get(id))
+                    .and_then(Option::as_ref)
+                    .map_or(("switchboard", "unreported"), |m| {
+                        (m.provider, m.id.as_str())
+                    });
+                if let Some(limit) = self
+                    .models
+                    .iter_mut()
+                    .chain(&mut self.history)
+                    .find(|row| row["providerID"] == provider && row["id"] == id)
+                    .and_then(|row| row.pointer_mut("/limit/context"))
+                {
+                    *limit = (*capacity).into();
+                }
             }
         }
     }

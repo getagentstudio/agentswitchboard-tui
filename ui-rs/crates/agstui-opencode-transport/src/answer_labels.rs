@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 pub(crate) struct AnswerLabels {
+    pub usage: crate::usage_readings::UsageWindow,
     pub agent: &'static str,
     pub(crate) turns: HashMap<String, Option<StartingModel>>,
     pub tools: agstui_projection::ToolActivity,
@@ -43,6 +44,7 @@ impl AnswerLabels {
         Self {
             agent,
             turns: HashMap::new(),
+            usage: Default::default(),
             tools: Default::default(),
             pending_rows: Default::default(),
             compactions: Default::default(),

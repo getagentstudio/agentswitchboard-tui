@@ -17,6 +17,7 @@ name = "agstui-ui"
 path = "src/main.rs"
 
 [dependencies]
+serde_json.workspace = true
 adapter-api.workspace = true
 opencode-tui.workspace = true
 opencode-tui-ui.workspace = true
@@ -30,6 +31,7 @@ agentstudio-gateway-contract.workspace = true
 agstui-opencode-transport.workspace = true
 agstui-switchboard-plugin.workspace = true
 agstui-driving-core.workspace = true
+agstui-projection.workspace = true
 local-peer-auth.workspace = true
 uuid.workspace = true
 rustix.workspace = true
@@ -45,7 +47,6 @@ futures-util.workspace = true
 log.workspace = true
 hegel.workspace = true
 agentstudio-test-support.workspace = true
-serde_json.workspace = true
 url.workspace = true
 
 [[test]]

@@ -7,10 +7,10 @@ use opentui::{
 };
 use std::{rc::Rc, sync::Arc};
 
-pub(super) fn refresh(tui: &Tui, home: &SwitchboardTransport) {
+pub(super) fn refresh(tui: &Tui, home: &Arc<SwitchboardTransport>) {
     home.publish_directory(&tui.data);
-    home.clear_lost_activity(&tui.data);
     let Route::Session { id } = &*tui.route() else {
+        home.clear_lost_activity(&tui.data);
         return;
     };
     if let Some(info) = home.take_reported_info(id.as_str()) {
@@ -19,11 +19,60 @@ pub(super) fn refresh(tui: &Tui, home: &SwitchboardTransport) {
     if let Some(running) = home.take_store_lag(id.as_str()) {
         home.restore_store(&tui.data, id.as_str(), running);
     }
+    // A lagged projection can still name the turn that was running at close.
+    home.clear_lost_activity(&tui.data);
     if home.take_history_replacement(id.as_str()) {
         tui.data.evict_session(id);
         drop(tui.data.message_sync(id));
     }
+    if home.take_tail_reattached(id.as_str()) {
+        settle_latest(tui, home.clone(), id.clone());
+    }
     restore_available(tui, home);
+}
+
+// The transport wakes us before the store ingests the page. The first
+// store-ready frame lays out the new rows, so scroll on the next one.
+fn settle_latest(
+    tui: &Tui,
+    home: Arc<SwitchboardTransport>,
+    session: adapter_api::generated::SessionID,
+) {
+    let route = tui.route();
+    let window = tui.weak();
+    tui.tabs.set_scroll_anchor(tui, session.as_str(), None);
+    let mut remaining = 20;
+    let mut ready = false;
+    tui.app.animate(move |_, _| {
+        let Some(ui) = window.upgrade() else {
+            return false;
+        };
+        if remaining == 0
+            || !Rc::ptr_eq(&route, &ui.route())
+            || !home.read_chat(|_, projection, _, _, _, target| {
+                target.is_some_and(|t| t.session_id == session.as_str())
+                    && projection.is_some_and(|p| {
+                        !p.newer_trimmed() && !p.revoked() && p.in_flight().is_none()
+                    })
+            })
+        {
+            return false;
+        }
+        remaining -= 1;
+        if ui
+            .data
+            .read(|s| s.has_newer_messages(&session) || s.messages_loading(&session))
+        {
+            return !ready;
+        }
+        if !ready {
+            ready = true;
+            return true;
+        }
+        ui.tabs.set_scroll_anchor(&ui, session.as_str(), None);
+        ui.keymap.dispatch("session.last", None);
+        false
+    });
 }
 
 /// OpenCode drops the departing editor before publishing the new route. Take its

@@ -102,3 +102,36 @@ fn check_footer(
     let mut days = days.filter(|w| w[0].is_ascii_digit() && w[1] == b'd' && w[2] == b' ');
     assert!(days.next().is_none(), "multi-day duration: {screen}");
 }
+
+#[test]
+fn native_footer_only_shows_reported_tokens() {
+    for measured in [false, true] {
+        let mut reply = answer(2, NOV_2023_MS + 500, "Metering example");
+        reply["items"][0]["turn"] = "metered".into();
+        let mut page = vec![prompt(1, NOV_2023_MS, "Question"), reply];
+        if measured {
+            let mut reading = item(
+                3,
+                NOV_2023_MS + 501,
+                json!({"kind":"session","body":{"kind":"usage","reading":{"scope":"turn","metric":{"kind":"inputTokens"},"amount":{"kind":"count","value":"937"}}}}),
+            );
+            reading["items"][0]["turn"] = "metered".into();
+            page.push(reading);
+        }
+        let gateway = ScriptedGateway {
+            capabilities: None,
+            page,
+            live: Default::default(),
+            release: Default::default(),
+        };
+        let screen = run_headless(gateway, Arc::new(ManualLinkClock::new()), move |text| {
+            text.contains("Metering example") && (!measured || text.contains("937"))
+        });
+        assert!(screen.contains("Metering example"), "{screen}");
+        assert_eq!(screen.contains("937"), measured, "{screen}");
+        assert!(
+            !screen.contains("0 (0%)") && !screen.contains("$0.00"),
+            "{screen}"
+        );
+    }
+}

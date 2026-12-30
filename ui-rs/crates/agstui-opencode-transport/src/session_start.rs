@@ -241,7 +241,7 @@ impl SwitchboardTransport {
             .ok_or_else(|| denied("The destination changed. Choose again."))?;
         let workspace = shown
             .workspace
-            .ok_or_else(|| denied("Choose a workspace with /folder."))?;
+            .ok_or_else(|| denied("Choose a workspace with /projects."))?;
         let options = tokio::select! {
             () = self.home_list_deadline() => return Err(denied(crate::READ_FAILED)),
             result = self.start_options(&home, &workspace) => result.map_err(|reason| denied(&reason))?,
@@ -374,7 +374,7 @@ impl SwitchboardTransport {
         };
         let folder = folder
             .or_else(|| options.folders.first().cloned())
-            .ok_or_else(|| denied("Choose a folder with /folder."))?;
+            .ok_or_else(|| denied("Choose a folder with /projects."))?;
         let mut args = SessionCreateArguments {
             operation_id: String::new(),
             target_machine_id: machine,

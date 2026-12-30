@@ -69,6 +69,7 @@ fn bash_waits_then_shows_the_recorded_command_and_result() {
                     height,
                     ..Default::default()
                 },
+                true,
                 move |text| {
                     if !released && text.contains("Bash · Terminal") && !text.contains("Stopped") {
                         println!("{width} pending: {text}");
@@ -104,7 +105,9 @@ fn bash_waits_then_shows_the_recorded_command_and_result() {
                 let rows = screen.lines().map(output_row).collect::<Vec<_>>();
                 assert!(
                     rows.windows(2)
-                        .any(|pair| pair == [first, "STEP7-ALLOW-OK"]),
+                        .any(|pair| pair == [first, "STEP7-ALLOW-OK"])
+                        || rows.windows(3).any(|triple| triple[2] == "STEP7-ALLOW-OK"
+                            && format!("{}{}", triple[0], triple[1]) == first),
                     "{screen}"
                 );
             }
@@ -143,6 +146,7 @@ fn a_call_first_seen_live_appears_once_and_replaces_its_spinner() {
         gateway,
         Arc::new(ManualLinkClock::new()),
         Default::default(),
+        true,
         move |frame| {
             if frame.contains("Run this exact") && !std::mem::replace(&mut released, true) {
                 release.notify_one();

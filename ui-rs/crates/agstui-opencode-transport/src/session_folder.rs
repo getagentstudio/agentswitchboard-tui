@@ -45,7 +45,7 @@ impl SwitchboardTransport {
         let workspace = home
             .workspace
             .as_deref()
-            .ok_or_else(|| denied("Choose a workspace with /folder."))?;
+            .ok_or_else(|| denied("Choose a workspace with /projects."))?;
         let read = {
             let mut state = self.lock();
             state.selection.project_read = state.selection.project_read.wrapping_add(1);

@@ -60,28 +60,28 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
   };
   const switchTo = async (title: string, ready: (view: ScreenView) => boolean): Promise<void> => {
     await openPicker("switch-picker");
-    const selected = (view: ScreenView): string => /> (.*)/.exec(view.raw)?.[1] ?? "";
-    for (let moves = 0; !selected(driver.screen()).startsWith(title); moves++) {
-      assert(moves < 6, `${title} not reachable in the picker`);
+    const selected = (): string => driver.selectedRow()?.title ?? "";
+    for (let moves = 0; !selected().startsWith(title); moves++) {
+      assert(moves < 6, `${title} not reachable in the picker (selected: ${selected()})`);
       driver.send(title === second ? "Down" : "Up");
       await Bun.sleep(200);
     }
     driver.send("Enter");
     await driver.observe(
       "switched-" + title.replace(/\W+/g, "-"),
-      (view) => !view.all.includes(picker) && ready(view),
+      (view) => !view.all.includes("Search sessions") && ready(view),
     );
   };
   await driver.step("Start in the picker", [], async () => {
     await driver.visible("startup", picker, primary, second);
     assert(driver.context.pty.core?.usingAltScreen(), "expected alternate screen");
     driver.send("Down");
-    await driver.observe("second-selected", (view) => /> Second daily session/.test(view.raw));
+    await driver.observe("second-selected", () => Boolean(driver.selectedRow()?.title.startsWith(second)));
     driver.send("Enter");
     await driver.observe(
       "second-session",
       (view) =>
-        !view.all.includes(picker) && view.all.includes("Daily fixture assistant reply"),
+        !view.all.includes("Search sessions") && view.all.includes("Daily fixture assistant reply"),
     );
   });
 
@@ -122,9 +122,8 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
       "search-jump",
       (view) => !view.all.includes(commands.search) && view.all.includes("checkpoint #120"),
     );
-    driver.send("-l", "/search", "Enter");
-    await driver.visible("reload", commands.search, trimLabel);
-    driver.tap("Reload live tail");
+    await driver.visible("reload", trimLabel);
+    driver.tap(trimLabel);
     await driver.observe(
       "reloaded",
       (view) => !view.all.includes(commands.search) && !view.all.includes(trimLabel),
@@ -149,7 +148,7 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
   });
 
   await driver.step("Compact refuses while a turn runs", ["07-compact-busy"], async () => {
-    assert(driver.screen().all.includes("Interrupt turn"), "no running turn before /compact");
+    assert(driver.screen().all.includes("esc interrupt"), "no running turn before /compact");
     await command("/compact");
     const view = await driver.capture("07-compact-busy", ({ all }) => saysTurnIsRunning(all));
     assert(!view.all.includes("Session compacted"), "compacted during a running turn");
@@ -158,16 +157,18 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
   await driver.step("Close ends the turn and stays listed", ["10-close"], async () => {
     const offset = await command("/close");
     await driver.logged("close receipt", offset, /action=closeSession/);
-    await driver.capture("10-close", ({ all }) => all.includes("Enter opens it again.") && !all.includes("Interrupt turn"));
+    await driver.capture("10-close", ({ all }) =>
+      all.includes("Chat closed. Enter to reopen.") && !all.includes("esc interrupt"),
+    );
     assert.match(driver.log().slice(offset), /action=closeSession/);
     const view = await openPicker("close-picker");
-    assert(view.all.includes(primary) && !view.all.includes("Show archived"), "closed row hidden");
+    assert(view.all.includes(primary) && !view.all.includes("Archived (1)"), "closed row hidden");
     driver.send("Escape");
-    await driver.observe("close-picker-gone", ({ all }) => !all.includes(picker));
-    await driver.visible("closed", "Enter opens it again.");
+    await driver.observe("close-picker-gone", ({ all }) => !all.includes("Search sessions"));
+    await driver.visible("closed", "Chat closed. Enter to reopen.");
     driver.send("Enter");
     await driver.logged("reopened", offset, /action=reopenSession/);
-    await driver.observe("open-again", ({all})=>!all.includes("Enter opens it again."));
+    await driver.observe("open-again", ({ all }) => !all.includes("Chat closed. Enter to reopen."));
   });
 
   await driver.step("Compact reports its result", ["06-compact-success"], async () => {
@@ -223,30 +224,32 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
   await driver.step("Picker hides the archived row", ["12-picker-archived-hidden"], async () => {
     await openPicker("archived-picker");
     const view = await driver.capture("12-picker-archived-hidden", ({ all }) =>
-      all.includes("Show archived (1)"),
+      all.includes("Archived (1)") && all.includes(second),
     );
     assert(view.all.includes(second), "live rows missing");
-    assert(!/· ended/.test(view.raw), "archived row still listed");
+    assert(!view.all.includes(primary), "archived row still listed");
   });
 
   await driver.step("Picker shows it on request", ["13-picker-archived-shown"], async () => {
-    if (!driver.screen().all.includes(picker)) await openPicker("archived-picker-again");
-    driver.tap("Show archived");
-    await driver.capture(
-      "13-picker-archived-shown",
-      ({ raw, all }) => all.includes("Hide archived") && /Daily fixture.*· ended/.test(raw),
-    );
-    driver.send("Home");
-    await driver.observe("archived-selected", ({raw})=>/> Daily fixture.*· ended/.test(raw));
+    if (!driver.screen().all.includes("Search sessions")) await openPicker("archived-picker-again");
+    driver.send("Tab");
+    await driver.observe("waiting-tab", ({ all }) => all.includes("No sessions") || !all.includes(second));
+    driver.send("Tab");
+    await driver.capture("13-picker-archived-shown", ({ all }) => {
+      const sel = driver.selectedRow();
+      return all.includes(primary) && Boolean(sel?.title.startsWith(primary) && sel.details.includes("Archived"));
+    });
     driver.send("Enter");
-    await driver.observe("archived-picker-gone", ({ all }) => !all.includes(picker));
+    await driver.observe("archived-picker-gone", ({ all }) => !all.includes("Search sessions"));
   });
 
   await driver.step("An archived chat is read, and keeps the text", ["04-archived-prompt"], async () => {
     await driver.visible("archived-history", "Session compacted");
-    const text="Is this archived?";
-    const offset=await command(text);
-    await driver.capture("04-archived-prompt",({all})=>all.includes(text) && all.includes("This session is archived."));
+    const text = "Is this archived?";
+    const offset = await command(text);
+    await driver.capture("04-archived-prompt", ({ all }) =>
+      all.includes(text) && all.includes("Chat archived. Read-only."),
+    );
     assert(!driver.log().slice(offset).includes("tool=session_command"), "a prompt went to an archived chat");
   });
 }

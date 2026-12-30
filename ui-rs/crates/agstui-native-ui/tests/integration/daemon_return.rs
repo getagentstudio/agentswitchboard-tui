@@ -23,6 +23,7 @@ use std::{
 };
 
 struct Retry(Duration);
+struct ReadingApprovals;
 struct Outage {
     clock: ManualLinkClock,
     proxy: AppProxy,
@@ -124,6 +125,7 @@ impl relay_server::Script for Peer {
                 && !self.timer.away.load(Ordering::SeqCst)
                 && let Some(gate) = self.gate.take()
             {
+                assert!(self.timer.proxy.send(ReadingApprovals).is_ok());
                 let _ = gate.recv();
             }
             let items = if self.turn == Turn::OpenBox
@@ -185,6 +187,12 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
         delays.replace(Some(event.0));
         cx.app().request_redraw();
     });
+    let returning_now = Rc::new(std::cell::Cell::new(false));
+    let reading = returning_now.clone();
+    app.on_message(move |cx, _: &ReadingApprovals| {
+        reading.set(true);
+        cx.app().request_redraw();
+    });
     let confirmed = Rc::new(std::cell::Cell::new(false));
     let done = confirmed.clone();
     let clock = timer.clone();
@@ -213,20 +221,14 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
             let window = tui.weak();
             tui.app.on_headless_frame(move |cx, frame| {
                 let raw = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
-                let busy = raw.contains("Running") && raw.contains("Interrupt turn");
-                let ready = raw.contains("Ready") && !raw.contains("esc interrupt");
-                let waiting = raw.contains("Review requests");
-                let lost = raw.contains("Connection lost at");
-                let returning = raw
-                    .split_whitespace()
-                    .collect::<String>()
-                    .contains("Readingwhathappened");
+                let busy = raw.contains("esc interrupt");
+                let ready = !raw.contains("Ready") && !raw.contains("esc interrupt");
+                let waiting = raw.contains("asks: approval needed");
+                let lost = raw.contains("Connection lost.");
+                let returning = returning_now.replace(false);
                 if returning {
                     assert!(
-                        !raw.contains("Running")
-                            && !raw.contains("esc interrupt")
-                            && !waiting
-                            && !raw.contains("Allow once"),
+                        !raw.contains("esc interrupt") && !waiting && !raw.contains("Allow once"),
                         "{raw}"
                     );
                     if let Some(send) = release.take() {
@@ -261,9 +263,8 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
                     }
                     1 if turn == Turn::OpenBox && busy && waiting && follow.borrow().is_some() => {
                         phase = 4;
-                        cx.app().defer(|cx| {
-                            crate::shell_schedule::tap_word(cx.app(), "Review requests")
-                        });
+                        cx.app()
+                            .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "asks:"));
                     }
                     4 if raw.contains("Read after restart") && raw.contains("Allow once") => {
                         phase = 2;
@@ -291,7 +292,9 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
                             );
                         } else {
                             assert!(
-                                raw.contains("Native transcript") && !busy && !waiting,
+                                raw.contains("Native transcript")
+                                    && !waiting
+                                    && !raw.contains("Interrupt turn"),
                                 "{}",
                                 frame.text()
                             );

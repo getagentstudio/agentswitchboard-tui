@@ -453,10 +453,7 @@ impl ApprovalDialog {
             self.choose_first = true;
             return None;
         }
-        if self.live_revision != session.live_revision
-            || self.move_to.is_some()
-            || state_handle.clock.as_ref()?().saturating_sub(*since) < 700
-        {
+        if self.move_to.is_some() {
             return None;
         }
         let offer = &request.offer;
@@ -470,7 +467,16 @@ impl ApprovalDialog {
         {
             return None;
         }
-        if let Some(pending) = pending_for(session, seen) {
+        let pending = pending_for(session, seen);
+        let advancing = pending.is_none()
+            && matches!(offer,Offer::ProviderQuestion{fields,..} if !request.form.would_submit(fields));
+        if !advancing
+            && (self.live_revision != session.live_revision
+                || state_handle.clock.as_ref()?().saturating_sub(*since) < 700)
+        {
+            return None;
+        }
+        if let Some(pending) = pending {
             let read = self.read_to_end || !retry_waits_for_the_end(offer, &pending.answer);
             return (selection == Some(Retry) && read && retry_offered(offer, pending))
                 .then(|| PluginAction::RetryPendingDecision(pending.clone()));

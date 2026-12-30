@@ -160,15 +160,24 @@ async fn status_worker_keeps_eight_newest_and_never_restarts_old_prompts() {
 }
 #[test]
 fn three_chat_histories_match_the_last_sample_and_seen_completion() {
-    let names = ["run", "wait", "finish", "idle", "unknown", "view"];
+    let names = [
+        "run",
+        "wait",
+        "finish",
+        "idle",
+        "unknown",
+        "view",
+        "elsewhere",
+        "leave elsewhere",
+    ];
     let mut reach = ReachTracker::new(&names);
-    let mut counts = [0usize; 6];
+    let mut counts = [0usize; 8];
     Hegel::new(|case| {
         let mut marks = [TabMark::Unknown; 3];
         let mut model = ["state not known"; 3];
         for _ in 0..32 {
             let index = case.draw(draw::integers::<usize>().max_value(2));
-            let action = case.draw(draw::integers::<usize>().max_value(4));
+            let action = case.draw(draw::integers::<usize>().max_value(5));
             let answer = match action {
                 0 => running(0),
                 1 => running(1),
@@ -181,10 +190,17 @@ fn three_chat_histories_match_the_last_sample_and_seen_completion() {
                 2 if matches!(model[index], "running" | "needs you" | "done") => (2, "done"),
                 2 => (3, ""),
                 3 => (4, "state not known"),
-                _ => (5, "state not known"),
+                4 => (5, "state not known"),
+                _ => (6, "not followed here"),
             };
             model[index] = label;
-            marks[index] = if action == 4 {
+            if marks[index] == TabMark::Elsewhere && action < 4 {
+                reach.mark(names[7]);
+                counts[7] += 1;
+            }
+            marks[index] = if action == 5 {
+                TabMark::Elsewhere
+            } else if action == 4 {
                 TabMark::Unknown
             } else {
                 marks[index].after(answer)
@@ -359,4 +375,90 @@ async fn remote_attachment_loss_does_not_pause_local_sampling() {
         source.background_marks().values().next(),
         Some(&TabMark::Waiting)
     );
+}
+
+#[tokio::test]
+async fn picker_batches_remote_sessions_even_after_an_unavailable_batch() {
+    use agstui_driving_core::SessionListViewState;
+    let sessions = (0..=MAX_ACTIVITY_TARGETS)
+        .map(|i| {
+            serde_json::json!({
+                "title":"Remote","sessionId":format!("ses_{i}"), "machineId":if i==0 {"local"} else {"remote-mac"},"sessionState":"active",
+                "endpoint":{"serviceId":"remote","endpointId":"codex-local"}
+            })
+        })
+        .collect::<Vec<_>>();
+    let (source, backend) = setup_with_backend(Backend {
+        directory: Some(serde_json::from_value(serde_json::json!({
+            "sessions":sessions, "machines":[{"machineId":"local","thisMac":true,"reachable":true,"endpoints":[]},{"machineId":"remote-mac","thisMac":false,"reachable":false,"endpoints":[]}]
+        })).unwrap()),
+        ..Default::default()
+    });
+    assert!(source.refresh_sessions().await);
+    let generation = match source.lock().core.session_list() {
+        SessionListViewState::Loaded { generation, .. } => *generation,
+        _ => panic!("directory did not load"),
+    };
+    backend
+        .activity_answers
+        .lock()
+        .unwrap()
+        .extend([None, Some(vec![running(0)])]);
+    assert!(source.picker_activity(generation + 1).await.is_empty());
+    assert!(backend.samples.lock().unwrap().is_empty());
+    let marks = source.picker_activity(generation).await;
+    let calls = backend.samples.lock().unwrap();
+    assert_eq!(
+        calls.iter().map(Vec::len).collect::<Vec<_>>(),
+        [MAX_ACTIVITY_TARGETS, 1]
+    );
+    assert_eq!(marks.len(), MAX_ACTIVITY_TARGETS + 1);
+    assert!(calls[0].iter().all(|id| marks[id] == TabMark::Unknown));
+    assert_eq!(marks[&calls[1][0]], TabMark::Running);
+}
+
+#[tokio::test]
+async fn picker_accepts_partial_activity_after_the_gateway_deadline_and_stops_at_seven_seconds() {
+    use agstui_driving_core::SessionListViewState;
+    let (mut source,backend)=setup_with_backend(Backend{
+        directory:Some(serde_json::from_value(serde_json::json!({"sessions":[
+            {"sessionId":"a","title":"First","machineId":"one","sessionState":"active","endpoint":{"serviceId":"one","endpointId":"codex-local"}},
+            {"sessionId":"b","title":"Second","machineId":"two","sessionState":"active","endpoint":{"serviceId":"two","endpointId":"claude-local"}}
+        ]})).unwrap()),
+        ..Default::default()
+    });
+    let clock = Arc::new(ManualLinkClock::new());
+    source.clock = clock.clone();
+    assert!(source.refresh_sessions().await);
+    let generation = match source.lock().core.session_list() {
+        SessionListViewState::Loaded { generation, .. } => *generation,
+        _ => panic!("missing directory"),
+    };
+    backend.block_activity.store(true, Ordering::SeqCst);
+    backend
+        .activity_answers
+        .lock()
+        .unwrap()
+        .push_back(Some(vec![running(0), Activity::Unknown]));
+    let read = source.picker_activity(generation);
+    tokio::pin!(read);
+    assert!(poll!(&mut read).is_pending());
+    clock.advance(Duration::from_millis(5100));
+    assert!(poll!(&mut read).is_pending());
+    backend.release_activity.notify_one();
+    let marks = read.await;
+    assert_eq!(marks.len(), 2);
+    assert_eq!(
+        marks[&backend.samples.lock().unwrap()[0][0]],
+        TabMark::Running
+    );
+    assert_eq!(
+        marks[&backend.samples.lock().unwrap()[0][1]],
+        TabMark::Unknown
+    );
+    let stalled = source.picker_activity(generation);
+    tokio::pin!(stalled);
+    assert!(poll!(&mut stalled).is_pending());
+    clock.advance(Duration::from_secs(7));
+    assert!(poll!(&mut stalled).is_ready());
 }

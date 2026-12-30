@@ -224,6 +224,7 @@ impl SwitchboardTransport {
             a.cursors.clear();
         }
         a.projection = projection;
+        a.labels.usage = crate::usage_readings::UsageWindow::read(&a.projection);
         if !kept_place {
             a.record_older_edge(&ticket);
         }

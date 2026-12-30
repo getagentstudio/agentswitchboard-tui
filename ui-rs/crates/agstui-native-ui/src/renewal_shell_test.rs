@@ -85,6 +85,13 @@ fn exercise(refused: bool, removed: bool, running: bool) {
             ui.app.on_headless_frame(move |cx, frame| {
                 let ui = weak.upgrade().unwrap();
                 let text = frame.text();
+                if !refused {
+                    assert!(!text.contains("Connection lost"), "{text}");
+                    assert!(!matches!(
+                        source.connection(),
+                        agstui_driving_core::ChatConnection::Lost { .. }
+                    ));
+                }
                 let draft = || {
                     ui.textarea
                         .borrow()
@@ -97,7 +104,7 @@ fn exercise(refused: bool, removed: bool, running: bool) {
                     && step == 1
                     && observations == 2
                     && source.connection().live()
-                    && text.contains("Running")
+                    && text.contains("esc interrupt")
                     && text.contains("before renewal and after renewal")
                 {
                     assert_eq!(text.matches("before renewal").count(), 1);
@@ -149,8 +156,9 @@ fn exercise(refused: bool, removed: bool, running: bool) {
                         }
                         clock.advance(Duration::from_secs(1));
                     } else if source.connection().live()
+                        && text.contains("Transcript ses_one")
                         && observations == count + 1
-                        && text.contains("Ready")
+                        && (!text.contains("esc interrupt") && !text.contains("Ready"))
                     {
                         assert_eq!(text.matches("Transcript ses_one").count(), 1);
                         assert_eq!(draft(), "send once");
@@ -162,14 +170,14 @@ fn exercise(refused: bool, removed: bool, running: bool) {
                         && !refused
                         && source.connection().live()
                         && observations == step + 1
-                        && text.contains("Ready")
+                        && (!text.contains("esc interrupt") && !text.contains("Ready"))
                     {
                         waiting = false;
                     }
                     cx.app().request_redraw();
                     return;
                 }
-                if !text.contains(if running { "Running" } else { "Ready" })
+                if !(text.contains("esc interrupt") == running)
                     || !ui.local.catalog_ready()
                     || observations != step + 1
                 {
@@ -186,6 +194,9 @@ fn exercise(refused: bool, removed: bool, running: bool) {
                 if draft() != "send once" {
                     return;
                 }
+                if !refused {
+                    clock.advance(Duration::from_secs(270));
+                }
                 step += 1;
                 waiting = true;
                 let mut peer = calls.lock().unwrap();
@@ -200,6 +211,46 @@ fn exercise(refused: bool, removed: bool, running: bool) {
                     },
                     |_, ()| {},
                 );
+            });
+        },
+    );
+}
+
+#[test]
+fn close_without_a_turn_end_removes_the_spinner_and_interrupt_hint() {
+    use opentui::input::{Event, KeyEvent};
+    super::dialog_input::shell_width(
+        TabCalls {
+            renewal: Script {
+                running: true,
+                ..Default::default()
+            },
+            no_approvals: true,
+            ..Default::default()
+        },
+        opencode_tui::Route::Session { id: FIRST.into() },
+        76,
+        |ui, source, calls, _| {
+            let weak = ui.weak();
+            let mut sent = false;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let text = frame.text();
+                if !sent && text.contains("esc interrupt") && ui.local.catalog_ready() {
+                    assert!(ui.tabs.status(&ui, FIRST).runs());
+                    sent = true;
+                    cx.app().defer(|cx| {
+                        type_text(cx.app(), "/close");
+                        cx.app()
+                            .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
+                    });
+                } else if sent && text.contains("Chat closed. Enter to reopen.") {
+                    assert!(calls.lock().unwrap().closed);
+                    assert!(source.chat_closed(FIRST));
+                    assert!(!ui.tabs.status(&ui, FIRST).runs(), "{text}");
+                    assert!(!text.contains("esc interrupt"), "{text}");
+                    cx.quit();
+                }
             });
         },
     );

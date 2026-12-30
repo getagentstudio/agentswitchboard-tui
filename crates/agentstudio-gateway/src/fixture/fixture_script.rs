@@ -68,4 +68,6 @@ pub enum ClientScenario {
     Antigravity,
     LostFinalize,
     ExpiredReturn,
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    Gate0Showcase,
 }
