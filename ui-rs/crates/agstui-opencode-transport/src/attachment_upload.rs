@@ -19,6 +19,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::watch;
 
+#[path = "submission/attachment_admission.rs"]
+mod attachment_admission;
+
 pub struct PdfRefusal {
     pub message: String,
     pub local: bool,
@@ -30,6 +33,7 @@ fn cut_off() -> String {
 }
 pub(crate) struct Batch<'a> {
     transport: &'a SwitchboardTransport,
+    self_created: Option<std::sync::Arc<()>>,
     target: SessionRef,
     id: String,
     cancel: watch::Receiver<bool>,
@@ -100,7 +104,11 @@ impl SwitchboardTransport {
         ready
     }
     pub fn cancel_upload(&self) -> bool {
-        self.lock().selection.files.cancel()
+        let cancelled = self.lock().selection.files.cancel();
+        if cancelled {
+            self.admission_changed.notify_waiters();
+        }
+        cancelled
     }
     /// Only a type refusal on the same Mac can turn a pasted PDF into text.
     pub fn can_insert_pdf_path(&self, session: Option<&str>, bytes: u64) -> bool {
@@ -267,8 +275,14 @@ impl SwitchboardTransport {
         {
             return Err(denied(UPLOAD_CANCELLED));
         }
+        let waited = self
+            .wait_for_picture_policy(id, !pending.is_empty(), handoff.as_ref())
+            .await?;
         let (mut batch, digest) = {
             let mut screen = self.lock();
+            if let Some(start) = &waited {
+                start.verify(&screen)?;
+            }
             // Keep cancellation available through the handoff. The same lock
             // protects removing the draft and installing the active upload.
             if let Some(ready) = handoff {
@@ -311,6 +325,9 @@ impl SwitchboardTransport {
             }
             let local = pending.iter().any(|f| f.media_type == "application/pdf")
                 && self.target_is_local(&screen, &target);
+            let self_created = screen
+                .created_start_alias(&target)
+                .map(|_| screen.focus_revision.clone());
             let selection = &mut screen.selection;
             let taken = selection.files.returned.get(&target).cloned();
             if selection.files.active.is_some() {
@@ -320,6 +337,9 @@ impl SwitchboardTransport {
                 return Ok(None);
             }
             let Some((_, caps)) = selection.current.as_ref().filter(|(t, _)| t == &target) else {
+                if self_created.is_some() && attachment_admission::refused(selection) {
+                    return Err(denied(attachment_admission::not_admitted()));
+                }
                 let reason = match selection.older_notice() {
                     Some(reason) => reason,
                     _ => pending
@@ -366,6 +386,7 @@ impl SwitchboardTransport {
             (
                 Batch {
                     transport: self,
+                    self_created,
                     target,
                     id: command.into(),
                     cancel,
@@ -394,6 +415,7 @@ impl SwitchboardTransport {
 }
 
 enum Failure {
+    NotAdmitted,
     Retired,
     Unknown,
     Stopped(String),
@@ -446,46 +468,6 @@ impl Batch<'_> {
             Routed::Reply(reply) => Ok(reply),
         }
     }
-    async fn upload(
-        &mut self,
-        file: &UploadFile<'_>,
-        request_id: String,
-        sha256_hex: String,
-        number: usize,
-        total: usize,
-    ) -> Result<String, String> {
-        let mut begin = ClientTool::SessionAttachmentBegin {
-            target: self.target.clone(),
-            request_id,
-            expires_at_ms: self.transport.clock.now_unix_ms().saturating_add(600_000),
-            encoded_len: u64::try_from(file.encoded.len()).map_err(|_| cut_off())?,
-            sha256_hex,
-            media_type: file.media_type.into(),
-            name: file.name.clone(),
-        };
-        // A lost append resumes at the acknowledged offset. After a lost
-        // finalize, begin returns the stored handle for the original request.
-        let mut resumed = false;
-        let mut restarted = false;
-        loop {
-            match self.transfer(file, begin.clone(), number, total).await {
-                Ok(stored) => {
-                    self.stage = None;
-                    return Ok(stored);
-                }
-                Err(Failure::Unknown) if !resumed => resumed = true,
-                Err(Failure::Retired) if !restarted => {
-                    restarted = true;
-                    self.stage = None;
-                    if let ClientTool::SessionAttachmentBegin { request_id, .. } = &mut begin {
-                        *request_id = self.transport.fresh_id().map_err(|_| cut_off())?;
-                    }
-                }
-                Err(Failure::Unknown | Failure::Retired) => return Err(cut_off()),
-                Err(Failure::Stopped(message)) => return Err(message),
-            }
-        }
-    }
     async fn transfer(
         &mut self,
         file: &UploadFile<'_>,
@@ -508,7 +490,9 @@ impl Batch<'_> {
                 stage_id.as_str().to_owned(),
                 usize::try_from(received_bytes).map_err(|_| broken())?,
             ),
-            StageResponse::Command { response } => return stored(response, file),
+            StageResponse::Command { response } => {
+                return stored(response, file, self.self_created.is_some());
+            }
             _ => return Err(broken()),
         };
         self.stage = Some(stage.clone());
@@ -542,7 +526,7 @@ impl Batch<'_> {
                 } if stage_id.as_str() == stage && usize::try_from(received_bytes) == Ok(end) => {
                     offset = end
                 }
-                StageResponse::Command { response } => return stored(response, file),
+                StageResponse::Command { response } => return stored(response, file, false),
                 _ => return Err(broken()),
             }
         }
@@ -550,10 +534,14 @@ impl Batch<'_> {
             target: self.target.clone(),
             stage_id: stage,
         };
-        stored(self.call(finish).await?, file)
+        stored(self.call(finish).await?, file, false)
     }
 }
-fn stored(reply: CommandResponse, file: &UploadFile<'_>) -> Result<String, Failure> {
+fn stored(
+    reply: CommandResponse,
+    file: &UploadFile<'_>,
+    created_begin: bool,
+) -> Result<String, Failure> {
     match reply {
         CommandResponse::AttachmentStored {
             attachment_id,
@@ -562,15 +550,20 @@ fn stored(reply: CommandResponse, file: &UploadFile<'_>) -> Result<String, Failu
         } if bytes == file.bytes => Ok(attachment_id.as_str().into()),
         CommandResponse::Answered { ending, .. } => {
             let value = serde_json::to_value(ending).map_err(|_| Failure::Stopped(cut_off()))?;
-            if value.get("reason").and_then(Value::as_str) == Some("stageRetired") {
-                return Err(Failure::Retired);
-            }
-            let message = value
-                .get("reason")
-                .and_then(Value::as_str)
-                .map_or_else(cut_off, words::refusal);
+            let message = match value.get("reason").and_then(Value::as_str) {
+                Some("stageRetired") => return Err(Failure::Retired),
+                Some("notAdmitted") if created_begin => return Err(Failure::NotAdmitted),
+                Some("notAdmitted") => {
+                    return Err(Failure::Stopped(
+                        attachment_admission::not_admitted().into(),
+                    ));
+                }
+                Some(reason) => words::refusal(reason),
+                None => cut_off(),
+            };
             Err(Failure::Stopped(words::file_notice(&file.name, &message)))
         }
+        CommandResponse::Refused if created_begin => Err(Failure::NotAdmitted),
         CommandResponse::Refused => Err(Failure::Stopped(words::refused_file(&file.name))),
         CommandResponse::Unavailable { .. } => Err(Failure::Unknown),
         CommandResponse::AttachmentStored { .. } => Err(Failure::Stopped(cut_off())),

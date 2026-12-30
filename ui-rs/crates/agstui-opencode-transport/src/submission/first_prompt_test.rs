@@ -293,3 +293,300 @@ async fn losing_admission_wakes_the_prompt_without_another_send() {
         assert_eq!(peer.commands.lock().unwrap().len(), 1);
     }
 }
+
+use agentstudio_gateway_contract::session_commands_ext_wire::{
+    ClientTool, CommandResponse, StageResponse,
+};
+use agstui_driving_core::session_choices::SessionChoicesState;
+use agstui_projection::router_reason_words as words;
+use std::sync::atomic::Ordering;
+
+const PHOTO_ID: &str = "01938a3e-7c2d-7a11-8b22-334455667741";
+const EXISTING_PROMPT: &str = "session/ses_demo/prompt";
+
+struct PictureStart {
+    client: SwitchboardTransport,
+    peer: Arc<Backend>,
+    clock: Arc<ManualLinkClock>,
+}
+
+impl PictureStart {
+    async fn open(created: bool, refused: bool) -> Self {
+        let mut backend = super::driver();
+        backend.create_child = created;
+        backend.endpoint_id = Some(AGY_PLAN.endpoint());
+        backend.start_options = Some(AGY_PLAN.options(false));
+        backend.capability_ending = refused.then_some("refused");
+        let caps = backend.catalog.as_mut().unwrap();
+        caps.agent_program = AGY_PLAN.program;
+        caps.models =
+            serde_json::from_value(AGY_PLAN.options(false)["agents"][0]["models"].clone()).unwrap();
+        caps.current.mode = Some("plan".into());
+        caps.current.model = Some(AGY_PLAN.model.into());
+        caps.can.attach = caps.can.change_settings;
+        caps.attachments.media_types = vec!["image/png".into()];
+        caps.attachments.max_bytes = 1024;
+        let (mut client, peer) = super::setup_with_backend(backend);
+        let clock = Arc::new(ManualLinkClock::new());
+        client.clock = clock.clone();
+        let client = client.with_attachment_digest(|_| "a".repeat(64));
+        if created {
+            assert!(client.refresh_sessions().await);
+            let input =
+                json!({"id":"ses_local","agent":AGY_PLAN.label,"model":AGY_PLAN.model_ref()});
+            assert_eq!(send(&client, "session", Some(input)).await.status, 200);
+            if refused {
+                let state = client.lock();
+                assert_eq!(
+                    state.selection.choices.state(),
+                    SessionChoicesState::AdmissionPending(1)
+                );
+                assert!(state.selection.choices_retry.is_some());
+            }
+        } else {
+            crate::opencode_transport::tests::open(&client).await;
+        }
+        assert_eq!(client.lock().selection.current.is_none(), refused);
+        assert_eq!(peer.catalog_reads.load(Ordering::SeqCst), 1);
+        Self {
+            client,
+            peer,
+            clock,
+        }
+    }
+
+    fn allow_images(&self) {
+        *self.peer.catalog_override.lock().unwrap() = self.peer.catalog.clone();
+    }
+
+    fn stage_replies(&self, refusals: usize) {
+        let mut replies = self.peer.upload_replies.lock().unwrap();
+        for _ in 0..refusals {
+            replies.push_back(Some(json!(StageResponse::Command {
+                response: CommandResponse::Refused
+            })));
+        }
+        replies.push_back(Some(json!({"kind":"attachmentStored","attachmentId":PHOTO_ID,"bytes":3,"expiresAtMs":600000})));
+    }
+
+    fn counts(&self, reads: usize, begins: usize, commands: usize) {
+        assert_eq!(self.peer.catalog_reads.load(Ordering::SeqCst), reads);
+        let mut ids = BTreeSet::new();
+        let tools = self.peer.tools.lock().unwrap();
+        for tool in tools.iter() {
+            match tool {
+                ClientTool::SessionStartOptions { .. } => {}
+                ClientTool::SessionAttachmentBegin {
+                    request_id, name, ..
+                } => {
+                    assert_eq!(name, "photo.png");
+                    assert!(agentstudio_link_core::request_ids::uuid_v7(request_id));
+                    assert!(
+                        ids.insert(request_id),
+                        "duplicate begin request {request_id}"
+                    );
+                }
+                _ => panic!("unexpected picture tool {tool:?}"),
+            }
+        }
+        assert_eq!(ids.len(), begins);
+        assert_eq!(self.peer.commands.lock().unwrap().len(), commands);
+    }
+
+    async fn submit_after(&self, body: Value, reads: usize, begins: usize) -> Response {
+        let mut submit = std::pin::pin!(send(&self.client, PROMPT, Some(body)));
+        for (index, delay) in RETRY_MS.iter().take(reads + begins).enumerate() {
+            assert!(
+                futures_util::poll!(&mut submit).is_pending(),
+                "ended before {delay} ms delay"
+            );
+            self.counts(1 + index.min(reads), (index + 1).saturating_sub(reads), 0);
+            self.clock.advance(Duration::from_millis(delay - 1));
+            assert!(
+                futures_util::poll!(&mut submit).is_pending(),
+                "early completion"
+            );
+            self.counts(1 + index.min(reads), (index + 1).saturating_sub(reads), 0);
+            self.clock.advance(Duration::from_millis(1));
+        }
+        let Poll::Ready(response) = futures_util::poll!(&mut submit) else {
+            panic!("picture did not settle by deadline")
+        };
+        response
+    }
+
+    fn uploaded(&self) {
+        assert_eq!(
+            self.client.take_upload_result(),
+            Some(("ses_1".into(), true))
+        );
+        check_submissions(
+            &self.peer,
+            1,
+            json!([
+                {"kind":"text","text":"first prompt"},
+                {"kind":"attachment","attachmentId":PHOTO_ID}
+            ]),
+        );
+    }
+}
+
+fn picture() -> Value {
+    let mut body = prompt();
+    body["files"] = json!([{"name":"photo.png","uri":"data:image/png;base64,AAAA"}]);
+    body
+}
+
+async fn picture_denied(response: Response, message: &str) {
+    assert_eq!(response.status, 400);
+    let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(body["message"], message);
+}
+
+#[tokio::test]
+async fn picture_waits_for_admission_before_validating_and_uploading() {
+    let start = PictureStart::open(true, true).await;
+    start.allow_images();
+    start.stage_replies(0);
+    let response = start.submit_after(picture(), 1, 0).await;
+    assert_eq!(response.status, 200);
+    start.counts(2, 1, 1);
+    start.uploaded();
+}
+
+#[tokio::test]
+async fn picture_existing_chat_fails_immediately_for_refused_read_or_begin() {
+    for refused_read in [true, false] {
+        let start = PictureStart::open(false, refused_read).await;
+        start.stage_replies(1);
+        let mut submit = std::pin::pin!(send(&start.client, EXISTING_PROMPT, Some(picture())));
+        let Poll::Ready(response) = futures_util::poll!(&mut submit) else {
+            panic!("existing chat waited")
+        };
+        picture_denied(response, &words::refused_file("photo.png")).await;
+        start.counts(1, usize::from(!refused_read), 0);
+    }
+}
+
+#[tokio::test]
+async fn picture_home_aborts_pending_capabilities_without_clock_advance() {
+    let start = PictureStart::open(true, true).await;
+    let mut submit = std::pin::pin!(send(&start.client, PROMPT, Some(picture())));
+    assert!(futures_util::poll!(&mut submit).is_pending());
+    start.client.show_home();
+    let Poll::Ready(response) = futures_util::poll!(&mut submit) else {
+        panic!("wait survived Home")
+    };
+    picture_denied(response, words::DISCONNECTED).await;
+    start.clock.advance(Duration::from_secs(10));
+    tokio::task::yield_now().await;
+    start.counts(1, 0, 0);
+}
+
+#[tokio::test]
+async fn picture_refused_capabilities_stop_at_five_reads_with_admission_reason() {
+    let start = PictureStart::open(true, true).await;
+    let response = start.submit_after(picture(), 4, 0).await;
+    picture_denied(response, REFUSAL).await;
+    start.counts(5, 0, 0);
+    start.clock.advance(Duration::from_secs(10));
+    tokio::task::yield_now().await;
+    start.counts(5, 0, 0);
+}
+
+#[tokio::test]
+async fn picture_begin_gets_a_fresh_id_after_one_refusal() {
+    let start = PictureStart::open(true, false).await;
+    start.stage_replies(1);
+    let response = start.submit_after(picture(), 0, 1).await;
+    assert_eq!(response.status, 200);
+    start.counts(1, 2, 1);
+    start.uploaded();
+}
+
+#[tokio::test]
+async fn picture_begin_stops_after_six_refusals() {
+    let start = PictureStart::open(true, false).await;
+    start.stage_replies(6);
+    let response = start.submit_after(picture(), 0, 5).await;
+    picture_denied(response, REFUSAL).await;
+    start.counts(1, 6, 0);
+}
+
+#[tokio::test]
+async fn picture_cancel_interrupts_begin_retry_without_clock_advance() {
+    let start = PictureStart::open(true, false).await;
+    start.stage_replies(1);
+    let mut submit = std::pin::pin!(send(&start.client, PROMPT, Some(picture())));
+    assert!(futures_util::poll!(&mut submit).is_pending());
+    assert!(start.client.cancel_upload());
+    let Poll::Ready(response) = futures_util::poll!(&mut submit) else {
+        panic!("wait survived cancellation")
+    };
+    picture_denied(response, crate::UPLOAD_CANCELLED).await;
+    start.counts(1, 1, 0);
+}
+
+#[tokio::test]
+async fn picture_after_wait_still_validates_type_before_upload() {
+    let start = PictureStart::open(true, true).await;
+    start.allow_images();
+    let mut invalid = picture();
+    invalid["files"][0]["uri"] = json!("data:image/jpeg;base64,AAAA");
+    let response = start.submit_after(invalid, 1, 0).await;
+    picture_denied(response, "Antigravity can't take JPEG files.").await;
+    start.counts(2, 0, 0);
+}
+
+#[tokio::test]
+async fn turn_end_keeps_the_initial_read_gate_until_the_reply() {
+    use agentstudio_gateway_contract::observation_records::{
+        Cursor, OrderedRecord, SessionObservation, TranscriptEvent, TurnActivity,
+    };
+    use agstui_driving_core::session_choices::SessionChoicesEvent;
+
+    let (t, b) = super::setup_with_backend(super::driver());
+    crate::opencode_transport::tests::open(&t).await;
+    let cursor = |sequence| Cursor { epoch: 9, sequence };
+    let generation = t.lock().generation;
+    t.apply_event(generation, SessionObservation::SnapshotEnd(cursor(1)))
+        .unwrap();
+    let turn = |sequence, activity| {
+        t.apply_event(
+            generation,
+            SessionObservation::Live {
+                cursor: cursor(sequence),
+                record: OrderedRecord {
+                    sequence,
+                    event: TranscriptEvent::TurnActivity {
+                        turn_id: "one".into(),
+                        activity,
+                    },
+                },
+            },
+        )
+        .unwrap()
+    };
+    // Hold the shared gate to prevent the turn-start task from publishing.
+    let gate = {
+        let mut state = t.lock();
+        state.selection.current = None;
+        state
+            .selection
+            .choices
+            .apply(SessionChoicesEvent::FocusChanged);
+        state
+            .selection
+            .choices
+            .apply(SessionChoicesEvent::ReadStarted);
+        state.selection.choices_read.clone()
+    };
+    let held = gate.lock().await;
+    turn(2, TurnActivity::Running);
+    turn(3, TurnActivity::Ended);
+    assert!(Arc::ptr_eq(&t.lock().selection.choices_read, &gate));
+    drop(held);
+    tokio::task::yield_now().await;
+    assert_eq!(b.catalog_reads.load(Ordering::SeqCst), 2);
+    assert!(t.lock().selection.current.is_some());
+}

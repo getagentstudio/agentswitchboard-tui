@@ -6,7 +6,29 @@ use crate::opencode_transport::Screen;
 use agentstudio_gateway_contract::session_command_wire::{
     CommandRefusalCause, SessionCommandArguments, SessionCommandOutcome,
 };
+use agentstudio_gateway_contract::session_contract::SessionRef;
 use std::{sync::Arc, time::Duration};
+
+impl SwitchboardTransport {
+    pub(crate) const ADMISSION_DELAYS_MS: [u64; 5] = [150, 300, 500, 750, 1000];
+}
+
+impl Screen {
+    pub(crate) fn created_start_alias(&self, target: &SessionRef) -> Option<&str> {
+        let start = self.selection.attempt.as_ref()?;
+        let input = start.setup_echo.as_ref()?;
+        let (alias, created) = self.selection.alias.as_ref()?;
+        (start.created.as_ref() == Some(target)
+            && created == target
+            && alias == &input.id
+            && self.focused.as_ref() == Some(target)
+            && self.pending_focus.is_none()
+            && self.connection.live()
+            && self.action_block(target).is_none()
+            && !self.is_closed(target))
+        .then_some(alias.as_str())
+    }
+}
 
 pub(super) struct FirstPrompt {
     revision: Arc<()>,
@@ -36,35 +58,19 @@ impl FirstPrompt {
             alias: input.id.clone(),
             prompt: request.clone().into_arguments(target.clone()),
             text: text.clone(),
-            delays: [150, 300, 500, 750, 1000].into_iter(),
+            delays: SwitchboardTransport::ADMISSION_DELAYS_MS.into_iter(),
         })
     }
 
     fn still_current(&self, screen: &Screen) -> bool {
         let target = &self.prompt.target;
         Arc::ptr_eq(&self.revision, &screen.focus_revision)
-            && screen.focused.as_ref() == Some(target)
-            && screen.pending_focus.is_none()
-            && screen.connection.live()
-            && screen.action_block(target).is_none()
-            && !screen.is_closed(target)
+            && screen.created_start_alias(target) == Some(self.alias.as_str())
             && !screen
                 .selection
                 .confirmations
                 .get(target)
                 .is_some_and(crate::mode_change::Confirmation::blocks)
-            && screen
-                .selection
-                .alias
-                .as_ref()
-                .is_some_and(|(id, t)| id == &self.alias && t == target)
-            && screen.selection.attempt.as_ref().is_some_and(|start| {
-                start.created.as_ref() == Some(target)
-                    && start
-                        .setup_echo
-                        .as_ref()
-                        .is_some_and(|input| input.id == self.alias)
-            })
     }
 
     pub(super) async fn retry(

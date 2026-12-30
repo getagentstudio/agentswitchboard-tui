@@ -328,10 +328,11 @@ impl SwitchboardTransport {
             && screen.connection.live()
             && screen.focused.as_ref() == Some(&a.target)
             && (screen.selection.stale_report()
-                || screen.selection.current.is_none()
                 || matches!(
                     screen.selection.choices.state(),
-                    State::Unavailable(Reason::Refused | Reason::ReadFailed)
+                    State::Idle
+                        | State::AdmissionPending(_)
+                        | State::Unavailable(Reason::Refused | Reason::ReadFailed)
                 ));
         let refresh = if live
             && projection.running_turn_id().is_some()

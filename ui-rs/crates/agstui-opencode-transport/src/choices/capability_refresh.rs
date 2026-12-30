@@ -92,7 +92,7 @@ impl SwitchboardTransport {
             owner.retry_choices(target, revision, next, false).await;
         }));
     }
-    async fn try_choices(
+    pub(crate) async fn try_choices(
         &self,
         target: SessionRef,
         notify: bool,
@@ -273,6 +273,7 @@ impl SwitchboardTransport {
                 }
                 let next = retry.then(|| screen.selection.choices_read.clone());
                 drop(screen);
+                self.admission_changed.notify_waiters();
                 if effects.contains(&Effect::PublishStale) {
                     self.invalidate_lists();
                     self.notify_change();
