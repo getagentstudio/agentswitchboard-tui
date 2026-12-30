@@ -129,13 +129,17 @@ fn session(
         delay.current = None;
         return show(CLOSED, None);
     }
+    // The follow can end before OpenCode paints its idle state.
+    let opencode_running = read
+        .session(session)
+        .is_some_and(|s| s.status == opencode_plugin_abi::SessionStatus::Running);
     if let Some(active) = active
         && active.closed
         && !active.archived
         && !active.connection.live()
     {
         delay.current = None;
-        return if state.interaction().published_controls.matches(active) {
+        return if !opencode_running && state.interaction().published_controls.matches(active) {
             show("Chat closed. Enter to reopen.", None)
         } else {
             Render::Hide
@@ -177,7 +181,7 @@ fn session(
         }
         return show(message, None);
     }
-    let transient = transient(active, read);
+    let transient = transient(active, opencode_running);
     let ready = transient.is_some_and(|label| delay.elapsed(session, label, now, state) >= 2000);
     if transient.is_none() {
         delay.current = None;
@@ -215,7 +219,11 @@ fn session(
             );
         }
         if active.closed {
-            return show("Chat closed. Enter to reopen.", None);
+            return if opencode_running {
+                Render::Hide
+            } else {
+                show("Chat closed. Enter to reopen.", None)
+            };
         }
     }
     if let Some(label) = transient.filter(|_| ready) {
@@ -256,7 +264,7 @@ fn prompt_notice(
         })
 }
 
-fn transient(active: Option<&ActiveSession>, read: &dyn Read) -> Option<&'static str> {
+fn transient(active: Option<&ActiveSession>, opencode_running: bool) -> Option<&'static str> {
     let Some(a) = active else {
         return Some("Opening chat…");
     };
@@ -266,12 +274,7 @@ fn transient(active: Option<&ActiveSession>, read: &dyn Read) -> Option<&'static
     {
         return Some("Stopping…");
     }
-    if a.turn_unresolved
-        || a.running_turn_id.is_none()
-            && read
-                .session(&a.target.session_id)
-                .is_some_and(|s| s.status == opencode_plugin_abi::SessionStatus::Running)
-    {
+    if a.turn_unresolved || a.running_turn_id.is_none() && opencode_running {
         return Some("Checking turn status…");
     }
     (!a.transcript_ready).then_some("Loading chat…")

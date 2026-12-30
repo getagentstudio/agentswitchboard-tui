@@ -119,13 +119,11 @@ impl SwitchboardTransport {
     }
 
     /// Stop OpenCode's activity indicator without publishing an execution outcome.
-    /// Returns true when the store must sync a transition to idle.
-    pub fn clear_lost_activity(&self, data: &opencode_store::Data) -> bool {
-        use opencode_store::SessionStatus;
+    pub fn clear_lost_activity(&self, data: &opencode_store::Data) {
         let id = {
             let mut state = self.lock();
             let Some(a) = state.attachment.as_ref() else {
-                return false;
+                return;
             };
             let inactive = state.is_closed(&a.target) || state.is_archived(&a.target);
             let lost = matches!(
@@ -134,7 +132,7 @@ impl SwitchboardTransport {
             ) || a.projection.observation_lost();
             let idle = a.projection.snapshot_received() && a.projection.running_turn_id().is_none();
             if !(inactive || lost || idle) {
-                return false;
+                return;
             }
             let target = a.target.clone();
             // Close can detach the follow before the turn ending arrives. Retain
@@ -144,10 +142,7 @@ impl SwitchboardTransport {
             }
             target.session_id
         };
-        let session = id.into();
-        let was_busy = data.read(|state| state.status(&session) != SessionStatus::Idle);
-        data.set_status(&session, SessionStatus::Idle);
-        was_busy
+        data.set_status(&id.into(), opencode_store::SessionStatus::Idle);
     }
 
     /// `GET /api/session/active`: the sessions this terminal last saw running.

@@ -14,14 +14,7 @@ use opentui::app::{App, TaskHandle};
 use opentui::keymap::Disposer;
 use opentui::widget::Widget;
 use search_navigation::{jump, reload};
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 struct Dispatch {
     action: RefCell<Option<PluginAction>>,
@@ -67,7 +60,6 @@ pub fn bind(
     app: &App,
     transport: Arc<SwitchboardTransport>,
     clock: Arc<dyn LinkClock>,
-    awaiting_idle_sync: Arc<AtomicUsize>,
 ) -> PluginHandle {
     // Keep the plugin handle on the UI thread. Its snapshot owns the transport.
     let refresh = app.proxy();
@@ -86,7 +78,7 @@ pub fn bind(
     PluginHandle::new(
         SwitchboardPluginState::from_transport(
             transport,
-            move |transport| {
+            |transport| {
                 let mut screen = transport.read_chat(
                     |core, projection, connection, revision, chat, accepted| {
                         let mut screen = ScreenSnapshot::from_accepted_focus(
@@ -113,10 +105,9 @@ pub fn bind(
                             active.connection = connection;
                             active.live_revision = revision;
                             if let Some(chat) = chat {
-                                // A command wake can precede the store's deferred repaint.
-                                active.closed = chat.closed()
-                                    && !chat.running()
-                                    && awaiting_idle_sync.load(Ordering::Acquire) == 0;
+                                // A command wake can precede the UI refresh. Publish the reopen
+                                // hint once clear_lost_activity retires the running turn.
+                                active.closed = chat.closed() && !chat.running();
                                 active.archived = chat.archived();
                                 if let Some(turn) = active.running_turn_id.as_deref()
                                     && chat.running_turn_id() != Some(turn)
@@ -305,7 +296,6 @@ pub(crate) fn install(
     handle: PluginHandle,
     resume: Rc<ResumeReport>,
     search: Result<String, &'static str>,
-    awaiting_idle_sync: Arc<AtomicUsize>,
 ) {
     let show_sessions =
         crate::session_picker_view::install(tui, handle.clone(), transport.clone(), clock.clone());
@@ -328,23 +318,9 @@ pub(crate) fn install(
     tui.app.on_message(move |_, _: &Refresh| {
         // A settled focus can name the Mac the session lives on.
         if let Some(tui) = weak.upgrade() {
-            let cleared_busy = crate::chat_recovery::refresh(&tui, &home);
-            if cleared_busy {
-                // set_status queued OpenCode's sync first. Each overlapping
-                // transition releases only its own hold in the same FIFO.
-                awaiting_idle_sync.fetch_add(1, Ordering::AcqRel);
-                let pending = awaiting_idle_sync.clone();
-                let listener = listener.clone();
-                tui.app.defer(move |_| {
-                    pending.fetch_sub(1, Ordering::AcqRel);
-                    listener.state().refresh();
-                });
-            }
+            crate::chat_recovery::refresh(&tui, &home);
             crate::shell_assembly::refresh_home(&tui, &home);
             resume.sync(&tui.app, &tui.route());
-            if cleared_busy {
-                return;
-            }
         }
         listener.state().refresh();
     });

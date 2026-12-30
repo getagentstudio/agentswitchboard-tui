@@ -577,9 +577,8 @@ async fn confirmed_close_without_turn_end_clears_busy_and_wakes_the_store() {
                 assert!(notified.load(Ordering::SeqCst));
                 assert_eq!(transport.chat_closed("ses_demo"), kind == "closeSession");
                 assert_eq!(get(&transport, "session/active").await, json!({"data":{}}));
-                assert!(transport.clear_lost_activity(data));
+                transport.clear_lost_activity(data);
                 assert_eq!(status(), SessionStatus::Idle);
-                assert!(!transport.clear_lost_activity(data));
                 assert!(transport.read_chat(|_, _, _, _, chat, _| !chat.unwrap().running()));
                 assert!(execution_frames(&mut events).is_empty());
                 assert!(info(&transport).await.get("outcome").is_none());

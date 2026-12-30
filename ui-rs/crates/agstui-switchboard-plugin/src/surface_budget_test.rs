@@ -1,8 +1,14 @@
 use super::*;
 use crate::fixture::{Fixture, active};
-use opencode_plugin_abi::{Rgba, SlotInput, ThemeMode};
-struct TestRead;
+use opencode_plugin_abi::{Rgba, Session, SessionStatus, SlotInput, ThemeMode};
+struct TestRead(Option<Session>);
 impl Read for TestRead {
+    fn session(&self, id: &str) -> Option<Session> {
+        self.0
+            .as_ref()
+            .filter(|session| session.info.id.as_str() == id)
+            .cloned()
+    }
     fn theme_mode(&self) -> ThemeMode {
         ThemeMode::Dark
     }
@@ -13,6 +19,9 @@ impl Read for TestRead {
 use std::sync::atomic::Ordering;
 
 fn paint(fixture: &Fixture, width: u16, path: &str) -> String {
+    paint_with(fixture, width, path, &TestRead(None))
+}
+fn paint_with(fixture: &Fixture, width: u16, path: &str, read: &TestRead) -> String {
     let mut host = opencode_plugin_abi::Registered::new("fixture", None);
     for wake in fixture.registry.wakes() {
         (wake)(host.setup().host());
@@ -25,7 +34,7 @@ fn paint(fixture: &Fixture, width: u16, path: &str) -> String {
     assert!(slots.next().is_none());
     let mut input = SlotInput::default();
     (input.width, input.height) = (width, 24);
-    let result = render(&TestRead, &input, &Default::default());
+    let result = render(read, &input, &Default::default());
     if matches!(result, Render::Hide) {
         return String::new();
     }
@@ -41,7 +50,7 @@ fn paint(fixture: &Fixture, width: u16, path: &str) -> String {
     assert!(!span.bold && !span.underline);
     assert_eq!(span.fg, Some("text.muted".into()));
     assert!(!span.text.contains(['\r', '\n']));
-    assert!(TestRead.measure(&span.text).cells <= u32::from(width));
+    assert!(read.measure(&span.text).cells <= u32::from(width));
     span.text.clone()
 }
 
@@ -116,7 +125,7 @@ fn connection_then_approval_then_hold_then_queue_then_closed_share_one_row() {
         assert!(matches!(
             session(
                 fixture.handle.state(),
-                &TestRead,
+                &TestRead(None),
                 None,
                 width,
                 &mut Delay::default(),
@@ -194,4 +203,36 @@ fn question_summary_never_quotes_the_provider_prompt() {
         paint(&fixture, 48, "session.composer.top"),
         "Codex asks: input needed"
     );
+}
+
+#[test]
+fn closed_hint_waits_for_opencode_idle_on_live_and_lost_connections() {
+    for live in [true, false] {
+        let mut chat = active();
+        chat.closed = true;
+        chat.connection = ChatConnection::Live;
+        if !live {
+            chat.connection.lose(0, LossCause::Link);
+        }
+        let info = opencode_plugin_abi::types::SessionInfo {
+            id: chat.target.session_id.clone().into(),
+            ..Default::default()
+        };
+        let fixture = Fixture::new(ScreenSnapshot {
+            active: Some(chat),
+            ..Default::default()
+        });
+        let row = |status: SessionStatus| {
+            let session: Session =
+                serde_json::from_value(serde_json::json!({"info":info,"status":status})).unwrap();
+            paint_with(
+                &fixture,
+                76,
+                "session.composer.top",
+                &TestRead(Some(session)),
+            )
+        };
+        assert_eq!(row(SessionStatus::Running), "");
+        assert_eq!(row(SessionStatus::Idle), "Chat closed. Enter to reopen.");
+    }
 }
