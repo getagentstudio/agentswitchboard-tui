@@ -44,7 +44,10 @@ use tokio::sync::Mutex;
 
 /// The one subprotocol Central's 101 names.
 pub const LINK_SUBPROTOCOL: &str = "switchboard.v1";
-/// The longest a dial and WebSocket handshake may take.
+/// The longest a provider may take to supply a credential. Longer than the 20 s broker mint
+/// deadline, so a broker-backed provider reports its own refusal first.
+pub const CREDENTIAL_ACQUIRE_LIMIT: Duration = Duration::from_secs(21);
+/// The longest the connection and WebSocket handshake may take once a credential is held.
 pub const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 /// The longest one call may wait for its reply.
 pub const CALL_LIMIT: Duration = Duration::from_secs(30);
@@ -291,7 +294,15 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         stage: &DialStageSlot,
     ) -> Result<PersonSocket, PersonLinkError> {
         // A cancelled acquisition has no outcome and must not erase the last one.
-        let acquired = dial.provider.acquire(&self.url, dial.previous).await;
+        let acquire_limit = self
+            .clock
+            .sleep_until(self.clock.now().after(CREDENTIAL_ACQUIRE_LIMIT));
+        let acquired = tokio::select! {
+            acquired = dial.provider.acquire(&self.url, dial.previous) => acquired,
+            () = acquire_limit => {
+                return Err(PersonLinkError::DialTimedOut { stage: DialStage::AcquireCredential });
+            }
+        };
         dial.previous = UpgradeAttemptOutcome::Initial;
         let credential = acquired?;
         if !credential.matches_url(&self.url) {
@@ -300,7 +311,13 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         let reserved = dial.ledger.reserve_for_dial(credential)?;
         // Cancellation consumes the reservation and leaves the pessimistic outcome.
         dial.previous = UpgradeAttemptOutcome::TransportOrTimeout;
-        let result = open_socket(self.transport.as_ref(), reserved, stage).await;
+        let connect_limit = self
+            .clock
+            .sleep_until(self.clock.now().after(CONNECT_LIMIT));
+        let result = tokio::select! {
+            opened = open_socket(self.transport.as_ref(), reserved, stage) => opened,
+            () = connect_limit => Err(PersonLinkError::DialTimedOut { stage: stage.current() }),
+        };
         let outcome = match &result {
             Ok(_) => DialAttemptResult::Connected,
             Err(PersonLinkError::UpgradeRefused { status }) => {
@@ -481,14 +498,10 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             Some(open) => (open, REUSED_SOCKET_CALL_LIMIT),
             None => {
                 let dial_stage = DialStageSlot::new_acquire();
-                let connect_limit = self
-                    .clock
-                    .sleep_until(self.clock.now().after(CONNECT_LIMIT));
                 // Boxed: the TLS and WebSocket handshake state is large.
-                let open = tokio::select! {
-                    opened = Box::pin(self.dial_once(dial, &dial_stage)) => opened,
-                    () = connect_limit => Err(PersonLinkError::DialTimedOut { stage: dial_stage.current() }),
-                }.inspect_err(|_|dial.disconnected=true)?;
+                let open = Box::pin(self.dial_once(dial, &dial_stage))
+                    .await
+                    .inspect_err(|_| dial.disconnected = true)?;
                 (open, CALL_LIMIT)
             }
         };
