@@ -117,8 +117,24 @@ async fn a_sixteen_second_mint_and_a_one_second_upgrade_end_in_an_issued_ticket(
     use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
     use tokio_tungstenite::tungstenite::{
         Message,
-        handshake::server::{Request, Response},
+        handshake::server::{Callback, ErrorResponse, Request, Response},
     };
+    struct MintedBearerOnly;
+    impl Callback for MintedBearerOnly {
+        fn on_request(
+            self,
+            request: &Request,
+            mut response: Response,
+        ) -> Result<Response, ErrorResponse> {
+            assert_eq!(
+                request.headers()[SEC_WEBSOCKET_PROTOCOL],
+                "switchboard.v1, bearer.test.0.jwt"
+            );
+            let named = HeaderValue::from_static("switchboard.v1");
+            response.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, named);
+            Ok(response)
+        }
+    }
     // Arrange
     let central = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let broker = HeldBroker::for_central(&format!("ws://{}", central.local_addr().unwrap()));
@@ -156,16 +172,7 @@ async fn a_sixteen_second_mint_and_a_one_second_upgrade_end_in_an_issued_ticket(
     clock.advance(Duration::from_secs(1));
     assert!(futures_util::poll!(&mut issued).is_pending());
     let serve = async {
-        let upgrade = |request: &Request, mut response: Response| {
-            assert_eq!(
-                request.headers()[SEC_WEBSOCKET_PROTOCOL],
-                "switchboard.v1, bearer.test.0.jwt"
-            );
-            let named = HeaderValue::from_static("switchboard.v1");
-            response.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, named);
-            Ok(response)
-        };
-        let mut socket = tokio_tungstenite::accept_hdr_async(stream, upgrade)
+        let mut socket = tokio_tungstenite::accept_hdr_async(stream, MintedBearerOnly)
             .await
             .unwrap();
         let call = socket.next().await.unwrap().unwrap();
