@@ -321,7 +321,7 @@ fn open_at_width(choice: Choice, reopen: bool, width: u16) {
                     8 if sent.get() == 1
                         && choice == Choice::Unsupported
                         && (!screen.contains("esc interrupt") && !screen.contains("Ready"))
-                        && screen.contains("Claude · Code · Opus Claude · medium") =>
+                        && screen.contains("Claude · Code · Opus · medium") =>
                     {
                         // The transcript names the new effort before the composer updates.
                         // Check the composer row and the editor’s own input gate.
@@ -347,10 +347,7 @@ fn open_at_width(choice: Choice, reopen: bool, width: u16) {
                     12 if !tui.dialogs.is_open() && screen.contains("Opus") => {
                         // Up from medium is low. Up from an empty selection wraps to medium.
                         assert_eq!(tui.local.variant().as_deref(), Some("low"), "{screen}");
-                        assert!(
-                            screen.contains("Claude · Code · Opus Claude · low"),
-                            "{screen}"
-                        );
+                        assert!(screen.contains("Claude · Code · Opus · low"), "{screen}");
                         &[]
                     }
                     8 if ready && screen.contains("Not changed") && screen.contains("go") => {

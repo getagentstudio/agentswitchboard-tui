@@ -23,9 +23,10 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, Sta
     while let Some(flag) = args.next() {
         let flag = flag.to_str().ok_or(StartupError::Arguments)?;
         let (name, inline) = match flag.split_once('=') {
-            Some((name @ ("--session" | "--machine"), value)) => (name, Some(value)),
+            Some((name @ ("-s" | "--session" | "--machine"), value)) => (name, Some(value)),
             _ => (flag, None),
         };
+        let name = if name == "-s" { "--session" } else { name };
         let session = name == "--session";
         let slot = match name {
             "--help" | "--version" | "-h" | "-V"

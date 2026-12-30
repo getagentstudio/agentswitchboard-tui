@@ -205,7 +205,10 @@ impl SwitchboardTransport {
         {
             state.selection.stopped_request = Some(target.clone());
         }
-        state.selection.stale_choices = Some(target.clone());
+        state
+            .selection
+            .choices
+            .apply(agstui_driving_core::session_choices::SessionChoicesEvent::ConnectionLost);
         let (_, _, read) =
             reserve_read(&mut state, target.clone()).map_err(|_| "list not admitted")?;
         state.core.apply(DriveEvent::ApprovalsAnswered {
@@ -405,7 +408,7 @@ impl SwitchboardTransport {
         {
             lines.push(*message);
         }
-        if selection.stale_choices.as_ref() == Some(target)
+        if selection.stale_report()
             && let Some(label) = selection.last_known.get(target)
         {
             lines.push(label.as_str());

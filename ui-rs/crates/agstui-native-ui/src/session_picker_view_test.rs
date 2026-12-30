@@ -99,3 +99,79 @@ fn remote_active_sessions_without_activity_are_unknown_across_pages() {
         assert!(row.matches(Filter::All, &format!("ses_{index}")));
     }
 }
+
+#[test]
+fn scrolling_and_search_cancel_previous_reads_and_only_sample_uncached_visible_macs() {
+    use super::{TabMark, ViewportActivity};
+    use opentui::app::App;
+    use std::rc::Rc;
+    let app = App::headless(Default::default()).unwrap();
+    let mut activity = ViewportActivity::default();
+    let mut rows = ["local-mac","remote-mac","local-mac","remote-mac"].into_iter().enumerate().map(|(i,machine)| {
+        let session = serde_json::from_value(serde_json::json!({
+            "sessionId":format!("ses_{i}"), "title":"Build", "machineId":machine,
+            "machineLabel":machine, "sessionState":"active",
+            "endpoint":{"endpointId":"claude-local","serviceId":format!("00000000-0000-0000-0000-00000000000{i}")}
+        })).unwrap();
+        Row::new(&session, &ScreenSnapshot::default(), agstui_opencode_transport::PickerDetails {
+            local: machine == "local-mac", ..Default::default()
+        }, 0)
+    }).collect::<Vec<_>>();
+    // OpenTUI removes the completion handler synchronously on abort.
+    let held_read =
+        |completion: Rc<()>| app.spawn(std::future::pending::<()>(), move |_, ()| drop(completion));
+    let first = Rc::new(());
+    activity.update(&rows, 0, 2, |targets| {
+        assert_eq!(
+            targets
+                .iter()
+                .map(|s| s.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["ses_0", "ses_1"]
+        );
+        held_read(first.clone())
+    });
+    activity.update(&rows, 0, 2, |_| panic!("duplicate read"));
+    assert_eq!(Rc::strong_count(&first), 2);
+    let second = Rc::new(());
+    activity.update(&rows, 2, 2, |targets| {
+        assert_eq!(
+            targets
+                .iter()
+                .map(|s| s.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["ses_2", "ses_3"]
+        );
+        held_read(second.clone())
+    });
+    assert_eq!(Rc::strong_count(&first), 1);
+    assert_eq!(Rc::strong_count(&second), 2);
+    rows.retain(|row| row.matches(Filter::All, "remote-mac"));
+    let filtered = Rc::new(());
+    activity.update(&rows, 0, 2, |targets| {
+        assert_eq!(
+            targets
+                .iter()
+                .map(|s| s.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["ses_1", "ses_3"]
+        );
+        held_read(filtered.clone())
+    });
+    assert_eq!(Rc::strong_count(&second), 1);
+    assert_eq!(Rc::strong_count(&filtered), 2);
+    activity.cancel();
+    assert_eq!(Rc::strong_count(&filtered), 1);
+    activity
+        .marks
+        .insert(activity.visible[0].clone(), TabMark::Running);
+    activity.update(&rows, 0, 1, |_| panic!("cached remote was queried again"));
+    activity.update(&rows, 0, 2, |targets| {
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].session_id, "ses_3");
+        held_read(filtered.clone())
+    });
+    assert_eq!(Rc::strong_count(&filtered), 2);
+    drop(activity);
+    assert_eq!(Rc::strong_count(&filtered), 1);
+}

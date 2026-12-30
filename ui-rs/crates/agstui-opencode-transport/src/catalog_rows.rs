@@ -83,6 +83,9 @@ impl Lists {
         // add() supplies a leading Auto when the Router omitted it.
         home_modes.sort_by_key(|mode| mode.id != NEW_CHAT_START_MODE);
         self.add(agent, &home_modes, &choices, &SessionChoices::default());
+        if let Some(provider) = self.providers.last_mut() {
+            provider["name"] = program(agent).1.into();
+        }
     }
 
     pub(super) fn add(
@@ -92,9 +95,9 @@ impl Lists {
         models: &[AgentModel],
         current: &SessionChoices,
     ) {
-        let (id, name) = program(agent);
+        let id = program(agent).0;
         self.providers.push(
-            json!({"id":id,"name":name,"activation":"auto","package":"agstui-opencode-transport"}),
+            json!({"id":id,"name":"","activation":"auto","package":"agstui-opencode-transport"}),
         );
         let default = AgentModel {
             id: "default".into(),

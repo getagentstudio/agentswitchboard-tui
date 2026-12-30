@@ -2,18 +2,12 @@
 use agstui_opencode_transport::SwitchboardTransport;
 use opencode_tui::{Route, Tui};
 
-fn unmapped_status(message: &str) -> bool {
-    let message = message.trim();
-    let code = message
-        .rsplit_once("UnexpectedStatus: ")
-        .map(|(_, code)| code)
-        .unwrap_or(message);
-    message.contains("UnexpectedStatus: ")
-        || message.starts_with('{')
-        || matches!(code.parse::<u16>(), Ok(400..=599))
-        || message
-            .split_once("declared error ")
-            .is_some_and(|(_, code)| code.starts_with(|c: char| c.is_ascii_digit()))
+fn draft_failure_reason(title: Option<&str>, message: &str) -> Option<String> {
+    matches!(
+        title,
+        Some("Creating a session failed" | "Failed to set up session" | "Failed to send prompt")
+    )
+    .then(|| agstui_opencode_transport::request_reason(message))
 }
 
 pub(super) fn install(tui: &Tui, hold: super::Hold) {
@@ -44,9 +38,17 @@ pub(super) fn install(tui: &Tui, hold: super::Hold) {
         if notice.message == "Native platform clipboard operation failed" {
             notice.message =
                 "Couldn’t read the clipboard. Copy the text or image and try again.".into();
-            tui.toasts.show(notice);
+            crate::toast_notices::show_with_options(&tui, notice);
             return;
         }
+        let lifetime = std::time::Duration::from_secs(12);
+        if notice.duration == Some(lifetime) {
+            return;
+        }
+        let Some(reason) = draft_failure_reason(notice.title.as_deref(), &notice.message) else {
+            return;
+        };
+        notice.message = reason;
         let creation_failed = notice.title.as_deref() == Some("Creating a session failed");
         let failed_start =
             creation_failed || notice.title.as_deref() == Some("Failed to set up session");
@@ -77,76 +79,59 @@ pub(super) fn install(tui: &Tui, hold: super::Hold) {
             }
         }
         let send_failed = notice.title.as_deref() == Some("Failed to send prompt");
-        let failed_prompt = failed_start || send_failed;
-        let file_refused = failed_prompt && crate::attachment_editor::file_refused(&tui, &files);
-        let lifetime = std::time::Duration::from_secs(12);
-        let raw_error = unmapped_status(&notice.message);
+        let file_refused = crate::attachment_editor::file_refused(&tui, &files);
         let mut returning_reason = None;
-        if raw_error
-            || send_failed
-            || creation_failed
-            || file_refused
-            || notice.duration != Some(lifetime)
-        {
-            if raw_error {
-                notice.message = agstui_opencode_transport::request_reason(&notice.message);
-            }
-            let restored =
-                crate::selection_recovery::restore_refused(&tui, &files, &notice.message);
-            // A fast refusal can remove the provisional session before Home
-            // ever unmounts. Reset before publishing the refusal and draft.
-            if failed_start && restored.is_none() && matches!(*tui.route(), Route::Home) {
-                super::home_program::reset_start_mode(&tui, &hold);
-            }
-            if let Some(reason) = restored {
-                notice.title = Some(
-                    if reason == "Stopped waiting. Your prompt was not sent."
-                        || reason.starts_with("The mode is now ")
-                        || files.mode_wait_line().is_some()
-                    {
-                        "Not sent"
-                    } else {
-                        "Not changed"
-                    }
-                    .into(),
-                );
-                notice.message = reason;
-            } else if notice.message == agstui_opencode_transport::UPLOAD_CANCELLED {
-                notice.variant = Default::default();
-                notice.title = Some("Cancelled".into());
-            } else if notice.message == agstui_opencode_transport::UNKNOWN_OUTCOME {
-                notice.title = Some("Not known yet".into());
-            } else if send_failed
-                || file_refused
-                || (failed_start && notice.message == SwitchboardTransport::returned_start_notice())
-            {
-                notice.title = Some("Not sent".into());
-            } else if creation_failed {
-                let title = if notice.message.contains("The session may have been started") {
-                    "Not known yet"
-                } else {
-                    "Not started"
-                };
-                notice.title = Some(title.into());
-            }
-            if failed_prompt
-                && files
-                    .prompt_loss_reason(match &*tui.route() {
-                        Route::Session { id } => Some(id.as_str()),
-                        _ => None,
-                    })
-                    .is_none()
-                && notice.title.as_deref() != Some("Cancelled")
-            {
-                crate::prompt_reason::remember(&tui, &notice.message);
-                if failed_start {
-                    returning_reason = Some(notice.message.clone());
-                }
-            }
-            // Replace the host default once. Pausing queues all subsequent
-            // notices behind this one, including replacement-turn warnings.
-            tui.toasts.show(notice.duration(lifetime));
+        let restored = crate::selection_recovery::restore_refused(&tui, &files, &notice.message);
+        // A fast refusal can remove the provisional session before Home
+        // ever unmounts. Reset before publishing the refusal and draft.
+        if failed_start && restored.is_none() && matches!(*tui.route(), Route::Home) {
+            super::home_program::reset_start_mode(&tui, &hold);
         }
+        if let Some(reason) = restored {
+            notice.title = Some(
+                if reason == "Stopped waiting. Your prompt was not sent."
+                    || reason.starts_with("The mode is now ")
+                    || files.mode_wait_line().is_some()
+                {
+                    "Not sent"
+                } else {
+                    "Not changed"
+                }
+                .into(),
+            );
+            notice.message = reason;
+        } else if notice.message == agstui_opencode_transport::UPLOAD_CANCELLED {
+            notice.variant = Default::default();
+            notice.title = Some("Cancelled".into());
+        } else if notice.message == agstui_opencode_transport::UNKNOWN_OUTCOME {
+            notice.title = Some("Not known yet".into());
+        } else if send_failed
+            || file_refused
+            || (failed_start && notice.message == SwitchboardTransport::returned_start_notice())
+        {
+            notice.title = Some("Not sent".into());
+        } else if creation_failed {
+            let title = if notice.message.contains("The session may have been started") {
+                "Not known yet"
+            } else {
+                "Not started"
+            };
+            notice.title = Some(title.into());
+        }
+        if files
+            .prompt_loss_reason(match &*tui.route() {
+                Route::Session { id } => Some(id.as_str()),
+                _ => None,
+            })
+            .is_none()
+            && notice.title.as_deref() != Some("Cancelled")
+        {
+            crate::prompt_reason::remember(&tui, &notice.message);
+            if failed_start {
+                returning_reason = Some(notice.message.clone());
+            }
+        }
+        crate::toast_notices::show_with_options(&tui, notice.duration(lifetime));
         if !matches!(&*tui.route(), Route::Home) && !failed_start {
             return;
         }

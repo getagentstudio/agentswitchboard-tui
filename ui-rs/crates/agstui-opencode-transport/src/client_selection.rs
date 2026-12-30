@@ -2,11 +2,16 @@
 use agentstudio_gateway_contract::{
     session_commands_ext_wire::{
         SessionCreateArguments,
-        client::{AgentMode, AgentProgram, SessionCapabilities, StartOptions},
+        client::{AgentMode, AgentModel, AgentProgram, SessionCapabilities, StartOptions},
     },
     session_contract::{EndpointRef, SessionRef},
     session_list_wire::{ListedMachine, ListedSession, ListedWorkspace, SessionListReply},
 };
+use agstui_driving_core::session_choices::{
+    ChoicesUnavailableReason as CatalogNotice, SessionChoices, SessionChoicesEvent as Event,
+    SessionChoicesState as State,
+};
+use agstui_projection::router_reason_words as words;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -59,10 +64,20 @@ pub(crate) fn codex_disconnected(caps: &SessionCapabilities) -> bool {
         .contains(&ActionAvailability::No(ActionReason::RouterNotConnected))
 }
 
-pub(crate) enum CatalogNotice {
-    CodexDisconnected,
-    OlderRouter(String),
-    ChoicesUnavailable(String),
+pub(crate) struct HomeCatalogNotice(pub String);
+
+/// Identifies the session read which still owns an endpoint's fallback reply.
+pub(crate) struct FallbackRequest {
+    pub machine: String,
+    pub workspace: String,
+    pub program: AgentProgram,
+    pub generation: std::sync::Arc<tokio::sync::Mutex<()>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ChoiceCatalog {
+    pub modes: Vec<AgentMode>,
+    pub models: Vec<AgentModel>,
 }
 
 pub(crate) struct StartAttempt {
@@ -108,7 +123,11 @@ pub(crate) struct ClientSelection {
     /// Explicit picker or cycle input for the focused chat.
     pub mode: Option<(SessionRef, String)>,
     pub last_known: std::collections::HashMap<SessionRef, String>,
-    pub stale_choices: Option<SessionRef>,
+    pub choices: SessionChoices,
+    pub choices_retry: Option<tokio::task::JoinHandle<()>>,
+    // The wire enum has no Hash implementation. program().0 is its stable provider ID.
+    fallback:
+        std::collections::HashMap<String, std::collections::HashMap<&'static str, ChoiceCatalog>>,
     pub stopped_request: Option<SessionRef>,
     pub confirmations: std::collections::HashMap<SessionRef, crate::mode_change::Confirmation>,
     pub change: Option<crate::mode_change::PendingChange>,
@@ -120,7 +139,7 @@ pub(crate) struct ClientSelection {
     pub admission_alias: Option<(String, SessionRef)>,
     pub provisional: Option<ProvisionalTab>,
     pub home: Option<HomeCatalog>,
-    pub catalog_notice: Option<CatalogNotice>,
+    pub home_notice: Option<HomeCatalogNotice>,
 }
 pub(crate) fn program(agent: AgentProgram) -> (&'static str, &'static str) {
     match agent {
@@ -206,14 +225,97 @@ pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
     )
 }
 impl ClientSelection {
+    pub(crate) fn reset_choices(&mut self) {
+        if let Some(retry) = self.choices_retry.take() {
+            retry.abort();
+        }
+        self.choices.apply(Event::FocusChanged);
+    }
+    pub(crate) fn remember_catalog(
+        &mut self,
+        machine: &str,
+        agent: AgentProgram,
+        modes: &[AgentMode],
+        models: &[AgentModel],
+    ) {
+        if !modes.is_empty() || !models.is_empty() {
+            self.fallback.entry(machine.to_owned()).or_default().insert(
+                program(agent).0,
+                ChoiceCatalog {
+                    modes: modes.to_vec(),
+                    models: models.to_vec(),
+                },
+            );
+        }
+    }
+    pub(crate) fn remember_options(&mut self, machine: &str, options: &StartOptions) {
+        for agent in &options.agents {
+            self.remember_catalog(machine, agent.agent_program, &agent.modes, &agent.models);
+        }
+    }
+    pub(crate) fn fallback_catalog(
+        &self,
+        machine: &str,
+        agent: AgentProgram,
+    ) -> Option<&ChoiceCatalog> {
+        self.fallback.get(machine)?.get(program(agent).0)
+    }
+    pub(crate) fn stale_report(&self) -> bool {
+        self.choices.state() == State::StaleRetained
+            || (self.choices.state() == State::Loaded
+                && self.current.as_ref().is_some_and(|(target, caps)| {
+                    self.last_known.contains_key(target)
+                        && matches!(caps.current.model.as_deref(), None | Some("" | "default"))
+                }))
+    }
+    pub(crate) fn older_notice(&self) -> Option<String> {
+        match self.choices.state() {
+            State::Unavailable(CatalogNotice::OlderGateway) => Some(words::RESTART_GATEWAY.into()),
+            State::Unavailable(CatalogNotice::OlderRouter) => {
+                let row = self.last.as_ref();
+                let machine = row.and_then(|row| {
+                    self.machines
+                        .as_ref()?
+                        .iter()
+                        .find(|m| m.machine_id == row.machine_id)
+                });
+                Some(words::older(&machine_name(machine, row)))
+            }
+            _ => None,
+        }
+    }
+    pub(crate) fn focused_notice(&self) -> Option<String> {
+        let State::Unavailable(reason) = self.choices.state() else {
+            return None;
+        };
+        Some(match reason {
+            CatalogNotice::OlderGateway | CatalogNotice::OlderRouter => return self.older_notice(),
+            CatalogNotice::CodexDisconnected => words::CODEX_DISCONNECTED.into(),
+            CatalogNotice::Refused => words::CHOICES_REFUSED.into(),
+            CatalogNotice::ReadFailed => words::CHOICES_READ_FAILED.into(),
+            CatalogNotice::NoCatalogue => {
+                use agentstudio_gateway_contract::session_commands_ext_wire::client::ActionReason;
+                words::action(
+                    ActionReason::NoCatalogue,
+                    program(self.current.as_ref()?.1.agent_program).1,
+                )
+            }
+        })
+    }
+
     pub(crate) fn send_block(&self, target: &SessionRef) -> Option<&'static str> {
         (self.listed_codex(target)
-            && matches!(self.catalog_notice, Some(CatalogNotice::CodexDisconnected)))
+            && matches!(
+                self.choices.state(),
+                State::Unavailable(CatalogNotice::CodexDisconnected)
+            ))
         .then_some(agstui_projection::router_reason_words::CODEX_DISCONNECTED)
     }
 
     pub(crate) fn awaiting_codex(&self, target: &SessionRef) -> bool {
-        self.current.is_none() && self.catalog_notice.is_none() && self.listed_codex(target)
+        self.current.is_none()
+            && !matches!(self.choices.state(), State::Unavailable(_))
+            && self.listed_codex(target)
     }
 
     pub(crate) fn listed_codex(&self, target: &SessionRef) -> bool {
@@ -265,9 +367,7 @@ impl ClientSelection {
             .as_ref()
             .filter(|(session, _)| session == target)
         {
-            let (agent, model) = if self.stale_choices.as_ref() == Some(target)
-                && self.last_known.contains_key(target)
-            {
+            let (agent, model) = if self.stale_report() && self.last_known.contains_key(target) {
                 let (provider, name) = program(caps.agent_program);
                 (name.into(), json!({"providerID":provider,"id":"default"}))
             } else {

@@ -89,9 +89,7 @@ fn mount_with_transport(
     tui.terminals.set_connector(Arc::new(RefusingPtyConnector));
     app.defer(|_| opencode_plugin::contain::filter_panics());
     if let Some(message) = warning {
-        use opencode_tui_ui::toast::{ToastOptions, Variant};
-        tui.toasts
-            .show(ToastOptions::new(Variant::Warning, message));
+        crate::toast_notices::show_warning(&tui, message);
     }
     Ok(tui)
 }
@@ -220,7 +218,7 @@ fn project_choice(tui: &Tui, source: Arc<SwitchboardTransport>) -> opentui::keym
                 if matches!(*ui.route(), Route::Home) && !Rc::ptr_eq(&before, &ui.route()) {
                     let target = opencode_tui::features::location::home_target(&ui);
                     if let Err(reason) = source.choose_project(&target.directory) {
-                        ui.toasts.error(reason);
+                        crate::toast_notices::show_error(&ui, reason);
                     }
                 }
             });
@@ -383,7 +381,7 @@ fn run_with_adapter(
                 match ids.real_id(id.as_str()) {
                     Some(real) if real == id.as_str() => return false,
                     Some(real) if tui.app.copy_to_clipboard(&real) => {}
-                    _ => tui.toasts.error("Failed to copy session ID"),
+                    _ => crate::toast_notices::show_error(&tui, "Failed to copy session ID"),
                 }
                 tui.dialogs.clear();
                 true
@@ -420,7 +418,8 @@ fn run_with_adapter(
                             || ui.local.selection().is_none())
                 },
                 move |ui, _| {
-                    ui.toasts.error(
+                    crate::toast_notices::show_error(
+                        ui,
                         unavailable
                             .catalog_notice()
                             .unwrap_or_else(|| agstui_opencode_transport::READ_FAILED.into()),

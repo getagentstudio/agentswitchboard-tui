@@ -4,7 +4,7 @@ mod byte_relay;
 mod child_exec;
 use rustix::{process, termios::isatty};
 use std::{env, ffi::OsString, io, process::ExitCode};
-type Checked<T> = Result<T, &'static str>;
+const USAGE: &str = "agstui [-s|--session UUIDv4|UUIDv7] [--machine UUIDv7] [--workspace UUIDv7]";
 fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(i, b)| match i {
@@ -21,7 +21,7 @@ fn main() -> ExitCode {
     }
     ExitCode::SUCCESS
 }
-fn launch() -> Checked<()> {
+fn launch() -> Result<(), String> {
     let zero = process::Rlimit {
         current: Some(0),
         maximum: Some(0),
@@ -35,12 +35,12 @@ fn launch() -> Checked<()> {
     if let [flag] = args.as_slice() {
         println!("agstui {}", env!("CARGO_PKG_VERSION"));
         if flag == "--help" {
-            println!("agstui [--machine UUIDv7] [--session UUIDv4|UUIDv7] [--workspace UUIDv7]")
+            println!("{USAGE}");
         }
         return Ok(());
     }
     if !isatty(io::stdin()) || !isatty(io::stdout()) {
-        return Err("interactive terminal required");
+        return Err("interactive terminal required".into());
     }
     eprintln!("agstui-launcher build=production");
     let start = std::time::Instant::now();
@@ -48,9 +48,15 @@ fn launch() -> Checked<()> {
         io::ErrorKind::NotFound => "launch or relay failed: agstui-ui missing",
         io::ErrorKind::PermissionDenied => "launch or relay failed: check peer permissions",
         _ => "launch or relay failed: check UI and gateway logs",
-    })
+    })?;
+    Ok(())
 }
-fn parse_args(mut input: impl Iterator<Item = OsString>) -> Checked<Vec<OsString>> {
+fn parse_args(input: impl Iterator<Item = OsString>) -> Result<Vec<OsString>, String> {
+    forwarded_args(input).map_err(|reason| format!("{reason}\n{USAGE}"))
+}
+fn forwarded_args(
+    mut input: impl Iterator<Item = OsString>,
+) -> Result<Vec<OsString>, &'static str> {
     let mut args: Vec<OsString> = Vec::new();
     let info = ["-h", "-V", "--help", "--version"];
     while let Some(flag) = input.next() {
@@ -60,9 +66,10 @@ fn parse_args(mut input: impl Iterator<Item = OsString>) -> Checked<Vec<OsString
             return Ok(vec![if help { "--help" } else { "--version" }.into()]);
         }
         let (key, value) = match flag.split_once('=') {
-            Some((key @ ("--session" | "--machine"), id)) => (key, OsString::from(id)),
+            Some((key @ ("-s" | "--session" | "--machine"), id)) => (key, OsString::from(id)),
             _ => (flag, input.next().ok_or("invalid argument")?),
         };
+        let key = if key == "-s" { "--session" } else { key };
         let id = value.to_str().ok_or("invalid argument")?;
         let id = match key {
             "--session" => id.to_ascii_lowercase(),

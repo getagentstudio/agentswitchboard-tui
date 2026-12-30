@@ -1,16 +1,20 @@
 //! One publication point for the settings reply and every capabilities read.
 use crate::{
     SwitchboardTransport,
-    client_catalog::READ_FAILED,
-    client_selection::{CatalogNotice, program, selection},
+    client_selection::{FallbackRequest, program, selection},
     opencode_transport::Screen,
 };
 use agentstudio_gateway_contract::{
     session_commands_ext_wire::{SessionCapabilities, client},
     session_contract::SessionRef,
 };
+use agstui_driving_core::session_choices::{
+    ChoicesFacts, ChoicesFailureKind as Failure, SessionChoicesEffect as Effect,
+    SessionChoicesEvent as Event, SessionChoicesState as State,
+};
 use agstui_driving_core::{METADATA_CALL_BUDGET, run_with_budget};
-use agstui_projection::{MessageIdentity, router_reason_words as words};
+use agstui_projection::MessageIdentity;
+
 use serde_json::json;
 use std::sync::Arc;
 
@@ -54,7 +58,37 @@ impl SwitchboardTransport {
         notify: bool,
         gate: Arc<tokio::sync::Mutex<()>>,
     ) {
-        let _ = self.try_choices(target, notify, gate, false).await;
+        let Some(next) = self.try_choices(target.clone(), notify, gate, false).await else {
+            return;
+        };
+        // Give a stale report one background retry. Reconnect already owns
+        // its own backoff loop. A newer read or settings write retires next.
+        let mut screen = self.lock();
+        if !Arc::ptr_eq(&next, &screen.selection.choices_read)
+            || screen.selection.choices.state() != State::StaleRetained
+        {
+            return;
+        }
+        if let Some(retry) = screen.selection.choices_retry.take() {
+            retry.abort();
+        }
+        let owner = self.clone();
+        let delay = self
+            .clock
+            .sleep_until(self.clock.now().after(std::time::Duration::from_secs(1)));
+        screen.selection.choices_retry = Some(tokio::spawn(async move {
+            delay.await;
+            {
+                let screen = owner.lock();
+                if !screen.connection.live()
+                    || screen.is_archived(&target)
+                    || screen.is_closed(&target)
+                {
+                    return;
+                }
+            }
+            let _ = owner.try_choices(target, true, next, false).await;
+        }));
     }
     async fn try_choices(
         &self,
@@ -67,10 +101,27 @@ impl SwitchboardTransport {
         // All callers sharing this gate join one read. A settings reply
         // or a focus change retires an older read before it can publish.
         let _reader = gate.lock().await;
-        if !Arc::ptr_eq(&gate, &self.lock().selection.choices_read) {
-            return None;
+        {
+            let mut screen = self.lock();
+            if !Arc::ptr_eq(&gate, &screen.selection.choices_read)
+                || screen.focused.as_ref() != Some(&target)
+            {
+                return None;
+            }
+            let start = if returning {
+                Event::Reconnected
+            } else {
+                Event::ReadStarted
+            };
+            if !screen
+                .selection
+                .choices
+                .apply(start)
+                .contains(&Effect::FetchCapabilities)
+            {
+                return None;
+            }
         }
-        let label = self.session_mac(&target);
         let arguments = SessionCapabilitiesArguments {
             target: target.clone(),
         };
@@ -81,76 +132,135 @@ impl SwitchboardTransport {
         )
         .await;
 
+        let mut fallback = None;
+        let retry = self.finish_choices(&target, &gate, reply, notify, returning, &mut fallback);
+        if let Some(request) = fallback {
+            self.fetch_fallback(&target, request).await;
+        }
+        retry
+    }
+
+    async fn fetch_fallback(&self, target: &SessionRef, request: FallbackRequest) {
+        use agentstudio_gateway_contract::session_commands_ext_wire::ClientTool;
+        let call = ClientTool::SessionStartOptions {
+            endpoint: target.endpoint.clone(),
+            workspace_id: request.workspace,
+        };
+        let Ok(options) = self
+            .router_tool::<client::StartOptions>(call, &self.session_mac(target))
+            .await
+        else {
+            return;
+        };
         let mut screen = self.lock();
-        if !Arc::ptr_eq(&gate, &screen.selection.choices_read)
-            || screen.focused.as_ref() != Some(&target)
+        if !Arc::ptr_eq(&request.generation, &screen.selection.choices_read)
+            || screen.focused.as_ref() != Some(target)
+            || screen.selection.choices.state() != State::NotLoadedFallback
+            || screen
+                .selection
+                .last
+                .as_ref()
+                .is_none_or(|row| row.machine_id != request.machine)
+        {
+            return;
+        }
+        screen
+            .selection
+            .remember_options(&request.machine, &options);
+        let Some(catalog) = screen
+            .selection
+            .fallback_catalog(&request.machine, request.program)
+            .cloned()
+        else {
+            return;
+        };
+        if !screen
+            .selection
+            .choices
+            .apply(Event::FallbackCatalogArrived)
+            .contains(&Effect::PublishFallback)
+        {
+            return;
+        }
+        let Some((_, caps)) = screen
+            .selection
+            .current
+            .as_mut()
+            .filter(|(t, c)| t == target && c.agent_program == request.program)
+        else {
+            return;
+        };
+        caps.models = catalog.models;
+        caps.modes = catalog.modes;
+        screen.refresh_metadata = Some(target.clone());
+        drop(screen);
+        self.invalidate_lists();
+        self.notify_change();
+    }
+
+    fn finish_choices(
+        &self,
+        target: &SessionRef,
+        gate: &Arc<tokio::sync::Mutex<()>>,
+        reply: Result<agstui_driving_core::CapabilitiesResult, agstui_driving_core::BackendError>,
+        notify: bool,
+        returning: bool,
+        fallback: &mut Option<FallbackRequest>,
+    ) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        let mut screen = self.lock();
+        if !Arc::ptr_eq(gate, &screen.selection.choices_read)
+            || screen.focused.as_ref() != Some(target)
         {
             return None;
         }
         screen.selection.choices_read = Default::default();
         screen.selection.slash_complete = false;
         if !matches!(&reply, Ok(Ok(_)))
-            && let Some(pending) = screen.selection.confirmations.get_mut(&target)
+            && let Some(pending) = screen.selection.confirmations.get_mut(target)
         {
-            pending.failed_mode_read(self, &target);
+            pending.failed_mode_read(self, target);
         }
         if !returning
             && let Err(error) = &reply
             && let Some(cause) = crate::follow_recovery::loss_cause(error)
         {
             drop(screen);
-            self.restart_after_loss(&target, cause);
+            self.restart_after_loss(target, cause);
             return None;
         }
-        let codex = !screen.connection.relay_closed() && screen.selection.reachable_codex(&target);
+        let codex = !screen.connection.relay_closed() && screen.selection.reachable_codex(target);
         let capabilities = match reply {
             Ok(Ok(capabilities)) => capabilities,
             other => {
-                let retry = other.is_err()
-                    || matches!(&other,Ok(Err(reason)) if !matches!(reason.as_str(),"olderGateway"|"olderRouter"|"refused"));
-                let message = match other {
-                    Ok(Err(reason)) if reason == "olderGateway" => {
-                        CatalogNotice::OlderRouter(words::RESTART_GATEWAY.into())
-                    }
-                    Ok(Err(reason)) if reason == "olderRouter" => {
-                        CatalogNotice::OlderRouter(words::older(&label))
-                    }
+                let failure = match other {
+                    Ok(Err(reason)) if reason == "olderGateway" => Failure::OlderGateway,
+                    Ok(Err(reason)) if reason == "olderRouter" => Failure::OlderRouter,
                     Ok(Err(reason))
-                        if codex
+                        if reason == "refused"
+                            && codex
                             && screen.selection.current.as_ref().is_none_or(|(_, caps)| {
                                 crate::client_selection::codex_disconnected(caps)
-                            })
-                            && reason == "refused" =>
+                            }) =>
                     {
                         screen.selection.current = None;
-                        CatalogNotice::CodexDisconnected
+                        Failure::CodexDisconnected
                     }
-                    Ok(Err(reason)) if reason == "refused" => {
-                        CatalogNotice::ChoicesUnavailable(words::CHOICES_REFUSED.into())
-                    }
-                    _ => CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()),
+                    Ok(Err(reason)) if reason == "refused" => Failure::Refused,
+                    _ => Failure::TransportFailed,
                 };
-                screen.selection.catalog_notice = Some(message);
-                if screen.selection.send_block(&target).is_some() {
+                let effects = screen.selection.choices.apply(Event::ReadFailed(failure));
+                let retry = effects.contains(&Effect::ScheduleRetry);
+                if screen.selection.send_block(target).is_some() {
                     self.attached.send_replace(None);
                 }
-                // A failed read publishes no new choices. Keep the current lists.
-                return retry.then(|| screen.selection.choices_read.clone());
+                let next = retry.then(|| screen.selection.choices_read.clone());
+                drop(screen);
+                if effects.contains(&Effect::PublishStale) {
+                    self.invalidate_lists();
+                    self.notify_change();
+                }
+                return next;
             }
-        };
-        screen.selection.catalog_notice = if !screen.connection.relay_closed()
-            && screen.selection.listed_codex(&target)
-            && crate::client_selection::codex_disconnected(&capabilities)
-        {
-            self.attached.send_replace(None);
-            Some(CatalogNotice::CodexDisconnected)
-        } else if capabilities.models.is_empty() && capabilities.modes.is_empty() {
-            Some(CatalogNotice::ChoicesUnavailable(words::action(
-                client::ActionReason::NoCatalogue,
-                program(capabilities.agent_program).1,
-            )))
-        } else {
-            None
         };
         let named = capabilities.current.mode.as_ref().is_some_and(|id| {
             id == "auto"
@@ -163,11 +273,11 @@ impl SwitchboardTransport {
             && screen
                 .selection
                 .confirmations
-                .get(&target)
+                .get(target)
                 .is_some_and(|pending| pending.readable() || !pending.blocks());
         if confirmed {
             if named {
-                screen.selection.confirmations.remove(&target);
+                screen.selection.confirmations.remove(target);
             } else {
                 screen.selection.confirmations.insert(
                     target.clone(),
@@ -180,17 +290,36 @@ impl SwitchboardTransport {
             screen.selection.effort = Default::default();
         }
         if !confirmed
-            && screen.selection.confirmations.contains_key(&target)
+            && screen.selection.confirmations.contains_key(target)
             && screen
                 .selection
                 .current
                 .as_ref()
-                .is_some_and(|(t, _)| t == &target)
+                .is_some_and(|(t, _)| t == target)
         {
             // An older read must not move the editor underneath a waiting submit.
             return None;
         }
-        let changed = self.install_choices(&mut screen, &target, *capabilities, false) || confirmed;
+        let (changed, effects) = self.install_choices(&mut screen, target, *capabilities, false);
+        let changed = changed || confirmed;
+        let retry = effects
+            .contains(&Effect::ScheduleRetry)
+            .then(|| screen.selection.choices_read.clone());
+        if effects.contains(&Effect::FetchEndpointFallback)
+            && let Some(row) = screen.selection.last.as_ref().filter(|row| {
+                row.session_id == target.session_id
+                    && row.endpoint.as_ref() == Some(&target.endpoint)
+            })
+            && let Some(workspace) = row.workspace_id.clone()
+            && let Some((_, caps)) = &screen.selection.current
+        {
+            *fallback = Some(FallbackRequest {
+                machine: row.machine_id.clone(),
+                workspace,
+                program: caps.agent_program,
+                generation: screen.selection.choices_read.clone(),
+            });
+        }
         drop(screen);
         if notify || changed {
             self.invalidate_lists();
@@ -198,23 +327,46 @@ impl SwitchboardTransport {
         if changed {
             self.notify_change();
         }
-        None
+        retry
     }
 
     pub(crate) fn install_choices(
         &self,
         screen: &mut Screen,
         target: &SessionRef,
-        capabilities: SessionCapabilities,
+        mut capabilities: SessionCapabilities,
         local_change: bool,
-    ) -> bool {
+    ) -> (bool, Vec<Effect>) {
+        let prior_state = screen.selection.choices.state();
+        let awaiting_model = !local_change
+            && screen.selection.stale_report()
+            && screen.selection.last_known.contains_key(target)
+            && matches!(
+                capabilities.current.model.as_deref(),
+                None | Some("" | "default")
+            );
+        let effects = if local_change {
+            vec![]
+        } else {
+            let effects = apply_report(
+                &mut screen.selection,
+                target,
+                &mut capabilities,
+                screen.connection.relay_closed(),
+            );
+            if screen.selection.send_block(target).is_some() {
+                self.attached.send_replace(None);
+            }
+            effects
+        };
         let previous = screen
             .selection
             .current
             .as_ref()
             .filter(|(session, _)| session == target)
             .map(|(_, caps)| caps);
-        let changed = previous != Some(&capabilities);
+        let changed =
+            previous != Some(&capabilities) || prior_state != screen.selection.choices.state();
         let mode = capabilities
             .current
             .mode
@@ -225,17 +377,7 @@ impl SwitchboardTransport {
             .model
             .as_ref()
             .and_then(|id| capabilities.models.iter().find(|m| m.id == *id));
-        let awaiting_model = !local_change
-            && screen.selection.stale_choices.as_ref() == Some(target)
-            && screen.selection.last_known.contains_key(target)
-            && matches!(
-                capabilities.current.model.as_deref(),
-                None | Some("" | "default")
-            );
-        if awaiting_model {
-            // The reconnect snapshot has modes, but no model report yet. Keep the display only.
-            screen.selection.stale_choices = Some(target.clone());
-        } else if let Some(model) = model.filter(|m| m.id != "default") {
+        if !awaiting_model && let Some(model) = model.filter(|m| m.id != "default") {
             let reported = mode.map_or_else(
                 || model.name.clone(),
                 |m| format!("{} · {}", m.name, model.name),
@@ -246,11 +388,8 @@ impl SwitchboardTransport {
                 .selection
                 .last_known
                 .insert(target.clone(), label.as_str().to_owned());
-            screen.selection.stale_choices = None;
-        } else if capabilities.models.is_empty() && capabilities.modes.is_empty() {
-            screen.selection.stale_choices = Some(target.clone());
-        } else {
-            screen.selection.stale_choices = None;
+        } else if !awaiting_model && !screen.selection.stale_report() {
+            screen.selection.last_known.remove(target);
         }
         let (changed_mode, changed_model) = previous.map_or((false, false), |prior| {
             selection_changes(prior, &capabilities, local_change)
@@ -305,8 +444,57 @@ impl SwitchboardTransport {
                 json!({"sessionID":target.session_id,"model":model}),
             );
         }
-        changed
+        (changed, effects)
     }
+}
+
+fn apply_report(
+    selection: &mut crate::client_selection::ClientSelection,
+    target: &SessionRef,
+    caps: &mut SessionCapabilities,
+    relay_closed: bool,
+) -> Vec<Effect> {
+    use client::{ActionAvailability, ActionReason, AgentLoadState};
+    if selection.choices.state() == State::Idle {
+        selection.choices.apply(Event::ReadStarted);
+    }
+    let machine = selection
+        .last
+        .as_ref()
+        .filter(|row| {
+            row.session_id == target.session_id && row.endpoint.as_ref() == Some(&target.endpoint)
+        })
+        .map(|row| row.machine_id.clone());
+    let cached = machine
+        .as_deref()
+        .and_then(|id| selection.fallback_catalog(id, caps.agent_program));
+    let facts = ChoicesFacts {
+        loaded: caps.state == AgentLoadState::Loaded,
+        has_choices: !caps.models.is_empty() || !caps.modes.is_empty(),
+        can_change_settings: matches!(
+            caps.can.change_settings,
+            ActionAvailability::Yes(_) | ActionAvailability::No(ActionReason::NotLoaded)
+        ),
+        codex_disconnected: !relay_closed
+            && selection.listed_codex(target)
+            && crate::client_selection::codex_disconnected(caps),
+        has_fallback_catalog: cached.is_some(),
+    };
+    let effects = selection.choices.apply(Event::ReplyReceived(facts));
+    if effects.contains(&Effect::PublishAuthoritative)
+        && facts.loaded
+        && let Some(machine) = machine
+    {
+        selection.remember_catalog(&machine, caps.agent_program, &caps.modes, &caps.models);
+    } else if effects.contains(&Effect::PublishFallback)
+        && let Some(catalog) = machine
+            .as_deref()
+            .and_then(|id| selection.fallback_catalog(id, caps.agent_program))
+    {
+        caps.modes.clone_from(&catalog.modes);
+        caps.models.clone_from(&catalog.models);
+    }
+    effects
 }
 
 impl SwitchboardTransport {
@@ -355,3 +543,7 @@ fn selection_changes(
     let models = (model || effort) && (local || named_model(old) && named_model(new));
     (modes, models)
 }
+
+#[cfg(test)]
+#[path = "capability_refresh_test.rs"]
+mod tests;

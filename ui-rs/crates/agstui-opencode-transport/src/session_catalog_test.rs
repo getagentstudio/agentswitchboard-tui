@@ -143,7 +143,7 @@ async fn listed_codex_without_a_log_refuses_locally_and_recovers_on_real_choices
         let target = t.lock().focused.clone().unwrap();
         for _ in 0..2 {
             let page = get(&t, "session/ses_demo/message").await;
-            assert_eq!(page["data"][0]["description"], reason);
+            assert_eq!(page["data"], json!([]));
         }
         assert_eq!(t.lost_at_ms(), None);
         assert_eq!(t.send_block("ses_demo"), Some(reason));
@@ -166,7 +166,7 @@ async fn listed_codex_without_a_log_refuses_locally_and_recovers_on_real_choices
                 serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
             assert_eq!(body["message"], reason, "{verb} {body}");
         }
-        assert_eq!(b.page_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(b.page_calls.load(Ordering::SeqCst), 2);
         assert_eq!(b.approval_calls.load(Ordering::SeqCst), 0);
         assert_eq!(b.catalog_reads.load(Ordering::SeqCst), 1);
         assert!(b.commands.lock().unwrap().is_empty());
@@ -184,8 +184,40 @@ async fn listed_codex_without_a_log_refuses_locally_and_recovers_on_real_choices
         }
         assert_eq!(t.send_block("ses_demo"), None);
         assert_eq!(get(&t, "session/ses_demo/message").await["data"], json!([]));
-        assert_eq!(b.page_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(b.page_calls.load(Ordering::SeqCst), 3);
         assert!(t.attached.borrow().is_some());
+    }
+}
+
+#[tokio::test]
+async fn codex_driving_refusal_keeps_history_readable_and_the_warning_in_the_composer() {
+    use agentstudio_gateway_contract::session_commands_ext_wire::client::{
+        ActionAvailability, ActionReason, AgentProgram,
+    };
+    use std::sync::atomic::Ordering::SeqCst;
+    for (newest, unavailable) in [(2, false), (0, false), (0, true)] {
+        let mut peer = crate::session_settings::tests::driver();
+        peer.directory = Some(codex_directory(true));
+        let caps = peer.catalog.as_mut().unwrap();
+        caps.agent_program = AgentProgram::Codex;
+        caps.can.change_settings = ActionAvailability::No(ActionReason::RouterNotConnected);
+        peer.newest_order.store(newest, SeqCst);
+        peer.page_unavailable.store(unavailable, SeqCst);
+        let (transport, backend) = setup_with_backend(peer);
+        assert!(transport.refresh_sessions().await && transport.open_session("ses_demo").await);
+        let page = get(&transport, "session/ses_demo/message").await;
+        assert_eq!(backend.page_calls.load(SeqCst), 1);
+        let reason = "Codex chats can't be driven from this TUI yet. Open this chat in Codex.";
+        assert_eq!(transport.send_block("ses_demo"), Some(reason));
+        assert!(!page.to_string().contains(reason));
+        if newest > 0 {
+            assert_eq!(page["data"][0]["id"], "saved:h:item:m2");
+            assert_eq!(page["data"][1]["id"], "saved:h:item:m1");
+        } else {
+            assert_eq!(page["data"], json!([]));
+        }
+        assert!(transport.attached.borrow().is_none());
+        assert!(backend.commands.lock().unwrap().is_empty());
     }
 }
 

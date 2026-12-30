@@ -238,7 +238,7 @@ fn exercise(case: Case) {
                         key(cx.app(), "enter");
                     });
                 }
-                50 if screen.contains("Full session") => {
+                50 if screen.contains("Create a new session") => {
                     phase = 51;
                     cx.app().defer(move |cx| key(cx.app(), "enter"));
                 }

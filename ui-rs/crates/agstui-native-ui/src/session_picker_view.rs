@@ -1,7 +1,11 @@
 //! OpenCode owns modal focus and dismissal. The native root owns the entire viewport.
 use crate::session_picker_rows::{Filter, Row, clean};
+use agentstudio_gateway_contract::{
+    session_activity::MAX_ACTIVITY_TARGETS, session_contract::SessionRef,
+};
 use agentstudio_link_core::LinkClock;
 use agstui_driving_core::SessionListViewState as List;
+use agstui_driving_core::TabMark;
 use agstui_opencode_transport::SwitchboardTransport;
 use agstui_switchboard_plugin::PluginHandle;
 use opencode_tui::Tui;
@@ -9,7 +13,9 @@ use opencode_tui_ui::{
     dialog::{DialogOptions, DialogSize},
     locale::truncate_width,
 };
+use opentui::app::TaskHandle;
 use opentui::prelude::*;
+use std::collections::HashMap;
 use std::{
     cell::{Cell, RefCell},
     cmp::Reverse,
@@ -32,12 +38,67 @@ struct Picker {
     rows: RefCell<Vec<Row>>,
     page: Cell<usize>,
     retry: Cell<bool>,
-    activity: RefCell<
-        std::collections::HashMap<
-            agentstudio_gateway_contract::session_contract::SessionRef,
-            agstui_driving_core::TabMark,
-        >,
-    >,
+    activity: RefCell<ViewportActivity>,
+}
+
+#[derive(Default)]
+struct ViewportActivity {
+    marks: HashMap<SessionRef, TabMark>,
+    visible: Vec<SessionRef>,
+    task: Option<TaskHandle>,
+}
+
+impl ViewportActivity {
+    fn cancel(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+
+    fn update(
+        &mut self,
+        rows: &[Row],
+        start: usize,
+        page: usize,
+        spawn: impl FnOnce(Vec<SessionRef>) -> TaskHandle,
+    ) {
+        let mut visible = Vec::new();
+        for row in rows.iter().skip(start).take(page) {
+            if !row.archived
+                && row.session.session_state.as_deref() == Some("active")
+                && let Some(endpoint) = &row.session.endpoint
+            {
+                let target = SessionRef {
+                    endpoint: endpoint.clone(),
+                    session_id: row.session.session_id.clone(),
+                };
+                if !visible.contains(&target) {
+                    visible.push(target);
+                }
+            }
+        }
+        if self.visible == visible {
+            return;
+        }
+        self.cancel();
+        self.visible = visible;
+        let missing: Vec<_> = self
+            .visible
+            .iter()
+            .filter(|target| !self.marks.contains_key(*target))
+            .take(MAX_ACTIVITY_TARGETS)
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            self.task = Some(spawn(missing));
+        }
+    }
+}
+
+impl Drop for ViewportActivity {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 pub(super) fn install(
@@ -199,6 +260,7 @@ pub(super) fn install(
             },
             Some(Box::new(move || {
                 if let Some(p) = dismiss.take() {
+                    p.activity.borrow_mut().cancel();
                     p.root.detach();
                 }
             })),
@@ -220,7 +282,7 @@ impl Picker {
             if self.handle.open_painted_session(generation, &row.session) {
                 ui.dialogs.clear();
             } else {
-                ui.toasts.error("The session list changed. Choose again.");
+                crate::toast_notices::show_error(ui, "The session list changed. Choose again.");
             }
         }
     }
@@ -260,26 +322,9 @@ impl Picker {
             } => {
                 reset = self.generation.replace(Some(*generation)) != Some(*generation);
                 if reset {
-                    self.activity.borrow_mut().clear();
-                    let source = self.transport.clone();
-                    let weak = Rc::downgrade(self);
-                    let window = ui.weak();
-                    let revision = *generation;
-                    app.spawn(
-                        async move { source.picker_activity(revision).await },
-                        move |_, marks| {
-                            if !marks.is_empty()
-                                && let (Some(p), Some(ui)) = (weak.upgrade(), window.upgrade())
-                                && p.generation.get() == Some(revision)
-                            {
-                                p.activity.replace(marks);
-                                p.paint(&ui);
-                            }
-                        },
-                    );
+                    self.activity.take();
                 }
-                for (target, mark) in self.activity.borrow().iter() {
-                    use agstui_driving_core::TabMark;
+                for (target, mark) in &self.activity.borrow().marks {
                     screen
                         .background
                         .entry(target.clone())
@@ -429,6 +474,32 @@ impl Picker {
         let app = &ui.app;
         let theme = ui.page();
         let first = self.position.get() / self.page.get() * self.page.get();
+        if let Some(generation) = self.generation.get() {
+            self.activity.borrow_mut().update(
+                &self.rows.borrow(),
+                first,
+                self.page.get(),
+                |targets| {
+                    let source = self.transport.clone();
+                    let weak = Rc::downgrade(self);
+                    let window = ui.weak();
+                    app.spawn(
+                        async move { source.picker_activity(generation, targets).await },
+                        move |_, marks| {
+                            if let (Some(p), Some(ui)) = (weak.upgrade(), window.upgrade())
+                                && p.generation.get() == Some(generation)
+                            {
+                                p.activity.borrow_mut().task = None;
+                                if !marks.is_empty() {
+                                    p.activity.borrow_mut().marks.extend(marks);
+                                    p.paint(&ui);
+                                }
+                            }
+                        },
+                    )
+                },
+            );
+        }
         for (index, row) in self
             .rows
             .borrow()
@@ -487,7 +558,10 @@ impl Picker {
                             {
                                 p.choose(&ui, index);
                             } else {
-                                ui.toasts.error("The session list changed. Choose again.");
+                                crate::toast_notices::show_error(
+                                    &ui,
+                                    "The session list changed. Choose again.",
+                                );
                             }
                         }
                     }),

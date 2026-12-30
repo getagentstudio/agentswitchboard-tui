@@ -118,8 +118,10 @@ fn restore_home(
             && missing.borrow().as_deref() != Some(provider)
         {
             missing.replace(Some(provider.into()));
-            tui.toasts
-                .error("That choice isn't offered now, so the agent will choose.");
+            crate::toast_notices::show_error(
+                tui,
+                "That choice isn't offered now, so the agent will choose.",
+            );
         }
     } else {
         missing.take();

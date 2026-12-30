@@ -231,12 +231,18 @@ impl SessionProjection {
         }
     }
 
+    /// A cancelled head read can leave a visible boundary from a previous epoch.
+    pub fn older_needs_fresh_cut(&self) -> bool {
+        self.needs_fresh_cut
+            || match self.older {
+                OlderEdge::PinnedMore { .. } => self.pin_epoch != self.epoch,
+                OlderEdge::UnpinnedAround { .. } | OlderEdge::LiveEvicted { .. } => true,
+                OlderEdge::Exhausted | OlderEdge::BlockedTooLarge { .. } => false,
+            }
+    }
+
     pub fn request_older(&mut self) -> Option<(PageTicket, ReadPageArguments)> {
-        if self.pending.is_some()
-            || self.revoked
-            || self.needs_fresh_cut
-            || self.pin_epoch != self.epoch
-        {
+        if self.pending.is_some() || self.revoked || self.older_needs_fresh_cut() {
             return None;
         }
         let OlderEdge::PinnedMore { pin_id, before } = &self.older else {

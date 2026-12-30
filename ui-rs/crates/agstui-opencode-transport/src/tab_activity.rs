@@ -1,4 +1,4 @@
-//! Only open tabs can produce samples. A route change invalidates an in-flight reply.
+//! Open tabs and visible picker rows sample activity independently. A route change invalidates an in-flight reply.
 use crate::SwitchboardTransport;
 use agentstudio_gateway_contract::{
     session_activity::{Activity, ActivityQuery, MAX_ACTIVITY_TARGETS},
@@ -195,7 +195,11 @@ mod tests;
 // A picker read never installs tab watches or changes execution state. The gateway
 // authorizes each target. A missing answer remains unknown.
 impl SwitchboardTransport {
-    pub async fn picker_activity(&self, generation: u64) -> HashMap<SessionRef, TabMark> {
+    pub async fn picker_activity(
+        &self,
+        generation: u64,
+        requested: Vec<SessionRef>,
+    ) -> HashMap<SessionRef, TabMark> {
         use agstui_driving_core::SessionListViewState;
         let targets = {
             let screen = self.lock();
@@ -211,31 +215,37 @@ impl SwitchboardTransport {
             {
                 return HashMap::new();
             }
-            sessions
-                .iter()
-                .filter(|row| row.session_state.as_deref() == Some("active"))
-                .filter_map(|row| {
-                    Some(SessionRef {
-                        endpoint: row.endpoint.clone()?,
-                        session_id: row.session_id.clone(),
+            let mut valid = Vec::new();
+            for target in requested {
+                if !valid.contains(&target)
+                    && sessions.iter().any(|row| {
+                        row.session_id == target.session_id
+                            && row.endpoint.as_ref() == Some(&target.endpoint)
+                            && row.session_state.as_deref() == Some("active")
                     })
-                })
-                .collect::<Vec<_>>()
+                {
+                    valid.push(target);
+                    if valid.len() == MAX_ACTIVITY_TARGETS {
+                        break;
+                    }
+                }
+            }
+            valid
         };
         let mut marks = HashMap::new();
-        for batch in targets.chunks(MAX_ACTIVITY_TARGETS) {
+        if !targets.is_empty() {
             // Allow the gateway to return partial results after its five-second deadline.
             let timeout = self
                 .clock
                 .sleep_until(self.clock.now().after(Duration::from_secs(7)));
             let query = ActivityQuery {
-                targets: batch.to_vec(),
+                targets: targets.clone(),
             };
             let reply = tokio::select! {
                 ()=timeout=>None,
                 result=self.backend.session_activity(query)=>result.ok().flatten()
             };
-            for (index, target) in batch.iter().enumerate() {
+            for (index, target) in targets.iter().enumerate() {
                 let mark = reply
                     .as_ref()
                     .and_then(|r| r.rows.get(index))

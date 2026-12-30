@@ -40,6 +40,8 @@ pub(crate) struct Screen {
     pub selection: crate::client_selection::ClientSelection,
     pub core: DrivingCore,
     pub attachment: Option<Attachment>,
+    /// Serializes transcript reads for this focus, including the initial attachment.
+    pub transcript_reads: Arc<tokio::sync::Mutex<()>>,
     pub generation: u64,
     pub focus_revision: Arc<()>,
     pub focused: Option<SessionRef>,

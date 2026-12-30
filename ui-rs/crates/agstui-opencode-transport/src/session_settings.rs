@@ -347,6 +347,14 @@ impl SwitchboardTransport {
                 .selection
                 .model
                 .take_change(&request.id, caps.current.model.as_deref());
+            if screen.selection.choices.state()
+                == agstui_driving_core::session_choices::SessionChoicesState::NotLoadedFallback
+                && model
+                    .as_ref()
+                    .is_some_and(|id| !caps.models.iter().any(|m| &m.id == id))
+            {
+                return Err(denied(&words::setting(SettingReason::NotOffered, "")));
+            }
             if model.is_none() && mode.is_none() && effort.is_none() {
                 return Ok(unchanged());
             }

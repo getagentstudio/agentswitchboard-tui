@@ -23,5 +23,5 @@ pub(super) fn remember(ui: &Tui, message: &str) {
 pub(super) fn refuse(ui: &Tui, message: impl Into<String>) {
     let message = message.into();
     remember(ui, &message);
-    ui.toasts.error(message);
+    crate::toast_notices::show_error(ui, message);
 }

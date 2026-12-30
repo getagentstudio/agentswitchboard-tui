@@ -26,25 +26,31 @@ pub(super) fn send(
         let Some(ui) = weak.upgrade() else { return };
         let child = match result {
             SideQuestion::Unknown => {
-                ui.toasts.error(concat!(
-                    "It isn't known yet whether the side chat was made. ",
-                    "Look at your chats before you ask again."
-                ));
+                crate::toast_notices::show_error(
+                    &ui,
+                    concat!(
+                        "It isn't known yet whether the side chat was made. ",
+                        "Look at your chats before you ask again."
+                    ),
+                );
                 return;
             }
             SideQuestion::Refused(reason) => {
-                ui.toasts.error(reason);
+                crate::toast_notices::show_error(&ui, reason);
                 return;
             }
             SideQuestion::Made { child, notice } => {
                 if !transport.can_open_fork(&child) {
-                    ui.toasts.error(notice.unwrap_or_else(|| {
-                        "The side chat was created but couldn't be opened.".into()
-                    }));
+                    crate::toast_notices::show_error(
+                        &ui,
+                        notice.unwrap_or_else(|| {
+                            "The side chat was created but couldn't be opened.".into()
+                        }),
+                    );
                     return;
                 }
                 if let Some(message) = notice {
-                    ui.toasts.error(message);
+                    crate::toast_notices::show_error(&ui, message);
                 }
                 child
             }
@@ -66,7 +72,7 @@ pub(super) fn send(
             ui.show_session(child.session_id.into());
         } else {
             opencode_tui::tabs::open(&ui, &child.session_id);
-            ui.toasts.error("Side chat ready");
+            crate::toast_notices::show_info(&ui, "Side chat ready");
         }
     });
 }

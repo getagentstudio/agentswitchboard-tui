@@ -531,7 +531,7 @@ impl SwitchboardTransport {
                         if state.focused.as_ref() != Some(&target) {
                             self.detach_locked(&mut state);
                             state.selection.current = None;
-                            state.selection.catalog_notice = None;
+                            state.selection.home_notice = None;
                             state.selection.mode = None;
                             state.selection.workspace = session.workspace_id.clone();
                             state.selection.folder = None;

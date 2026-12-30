@@ -91,7 +91,7 @@ impl PromptWait {
                                     .as_ref()
                                     .is_some_and(|area| area.text() == hold.text)
                             {
-                                ui.toasts.error(reason);
+                                crate::toast_notices::show_error(&ui, reason);
                             }
                         }),
                 );

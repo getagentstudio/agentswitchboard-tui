@@ -363,10 +363,9 @@ impl SwitchboardTransport {
                 ));
             }
             if matches!(route, ActionRoute::Compact)
-                && let Some(crate::client_selection::CatalogNotice::OlderRouter(message)) =
-                    &state.selection.catalog_notice
+                && let Some(message) = state.selection.older_notice()
             {
-                return Err(action_refusal(route, message));
+                return Err(action_refusal(route, &message));
             }
             let (action, expected) = parse_action(route, body, projection)?;
             if matches!(route, ActionRoute::Reopen) {

@@ -3,7 +3,7 @@ use crate::{
     SwitchboardTransport,
     attachment_validation::{refused_by_type, validate},
     client_catalog::denied,
-    client_selection::{CatalogNotice, program},
+    client_selection::program,
     prompt_files::{ActiveUpload, ReturnedFiles, UploadFile, basename, encoded_bytes},
 };
 use adapter_api::{generated::PromptInputFileAttachment, transport::Response};
@@ -320,8 +320,8 @@ impl SwitchboardTransport {
                 return Ok(None);
             }
             let Some((_, caps)) = selection.current.as_ref().filter(|(t, _)| t == &target) else {
-                let reason = match &selection.catalog_notice {
-                    Some(CatalogNotice::OlderRouter(reason)) => reason.clone(),
+                let reason = match selection.older_notice() {
+                    Some(reason) => reason,
                     _ => pending
                         .first()
                         .map_or_else(|| words::FILE_TYPE.into(), |f| words::refused_file(&f.name)),

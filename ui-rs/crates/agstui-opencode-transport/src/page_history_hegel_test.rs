@@ -158,12 +158,10 @@ impl Reader {
                     Err(error) if loading_older => {
                         // One fresh cut and eight older requests exhaust this call.
                         // The next Page Up must still advance from the same boundary.
-                        assert!(
-                            matches!(
-                                &*error,
-                                adapter_api::error::Error::UnexpectedStatus { status: 409 }
-                            ),
-                            "{error:?}"
+                        assert_eq!(error.declared().unwrap().status, 400);
+                        assert_eq!(
+                            error.tui_message(),
+                            "The chat changed while loading earlier messages. Scroll up to try again."
                         );
                         assert_eq!(self.counts().started - before.started, 9);
                         self.page_up(reach).await;

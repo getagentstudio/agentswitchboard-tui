@@ -10,7 +10,7 @@ pub(super) fn at_place(ui: &Tui, origin: &Route) -> bool {
 
 pub(super) fn dispatch(ui: &Tui, name: &str) {
     if ui.keymap.dispatch(name, None) != opentui::keymap::RunResult::Ok {
-        ui.toasts.error("That command isn't available here.");
+        crate::toast_notices::show_error(ui, "That command isn't available here.");
     }
 }
 
@@ -288,17 +288,16 @@ fn project_menu(
                         .and_then(|rows| source.publish_projects(&ui.data, rows))
                     {
                         Ok(truncated) => {
-                            ui.toasts.dismiss();
+                            crate::toast_notices::dismiss(&ui);
                             opencode_tui::dialogs::open::show(&ui);
                             if truncated {
-                                use opencode_tui_ui::toast::{ToastOptions, Variant};
-                                ui.toasts.show(ToastOptions::new(
-                                    Variant::Warning,
+                                crate::toast_notices::show_warning(
+                                    &ui,
                                     "Only some folders are listed.",
-                                ));
+                                );
                             }
                         }
-                        Err(reason) => ui.toasts.error(reason),
+                        Err(reason) => crate::toast_notices::show_error(&ui, reason),
                     }
                 },
             );

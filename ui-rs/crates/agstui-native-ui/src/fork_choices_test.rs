@@ -50,15 +50,24 @@ fn exercise(refuse: bool) {
                             key(cx.app(), "enter");
                         });
                     }
-                    1 if shown.contains("Full session") => {
-                        assert!(
-                            shown.contains("Forking at a message is unavailable"),
-                            "{shown}"
-                        );
+                    1 | 5 if ui.dialogs.is_open() && shown.contains("Fork session") => {
+                        assert!(!shown.contains("Search"), "{shown}");
+                        assert!(shown.contains("Create a new session"), "{shown}");
+                        assert!(shown.contains("earlier message"), "{shown}");
+                        assert!(shown.contains("Cancel"), "{shown}");
                         assert!(calls.lock().unwrap().actions.is_empty());
-                        phase = 2;
+                        let cancel = phase == 1;
+                        phase = if cancel { 4 } else { 2 };
+                        cx.app().defer(move |cx| {
+                            key(cx.app(), if cancel { "escape" } else { "enter" })
+                        });
+                    }
+                    4 if !ui.dialogs.is_open() && shown.contains("last own message") => {
+                        assert!(calls.lock().unwrap().actions.is_empty());
+                        assert_eq!(ui.tabs.open_ids(&ui), [FIRST]);
+                        phase = 5;
                         cx.app().defer(|cx| {
-                            key(cx.app(), "down");
+                            type_text(cx.app(), "/fork");
                             key(cx.app(), "enter");
                         });
                     }

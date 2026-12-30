@@ -47,9 +47,10 @@ fn resume_enter(ui: &Tui, source: &SwitchboardTransport, waiting: &RefCell<Optio
         Some(agstui_driving_core::ChatConnection::Live) => {
             crate::prompt_delivery::Delivery::Submit.replay(ui)
         }
-        _ => ui
-            .toasts
-            .error("Not sent. Check the connection and press Enter again."),
+        _ => crate::toast_notices::show_error(
+            ui,
+            "Not sent. Check the connection and press Enter again.",
+        ),
     }
 }
 
@@ -109,7 +110,7 @@ pub(super) fn bind(tui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
             return;
         };
         if opening.replace(true) {
-            ui.toasts.error("This chat is already opening.");
+            crate::toast_notices::show_error(&ui, "This chat is already opening.");
             return;
         }
         if ui.keymap.mode() == "autocomplete" {

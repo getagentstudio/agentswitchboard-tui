@@ -191,7 +191,7 @@ impl SwitchboardTransport {
         state.selection.workspace = Some(workspace);
         state.selection.folder = Some(folder);
         state.selection.home = None;
-        state.selection.catalog_notice = None;
+        state.selection.home_notice = None;
         drop(state);
         self.invalidate_lists();
         self.notify_change();

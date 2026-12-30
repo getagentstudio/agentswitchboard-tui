@@ -4,7 +4,9 @@
 //! screen has not loaded retire the pin.
 use agentstudio_gateway_contract::{
     observation_records::RawRouterItem,
-    session_read_wire::{PageSelector, ReadPageArguments, ReadPageReply, SearchHitRef},
+    session_read_wire::{
+        PageSelector, ReadPageArguments, ReadPageReply, SearchHitRef, StartAgainReason,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -34,6 +36,7 @@ struct Book {
     unloaded_bound: usize,
     unloaded: BTreeSet<u64>,
     dirty: bool,
+    restart: Option<StartAgainReason>,
     pin: Option<Pin>,
     pins_taken: u64,
     counts: ReadCounts,
@@ -82,6 +85,7 @@ impl ScriptedPages {
                 unloaded_bound,
                 unloaded: BTreeSet::new(),
                 dirty: false,
+                restart: None,
                 pin: None,
                 pins_taken: 0,
                 counts: ReadCounts::default(),
@@ -127,6 +131,10 @@ impl ScriptedPages {
     }
     pub fn release(&self) {
         self.answerable.send_replace(usize::MAX);
+    }
+
+    pub fn restart_next_older_read(&self, reason: StartAgainReason) {
+        self.book().restart = Some(reason);
     }
 
     /// The gateway let its copy of the session go, and the pin with it.
@@ -195,6 +203,10 @@ impl Book {
         let (first, last) = match &args.selector {
             PageSelector::Newest => (newest.saturating_sub(limit - 1).max(1), newest),
             PageSelector::OlderThan { pin_id, before } => {
+                if let Some(reason) = self.restart.take() {
+                    self.pin = None;
+                    return json!({"kind":"startAgain", "reason":reason});
+                }
                 if std::mem::take(&mut self.dirty) {
                     self.pin = None;
                     return refused("rangeDirty");

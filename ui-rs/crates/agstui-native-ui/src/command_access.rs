@@ -253,16 +253,19 @@ pub(super) fn restrict(
                     && let opencode_tui::Route::Session { id } = &*ui.route()
                     && let Some(reason) = source.send_block(id.as_str())
                 {
-                    ui.toasts.error(reason);
+                    crate::toast_notices::show_error(&ui, reason);
                     return;
                 }
-                ui.toasts.error(match cap {
-                    Capability::Rewind => {
-                        "Rewind is unavailable. Your files and history are unchanged."
-                    }
-                    Capability::PluginManagement => "Plugin management is disabled.",
-                    _ => "This action is unavailable.",
-                });
+                crate::toast_notices::show_error(
+                    &ui,
+                    match cap {
+                        Capability::Rewind => {
+                            "Rewind is unavailable. Your files and history are unchanged."
+                        }
+                        Capability::PluginManagement => "Plugin management is disabled.",
+                        _ => "This action is unavailable.",
+                    },
+                );
             }
         })
         .data(data);

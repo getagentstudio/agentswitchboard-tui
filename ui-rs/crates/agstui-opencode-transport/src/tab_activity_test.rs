@@ -378,13 +378,13 @@ async fn remote_attachment_loss_does_not_pause_local_sampling() {
 }
 
 #[tokio::test]
-async fn picker_batches_remote_sessions_even_after_an_unavailable_batch() {
+async fn picker_limits_two_hundred_active_sessions_to_one_requested_batch() {
     use agstui_driving_core::SessionListViewState;
-    let sessions = (0..=MAX_ACTIVITY_TARGETS)
+    let sessions = (0..200)
         .map(|i| {
             serde_json::json!({
                 "title":"Remote","sessionId":format!("ses_{i}"), "machineId":if i==0 {"local"} else {"remote-mac"},"sessionState":"active",
-                "endpoint":{"serviceId":"remote","endpointId":"codex-local"}
+                "endpoint":{"serviceId":"00000000-0000-0000-0000-000000000002","endpointId":"codex-local"}
             })
         })
         .collect::<Vec<_>>();
@@ -404,17 +404,37 @@ async fn picker_batches_remote_sessions_even_after_an_unavailable_batch() {
         .lock()
         .unwrap()
         .extend([None, Some(vec![running(0)])]);
-    assert!(source.picker_activity(generation + 1).await.is_empty());
-    assert!(backend.samples.lock().unwrap().is_empty());
-    let marks = source.picker_activity(generation).await;
-    let calls = backend.samples.lock().unwrap();
-    assert_eq!(
-        calls.iter().map(Vec::len).collect::<Vec<_>>(),
-        [MAX_ACTIVITY_TARGETS, 1]
+    let targets = (0..200)
+        .map(|i| source.listed(&format!("ses_{i}")).unwrap().0)
+        .collect::<Vec<_>>();
+    let mut wrong_endpoint = targets[0].clone();
+    wrong_endpoint.endpoint.service_id = "wrong".into();
+    let mut requested = vec![wrong_endpoint, targets[199].clone(), targets[199].clone()];
+    requested.extend(targets.clone());
+    assert!(
+        source
+            .picker_activity(generation + 1, requested.clone())
+            .await
+            .is_empty()
     );
-    assert_eq!(marks.len(), MAX_ACTIVITY_TARGETS + 1);
-    assert!(calls[0].iter().all(|id| marks[id] == TabMark::Unknown));
-    assert_eq!(marks[&calls[1][0]], TabMark::Running);
+    assert!(source.picker_activity(generation, vec![]).await.is_empty());
+    assert!(backend.samples.lock().unwrap().is_empty());
+    let marks = source.picker_activity(generation, requested).await;
+    {
+        let calls = backend.samples.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].len(), MAX_ACTIVITY_TARGETS);
+        assert_eq!(calls[0][0], targets[199]);
+        assert_eq!(calls[0][1..], targets[..MAX_ACTIVITY_TARGETS - 1]);
+        assert_eq!(marks.len(), MAX_ACTIVITY_TARGETS);
+        assert!(calls[0].iter().all(|id| marks[id] == TabMark::Unknown));
+    }
+    let remote = targets[150].clone();
+    let marks = source
+        .picker_activity(generation, vec![remote.clone()])
+        .await;
+    assert_eq!(marks[&remote], TabMark::Running);
+    assert_eq!(backend.samples.lock().unwrap()[1], [remote]);
 }
 
 #[tokio::test]
@@ -422,8 +442,8 @@ async fn picker_accepts_partial_activity_after_the_gateway_deadline_and_stops_at
     use agstui_driving_core::SessionListViewState;
     let (mut source,backend)=setup_with_backend(Backend{
         directory:Some(serde_json::from_value(serde_json::json!({"sessions":[
-            {"sessionId":"a","title":"First","machineId":"one","sessionState":"active","endpoint":{"serviceId":"one","endpointId":"codex-local"}},
-            {"sessionId":"b","title":"Second","machineId":"two","sessionState":"active","endpoint":{"serviceId":"two","endpointId":"claude-local"}}
+            {"sessionId":"a","title":"First","machineId":"one","sessionState":"active","endpoint":{"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"}},
+            {"sessionId":"b","title":"Second","machineId":"two","sessionState":"active","endpoint":{"serviceId":"00000000-0000-0000-0000-000000000002","endpointId":"claude-local"}}
         ]})).unwrap()),
         ..Default::default()
     });
@@ -440,7 +460,8 @@ async fn picker_accepts_partial_activity_after_the_gateway_deadline_and_stops_at
         .lock()
         .unwrap()
         .push_back(Some(vec![running(0), Activity::Unknown]));
-    let read = source.picker_activity(generation);
+    let requested = vec![source.listed("a").unwrap().0, source.listed("b").unwrap().0];
+    let read = source.picker_activity(generation, requested.clone());
     tokio::pin!(read);
     assert!(poll!(&mut read).is_pending());
     clock.advance(Duration::from_millis(5100));
@@ -456,7 +477,7 @@ async fn picker_accepts_partial_activity_after_the_gateway_deadline_and_stops_at
         marks[&backend.samples.lock().unwrap()[0][1]],
         TabMark::Unknown
     );
-    let stalled = source.picker_activity(generation);
+    let stalled = source.picker_activity(generation, requested);
     tokio::pin!(stalled);
     assert!(poll!(&mut stalled).is_pending());
     clock.advance(Duration::from_secs(7));

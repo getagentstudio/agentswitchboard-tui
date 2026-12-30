@@ -224,13 +224,18 @@ pub(super) fn install(
             && let Route::Session { id } = &*ui.route()
             && let Some(message) = sender.send_block(id.as_str())
         {
-            ui.toasts.error(message);
+            crate::toast_notices::show_error(&ui, message);
         }
         if key.matches("escape") && handle.state().end_prompt_wait(None) {
             if draft(&ui).is_some_and(|text| text.contains("[Image ") || text.contains("[PDF "))
                 || sender.file_line().is_some()
             {
-                ui.toasts.error(agstui_opencode_transport::UPLOAD_CANCELLED);
+                use opencode_tui_ui::toast::{ToastOptions, Variant};
+                crate::toast_notices::show_with_options(
+                    &ui,
+                    ToastOptions::new(Variant::Info, agstui_opencode_transport::UPLOAD_CANCELLED)
+                        .title("Cancelled"),
+                );
             }
             cx.prevent_default();
             cx.stop_propagation();
@@ -340,9 +345,7 @@ pub(super) fn paste_attachment(
     host: &dyn opencode_plugin::abi::Host,
     text: &str,
 ) -> opencode_plugin::abi::interact::Handled {
-    use opencode_plugin::abi::{
-        ComposerEdit, Route as HostRoute, Toast, Variant, interact::Handled,
-    };
+    use opencode_plugin::abi::{ComposerEdit, Route as HostRoute, interact::Handled};
     let route = host.route();
     let session = match &route {
         HostRoute::Session { id } => Some(id.as_str()),
@@ -401,7 +404,7 @@ pub(super) fn paste_attachment(
         refusal
     };
     if let Some(message) = refusal {
-        host.toast(Toast::new(Variant::Info, message));
+        crate::toast_notices::show_plugin_info(host, message);
         Handled::Consume
     } else {
         Handled::Pass

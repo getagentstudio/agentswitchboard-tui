@@ -20,6 +20,7 @@ fn launcher_grammar_requires_canonical_ids() {
         "00000000000070008000000000000001",
     ] {
         assert!(parse(["--session".into(), bad.into()].into_iter()).is_err());
+        assert!(parse([format!("-s={bad}").into()].into_iter()).is_err());
     }
     for bad in [
         "--extra-plugin",
@@ -37,6 +38,8 @@ fn session_v4_is_normalized_and_workspace_remains_v7() {
     let id = "00000000-0000-4000-8000-00000000000A";
     for input in [
         vec!["--session".into(), id.into()],
+        vec!["-s".into(), id.into()],
+        vec![format!("-s={id}").into()],
         vec![format!("--session={id}").into()],
     ] {
         let Invocation::Launch(options) = parse(input.into_iter()).unwrap() else {
@@ -75,4 +78,36 @@ fn session_names_are_not_flags_control_sequences_or_blank() {
         matches!(parse(["--session=Daily Lead".into()].into_iter()), Ok(Invocation::Lookup(_,query)) if query=="Daily Lead")
     );
     assert!(parse(["--session=Lead".into(), "--session=Another".into()].into_iter()).is_err());
+}
+
+#[test]
+fn short_session_names_share_the_long_session_slot() {
+    assert_eq!(
+        parse(["-s=会話=Team".into()].into_iter()),
+        Ok(Invocation::Lookup(
+            super::CliOptions::default(),
+            "会話=Team".into()
+        ))
+    );
+    for input in [vec!["-s", "Daily Lead"], vec!["-s=Daily Lead"]] {
+        assert_eq!(
+            parse(input.into_iter().map(Into::into)),
+            Ok(Invocation::Lookup(
+                super::CliOptions::default(),
+                "Daily Lead".into()
+            ))
+        );
+    }
+    for input in [
+        vec!["-s=Daily", "--session", "Another"],
+        vec!["--session=Daily", "-s=Another"],
+        vec!["-s", "-s"],
+        vec!["-s="],
+        vec!["-s"],
+    ] {
+        assert_eq!(
+            parse(input.into_iter().map(Into::into)),
+            Err(crate::StartupError::Arguments)
+        );
+    }
 }

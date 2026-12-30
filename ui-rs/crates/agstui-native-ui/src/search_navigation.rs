@@ -28,7 +28,7 @@ pub(super) fn jump(
             Some((target, hit)),
         );
     } else {
-        tui.toasts.error("This chat is no longer available.");
+        crate::toast_notices::show_error(tui, "This chat is no longer available.");
     }
 }
 pub(super) fn reload(
@@ -42,7 +42,7 @@ pub(super) fn reload(
         if transport.with_projection(|p| !p.revoked()) == Some(true) {
             show_loaded(tui, transport.clone(), target.clone(), None, handle);
         } else {
-            tui.toasts.error("Couldn’t reload this chat.");
+            crate::toast_notices::show_error(tui, "Couldn’t reload this chat.");
         }
         return;
     };
@@ -72,11 +72,13 @@ pub(super) fn reload(
                 Err(JumpRefusal::MovedOn) => {
                     if matches!(&*tui.route(), Route::Session{id} if id.as_str()==target.session_id)
                     {
-                        tui.toasts
-                            .error("That message couldn't be opened. Search again.");
+                        crate::toast_notices::show_error(
+                            &tui,
+                            "That message couldn't be opened. Search again.",
+                        );
                     }
                 }
-                Err(refusal) => tui.toasts.error(refusal.to_string()),
+                Err(refusal) => crate::toast_notices::show_error(&tui, refusal.to_string()),
             }
         },
     );
@@ -96,7 +98,7 @@ fn show_loaded(
         && transport.with_projection(|p| p.newer_trimmed()) == Some(true)
     {
         let Some(window) = transport.search_window_for_item(&target, item) else {
-            tui.toasts.error("That message is no longer available.");
+            crate::toast_notices::show_error(tui, "That message is no longer available.");
             return;
         };
         Some(window)
@@ -111,12 +113,12 @@ fn show_loaded(
             return;
         }
         if loaded.is_err() {
-            tui.toasts.error("Couldn’t load this chat.");
+            crate::toast_notices::show_error(&tui, "Couldn’t load this chat.");
             return;
         }
         let anchor = if let Some(item_id) = item_id {
             let Some(message) = transport.message_stable_id_for_item(&target, &item_id) else {
-                tui.toasts.error("That message is no longer available.");
+                crate::toast_notices::show_error(&tui, "That message is no longer available.");
                 return;
             };
             let Some(row) = tui.data.read(|state| {
@@ -126,7 +128,7 @@ fn show_loaded(
                     _ => RowKey::Message(key),
                 })
             }) else {
-                tui.toasts.error("That message is no longer available.");
+                crate::toast_notices::show_error(&tui, "That message is no longer available.");
                 return;
             };
             Some(ScrollAnchor {

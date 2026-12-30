@@ -23,6 +23,13 @@ async fn setup() -> (SwitchboardTransport, Arc<Backend>) {
     let (t, b) = setup_with_backend(backend());
     let t = t.with_attachment_digest(|_| "a".repeat(64));
     open(&t).await;
+    // The NotLoaded fixture warms its picker during open. Verify that one
+    // read separately so the upload assertions include every subsequent call.
+    let initial = std::mem::take(&mut *b.tools.lock().unwrap());
+    assert!(
+        matches!(initial.as_slice(), [ClientTool::SessionStartOptions { workspace_id, .. }] if workspace_id == ID),
+        "{initial:?}"
+    );
     (t, b)
 }
 fn file(name: &str, media: &str, size: usize) -> Value {
