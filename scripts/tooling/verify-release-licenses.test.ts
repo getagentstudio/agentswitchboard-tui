@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { dirname, join } from "node:path";
 import { stockDigest } from "./build-opentui-novideo";
 import { inventory, opencodeCommit } from "./generate-release-notices";
-import { checkAgentCollaborationGitDeps } from "./license-boundary-checks";
+import { checkAgentCollaborationGitDeps, reviewedCollaborationRevision as reviewedRevision } from "./license-boundary-checks";
 import {
   checkArchive,
   checkAppleSystemLibs,
@@ -171,7 +171,6 @@ for (const [file, literal] of [
 }
 
 const collaborationRepo = "https://github.com/agentswitchboard/agent-collaboration";
-const reviewedRevision = "a57f84a1a786bb4d6435e0c47300886de7616b3d";
 const otherRevision = "0".repeat(40);
 const reviewedSource = `git+${collaborationRepo}?rev=${reviewedRevision}#${reviewedRevision}`;
 const gatewayManifest = "crates/agentstudio-gateway/Cargo.toml";

@@ -428,6 +428,7 @@ async fn claude_usage_does_not_end_or_duplicate_a_streaming_answer() {
         "session.step.started",
         "session.text.started",
         "session.text.delta",
+        "model.updated",
         "session.text.delta",
         "session.text.ended",
         "session.step.ended",
@@ -469,6 +470,7 @@ async fn turn_usage_reaches_session_step_saved_answer_and_model_limit() {
         "body":{"kind":"assistant","group":{"id":"answer","order":"8"},"body":{"kind":"message","text":{"text":"done","cut":false}}}})).unwrap();
     observations.push(live_item(68, assistant));
     let (transport, mut events) = observe_loaded_page(vec![], observations).await;
+    next_frame(&mut events, "model.updated");
     for tag in [
         "session.step.started",
         "session.text.started",
@@ -570,4 +572,16 @@ async fn native_newer_cursor_at_a_search_cut_reattaches_to_the_latest_page() {
         assert!(data.state().message(&id, "saved:h:item:m520").is_some());
     };
     tokio::task::LocalSet::new().run_until(scenario).await;
+}
+
+#[path = "session_usage_test.rs"]
+mod session_usage;
+
+#[tokio::test]
+async fn session_context_and_cost_reach_answer_step_and_model_with_or_without_turn() {
+    for turn in [Some("measured"), None] {
+        for late in [false, true] {
+            session_usage::check_provider_report(turn, late).await;
+        }
+    }
 }

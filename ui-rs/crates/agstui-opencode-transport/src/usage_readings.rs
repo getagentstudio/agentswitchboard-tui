@@ -4,7 +4,7 @@ use agstui_projection::{ProjectedItem, SessionProjection};
 use std::collections::BTreeMap;
 use switchboard_session_payloads::{UsageAmount, UsageMetric, UsageReading, UsageScope};
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 pub(crate) struct Measurements {
     input: Option<f64>,
     output: Option<f64>,
@@ -49,6 +49,24 @@ impl Measurements {
     }
 
     pub fn tokens(&self) -> Option<TokenUsageInfo> {
+        // OpenCode sums categories for context. Carry a provider's single
+        // context count in input only when there is no breakdown to sum.
+        if [
+            self.input,
+            self.output,
+            self.reasoning,
+            self.read,
+            self.write,
+        ]
+        .iter()
+        .all(Option::is_none)
+        {
+            let (used, _) = self.context.filter(|(used, _)| *used > 0)?;
+            return Some(TokenUsageInfo {
+                input: serde_json::Number::from(used).as_f64()?,
+                ..Default::default()
+            });
+        }
         let mut tokens = TokenUsageInfo::default();
         if let Some(value) = self.input {
             tokens.input = value;
@@ -89,7 +107,8 @@ pub(crate) struct UsageWindow {
     pub totals: Measurements,
     turns: BTreeMap<String, Measurements>,
     owners: BTreeMap<String, String>,
-    pub latest_context: Option<(String, u64)>,
+    latest_assistant: Option<String>,
+    pub latest_context: Option<(Option<String>, u64)>,
 }
 
 impl UsageWindow {
@@ -117,34 +136,33 @@ impl UsageWindow {
                                 }
                             }
                         }
-                        if matches!(reading.metric, UsageMetric::ContextUsed)
-                            && let Some(turn) = turn_id
-                        {
+                        if matches!(reading.metric, UsageMetric::ContextUsed) {
                             window.latest_context = match &reading.amount {
                                 UsageAmount::Count {
                                     capacity: Some(cap),
                                     ..
-                                } if cap.get() > 0 => Some((turn.clone(), cap.get())),
+                                } if cap.get() > 0 => Some((turn_id.clone(), cap.get())),
                                 _ => None,
                             };
                         }
                     }
                 }
             }
-            if let Some(turn) = &message.turn_id
-                && message.items.iter().any(|item| {
-                    matches!(
-                        item,
-                        ProjectedItem::AssistantMessage { .. }
-                            | ProjectedItem::AssistantThinking { .. }
-                            | ProjectedItem::ToolCall(_)
-                            | ProjectedItem::Plan { .. }
-                    )
-                })
-            {
-                window
-                    .owners
-                    .insert(turn.clone(), message.stable_id.clone());
+            if message.items.iter().any(|item| {
+                matches!(
+                    item,
+                    ProjectedItem::AssistantMessage { .. }
+                        | ProjectedItem::AssistantThinking { .. }
+                        | ProjectedItem::ToolCall(_)
+                        | ProjectedItem::Plan { .. }
+                )
+            }) {
+                window.latest_assistant = Some(message.stable_id.clone());
+                if let Some(turn) = &message.turn_id {
+                    window
+                        .owners
+                        .insert(turn.clone(), message.stable_id.clone());
+                }
             }
         }
         window.aggregate();
@@ -167,9 +185,15 @@ impl UsageWindow {
         self.totals.cost = self.totals.cost.or_else(|| sum(|m| m.cost));
     }
     pub fn answer(&self, message: &agstui_projection::ProjectedMessage) -> Option<&Measurements> {
-        let turn = message.turn_id.as_ref()?;
-        (self.owners.get(turn)? == &message.stable_id)
-            .then(|| self.turns.get(turn))
-            .flatten()
+        let reported = |m: &Measurements| m.tokens().is_some() || m.cost.is_some();
+        if let Some(turn) = &message.turn_id
+            && self.owners.get(turn) == Some(&message.stable_id)
+            && let Some(measured) = self.turns.get(turn)
+            && reported(measured)
+        {
+            return Some(measured);
+        }
+        (self.latest_assistant.as_ref() == Some(&message.stable_id) && reported(&self.totals))
+            .then_some(&self.totals)
     }
 }

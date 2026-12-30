@@ -92,7 +92,7 @@ impl SwitchboardTransport {
         }
     }
 
-    fn finish_step(
+    pub(crate) fn finish_step(
         &self,
         session: &str,
         message: &ProjectedMessage,

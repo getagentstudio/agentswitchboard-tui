@@ -224,9 +224,10 @@ impl SwitchboardTransport {
         };
         let mut marks = HashMap::new();
         for batch in targets.chunks(MAX_ACTIVITY_TARGETS) {
+            // Allow the gateway to return partial results after its five-second deadline.
             let timeout = self
                 .clock
-                .sleep_until(self.clock.now().after(Duration::from_secs(5)));
+                .sleep_until(self.clock.now().after(Duration::from_secs(7)));
             let query = ActivityQuery {
                 targets: batch.to_vec(),
             };

@@ -161,9 +161,9 @@ impl Lists {
                 self.history_model(model.provider, &model.id, &model.name);
             }
             if let Some((turn, capacity)) = &labels.usage.latest_context {
-                let (provider, id) = labels
-                    .turns
-                    .get(turn)
+                let (provider, id) = turn
+                    .as_deref()
+                    .and_then(|id| labels.turns.get(id))
                     .and_then(Option::as_ref)
                     .map_or(("switchboard", "unreported"), |m| {
                         (m.provider, m.id.as_str())

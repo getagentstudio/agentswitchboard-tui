@@ -416,3 +416,49 @@ async fn picker_batches_remote_sessions_even_after_an_unavailable_batch() {
     assert!(calls[0].iter().all(|id| marks[id] == TabMark::Unknown));
     assert_eq!(marks[&calls[1][0]], TabMark::Running);
 }
+
+#[tokio::test]
+async fn picker_accepts_partial_activity_after_the_gateway_deadline_and_stops_at_seven_seconds() {
+    use agstui_driving_core::SessionListViewState;
+    let (mut source,backend)=setup_with_backend(Backend{
+        directory:Some(serde_json::from_value(serde_json::json!({"sessions":[
+            {"sessionId":"a","title":"First","machineId":"one","sessionState":"active","endpoint":{"serviceId":"one","endpointId":"codex-local"}},
+            {"sessionId":"b","title":"Second","machineId":"two","sessionState":"active","endpoint":{"serviceId":"two","endpointId":"claude-local"}}
+        ]})).unwrap()),
+        ..Default::default()
+    });
+    let clock = Arc::new(ManualLinkClock::new());
+    source.clock = clock.clone();
+    assert!(source.refresh_sessions().await);
+    let generation = match source.lock().core.session_list() {
+        SessionListViewState::Loaded { generation, .. } => *generation,
+        _ => panic!("missing directory"),
+    };
+    backend.block_activity.store(true, Ordering::SeqCst);
+    backend
+        .activity_answers
+        .lock()
+        .unwrap()
+        .push_back(Some(vec![running(0), Activity::Unknown]));
+    let read = source.picker_activity(generation);
+    tokio::pin!(read);
+    assert!(poll!(&mut read).is_pending());
+    clock.advance(Duration::from_millis(5100));
+    assert!(poll!(&mut read).is_pending());
+    backend.release_activity.notify_one();
+    let marks = read.await;
+    assert_eq!(marks.len(), 2);
+    assert_eq!(
+        marks[&backend.samples.lock().unwrap()[0][0]],
+        TabMark::Running
+    );
+    assert_eq!(
+        marks[&backend.samples.lock().unwrap()[0][1]],
+        TabMark::Unknown
+    );
+    let stalled = source.picker_activity(generation);
+    tokio::pin!(stalled);
+    assert!(poll!(&mut stalled).is_pending());
+    clock.advance(Duration::from_secs(7));
+    assert!(poll!(&mut stalled).is_ready());
+}
