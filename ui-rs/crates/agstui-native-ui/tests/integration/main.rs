@@ -250,15 +250,9 @@ mod native_shell {
             std::rc::Weak::<opencode_tui::Tui>::new(),
         ));
         let current = mounted.clone();
-        let mut hit_anchor = None;
+        let mut route_before_jump = None;
         let mut phase = 0;
         app.on_headless_frame(move |cx, frame| {
-            // After layout OpenCode saves the first visible row, which may
-            // precede the hit. Capture the requested anchor during the remount.
-            if phase == 10 && hit_anchor.is_none() {
-                let tui = current.borrow().upgrade().unwrap();
-                hit_anchor = tui.tabs.scroll_anchor(&tui, relay_server::SESSION);
-            }
             let screen = (0..frame.height)
                 .map(|y| frame.row(y))
                 .collect::<Vec<_>>()
@@ -330,11 +324,28 @@ mod native_shell {
                     assert!(!screen.contains("bytes"));
                     &["enter"]
                 }
-                (false, 9) if screen.contains("match in history") => &["enter"],
-                (false, 10) if screen.contains("Earlier passage 120") => {
-                    let anchor = hit_anchor.as_ref().expect("missing search anchor");
-                    assert_eq!(anchor.message, "saved:book:item:m120");
-                    assert_eq!(anchor.screen_y, 2.0);
+                (false, 9) if screen.contains("match in history") => {
+                    route_before_jump = Some(current.borrow().upgrade().unwrap().route());
+                    &["enter"]
+                }
+                (false, 10) => {
+                    let tui = current.borrow().upgrade().unwrap();
+                    // Even a same-session remount replaces the route. Check its request
+                    // once, before layout saves the first visible row over the hit.
+                    if let Some(previous) = &route_before_jump
+                        && !Rc::ptr_eq(previous, &tui.route())
+                    {
+                        let anchor = tui
+                            .tabs
+                            .scroll_anchor(&tui, relay_server::SESSION)
+                            .expect("missing search anchor at remount");
+                        assert_eq!(anchor.message, "saved:book:item:m120");
+                        assert_eq!(anchor.screen_y, 2.0);
+                        route_before_jump = None;
+                    }
+                    if route_before_jump.is_some() || !screen.contains("Earlier passage 120") {
+                        return;
+                    }
                     assert!(!screen.contains("History row 150"));
                     &["tap:Jump to latest"]
                 }
