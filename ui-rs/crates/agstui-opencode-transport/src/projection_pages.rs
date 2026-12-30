@@ -30,6 +30,22 @@ pub(crate) fn decode_path_segment(segment: &str) -> Option<String> {
 }
 
 impl SwitchboardTransport {
+    /// Claim the one post-layout scroll for this focused attachment.
+    pub fn take_tail_reattached(&self, session_id: &str) -> bool {
+        let mut state = self.lock();
+        let Screen {
+            focused,
+            attachment,
+            ..
+        } = &mut *state;
+        attachment.as_mut().is_some_and(|a| {
+            a.target.session_id == session_id
+                && focused.as_ref() == Some(&a.target)
+                && !a.projection.newer_trimmed()
+                && std::mem::take(&mut a.reattached_tail)
+        })
+    }
+
     pub(crate) fn detach_locked(&self, state: &mut Screen) {
         state.store_lagged = false;
         state.selection.admission_alias = None;
@@ -356,6 +372,15 @@ impl PageJob {
             };
             let blocked_changed = was_blocked || a.projection.newest_too_large();
             let newer_trimmed = a.projection.newer_trimmed();
+            if matches!(self.goal, PageGoal::Newest)
+                && pending.ticket.selector_kind == PageSelectorKind::Newest
+                && matches!(next, Ok(PageStep::Ready(_)))
+                && was_trimmed
+                && !newer_trimmed
+                && !a.projection.newest_too_large()
+            {
+                a.reattached_tail = true;
+            }
             let restart_follow = needed_fresh_cut && !a.projection.needs_fresh_cut();
             if can_follow
                 && live
