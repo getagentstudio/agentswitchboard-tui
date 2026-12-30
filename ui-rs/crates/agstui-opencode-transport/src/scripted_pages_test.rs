@@ -30,6 +30,7 @@ pub struct ReadCounts {
 }
 
 struct Book {
+    identity: Value,
     newest: u64,
     revisions: BTreeMap<u64, u64>,
     event: u64,
@@ -79,6 +80,7 @@ impl ScriptedPages {
     pub fn new(newest: u64, unloaded_bound: usize) -> Self {
         Self {
             book: Mutex::new(Book {
+                identity: json!({"kind":"savedHistory","historyId":"h"}),
                 newest,
                 revisions: BTreeMap::new(),
                 event: 1000,
@@ -135,6 +137,14 @@ impl ScriptedPages {
 
     pub fn restart_next_older_read(&self, reason: StartAgainReason) {
         self.book().restart = Some(reason);
+    }
+
+    pub fn replace_history(&self, identity: Value, newest: u64) {
+        let mut book = self.book();
+        book.identity = identity;
+        book.newest = newest;
+        book.pin = None;
+        book.revisions.clear();
     }
 
     /// The gateway let its copy of the session go, and the pin with it.
@@ -261,8 +271,10 @@ impl Book {
                 json!({"kind":"exhausted"})
             }
         };
+        let mut position = self.identity.clone();
+        position["event"] = json!(pin.as_of.to_string());
         json!({"kind":"ok","page":{
-            "pinId":pin.id, "asOf":{"kind":"savedHistory","historyId":"h","event":pin.as_of.to_string()},
+            "pinId":pin.id, "asOf":position,
             "messages":messages, "older":edge(first > 1, first), "newer":edge(last < newest, last)
         }})
     }

@@ -225,8 +225,11 @@ impl SwitchboardTransport {
             };
             (
                 target.clone(),
-                (state.selection.current.is_none() && state.selection.listed_codex(target))
-                    .then(|| state.selection.codex_probe.clone()),
+                // The page and editor share the first probe, including a confirmed
+                // driving block. A failed read must not swallow a picker retry.
+                (state.selection.awaiting_codex(target)
+                    || state.selection.send_block(target).is_some())
+                .then(|| state.selection.codex_probe.clone()),
             )
         };
         if let Some(probe) = probe {

@@ -30,102 +30,115 @@ const MORE: Event = Event::PagePublished {
 };
 
 #[test]
-fn restart_at_the_eighth_read_can_satisfy_but_never_grants_a_ninth() {
-    for (reason, _) in REASONS {
-        let mut state = State::default();
-        assert_eq!(state.advance(OLDER), Some(Effect::SendOlder));
-        for _ in 1..8 {
-            assert_eq!(state.advance(MORE), Some(Effect::SendOlder));
-        }
-        assert_eq!(
-            state.advance(Event::StartAgain(reason)),
-            Some(Effect::SendNewest)
-        );
-        assert_eq!(state, State::ResyncingFreshCut { older_reads: 8 });
-        let mut recovered = state;
-        assert_eq!(
-            recovered.advance(Event::PagePublished {
-                satisfied: true,
-                exhausted: true,
-                blocked_too_large: false,
-            }),
-            Some(Effect::RespondReady)
-        );
-        assert_eq!(recovered, State::Exhausted);
-        assert_eq!(
-            recovered.advance(OLDER),
-            Some(Effect::RespondEmptyExhausted)
-        );
-        for event in [MORE, Event::StartAgain(reason)] {
-            let mut refused = state;
-            assert_eq!(
-                refused.advance(event),
-                Some(Effect::RespondFailure(Failure::ResyncExhausted))
-            );
-            assert_eq!(refused, State::Failed(Failure::ResyncExhausted));
-        }
-    }
-}
-
-#[test]
-fn each_restart_spends_one_cut_and_preserves_the_remaining_reads() {
-    for (reason, _) in REASONS {
-        for restart_at in [1, 7, 8] {
-            let mut job = State::Idle;
-            let mut sends = vec![job.advance(OLDER)];
-            for read in 1..=8 {
-                if read == restart_at {
-                    sends.push(job.advance(Event::StartAgain(reason)));
-                    assert_eq!(job, State::ResyncingFreshCut { older_reads: read });
-                }
-                if read < 8 {
-                    sends.push(job.advance(MORE));
-                }
-            }
-            assert_eq!(
-                sends
-                    .iter()
-                    .filter(|&&effect| effect == Some(Effect::SendOlder))
-                    .count(),
-                8
-            );
-            assert_eq!(
-                sends
-                    .iter()
-                    .filter(|&&effect| effect == Some(Effect::SendNewest))
-                    .count(),
-                1
-            );
-            let mut satisfied = job;
-            check_step(
-                &mut satisfied,
-                Event::PagePublished {
-                    satisfied: true,
-                    exhausted: false,
-                    blocked_too_large: false,
-                },
-                State::Idle,
-                Effect::RespondReady,
-            );
-            check_failure(&mut job, MORE, Failure::ResyncExhausted);
-        }
-        let mut job = State::Idle;
+fn missed_messages_need_a_fresh_cut_even_when_the_older_edge_is_blocked() {
+    for mut job in [State::Idle, State::BlockedTooLarge] {
         check_step(
             &mut job,
             Event::RequestOlder {
                 needs_fresh_cut: true,
                 exhausted: false,
-                blocked_too_large: false,
+                blocked_too_large: true,
             },
             State::ResyncingFreshCut { older_reads: 0 },
             Effect::SendNewest,
         );
-        check_failure(
-            &mut job,
-            Event::StartAgain(reason),
-            Failure::ResyncExhausted,
-        );
     }
+}
+
+fn identity_change(reason: Reason) -> bool {
+    matches!(reason, Reason::HistoryReplaced | Reason::RunRestarted)
+}
+
+#[test]
+fn a_restart_preserves_the_read_budget_only_for_a_continuous_boundary() {
+    for (reason, _) in REASONS {
+        let restart = Event::StartAgain(reason);
+        for read in [1, 7, 8] {
+            let mut job = State::Idle;
+            let mut sends = vec![job.advance(OLDER)];
+            for _ in 1..read {
+                sends.push(job.advance(MORE));
+            }
+            if identity_change(reason) {
+                assert_eq!(sends, vec![Some(Effect::SendOlder); usize::from(read)]);
+                check_step(
+                    &mut job,
+                    restart,
+                    State::ReplacingHistory { older_reads: read },
+                    Effect::SendReplacementNewest,
+                );
+                for reply in [MORE, FINAL_PAGE, restart, Event::ReplacementPublished] {
+                    let mut replacing = job;
+                    check_replacement(&mut replacing, reply);
+                }
+                let expired = Event::StartAgain(Reason::PinExpired);
+                check_failure(&mut job, expired, Failure::ResyncExhausted);
+                continue;
+            }
+            sends.push(job.advance(restart));
+            assert_eq!(job, State::ResyncingFreshCut { older_reads: read });
+            for _ in read..8 {
+                sends.push(job.advance(MORE));
+            }
+            let mut expected = vec![Some(Effect::SendOlder); 8];
+            expected.insert(usize::from(read), Some(Effect::SendNewest));
+            assert_eq!(sends, expected);
+            let mut satisfied = job;
+            let mut ready = job;
+            check_step(&mut ready, READY_PAGE, State::Idle, Effect::RespondReady);
+            check_step(
+                &mut satisfied,
+                FINAL_PAGE,
+                State::Exhausted,
+                Effect::RespondReady,
+            );
+            check_step(
+                &mut satisfied,
+                OLDER,
+                State::Exhausted,
+                Effect::RespondEmptyExhausted,
+            );
+            for event in [MORE, restart] {
+                let mut refused = job;
+                check_failure(&mut refused, event, Failure::ResyncExhausted);
+            }
+        }
+        let mut job = State::Idle;
+        check_step(
+            &mut job,
+            fresh_request(false),
+            State::ResyncingFreshCut { older_reads: 0 },
+            Effect::SendNewest,
+        );
+        if identity_change(reason) {
+            check_replacement(&mut job, restart);
+        } else {
+            check_failure(&mut job, restart, Failure::ResyncExhausted);
+        }
+    }
+}
+
+const READY_PAGE: Event = Event::PagePublished {
+    satisfied: true,
+    exhausted: false,
+    blocked_too_large: false,
+};
+const FINAL_PAGE: Event = Event::PagePublished {
+    satisfied: true,
+    exhausted: true,
+    blocked_too_large: false,
+};
+
+fn fresh_request(blocked_too_large: bool) -> Event {
+    Event::RequestOlder {
+        needs_fresh_cut: true,
+        exhausted: false,
+        blocked_too_large,
+    }
+}
+
+fn check_replacement(job: &mut State, event: Event) {
+    check_step(job, event, State::Idle, Effect::RespondReplacement);
 }
 
 fn check_step(state: &mut State, event: Event, next: State, effect: Effect) {
@@ -166,6 +179,15 @@ fn generated_jobs_keep_one_cut_and_eight_older_reads_across_recovery() {
         "invalid",
         "reset",
         "needs fresh cut",
+        "blocked fresh cut",
+        "replacement on newest",
+        "replacement on fresh cut",
+        "replacement published",
+        "replacement supersedes boundary",
+        "identity change after cut",
+        "identity change after older",
+        "identity change during replacement",
+        "continuous restart during replacement",
         "overlap refused",
         "stale reply",
     ]);
@@ -196,18 +218,19 @@ fn generated_jobs_keep_one_cut_and_eight_older_reads_across_recovery() {
                 (1, false)
             }
             _ => {
-                let request = Event::RequestOlder {
-                    needs_fresh_cut: true,
-                    exhausted: false,
-                    blocked_too_large: false,
-                };
+                let blocked_too_large = case.draw(gs::booleans());
+                let request = fresh_request(blocked_too_large);
                 check_step(
                     &mut state,
                     request,
                     State::ResyncingFreshCut { older_reads: 0 },
                     Effect::SendNewest,
                 );
-                reach.mark("needs fresh cut");
+                reach.mark(if blocked_too_large {
+                    "blocked fresh cut"
+                } else {
+                    "needs fresh cut"
+                });
                 (0, true)
             }
         };
@@ -231,6 +254,55 @@ fn generated_jobs_keep_one_cut_and_eight_older_reads_across_recovery() {
                 let (reason, label) =
                     REASONS[case.draw(gs::integers::<usize>().max_value(REASONS.len() - 1))];
                 let event = Event::StartAgain(reason);
+                if identity_change(reason) {
+                    if cut {
+                        let after_older = matches!(state, State::FetchingOlder { .. });
+                        check_step(&mut state, event, State::Idle, Effect::RespondReplacement);
+                        reach.mark(if after_older {
+                            "identity change after older"
+                        } else {
+                            "identity change after cut"
+                        });
+                    } else {
+                        check_step(
+                            &mut state,
+                            event,
+                            State::ReplacingHistory { older_reads: reads },
+                            Effect::SendReplacementNewest,
+                        );
+                        reach.mark(label);
+                        let reply = case.draw(gs::integers::<u8>().max_value(9));
+                        match reply {
+                            0 => {
+                                let (next, _) = REASONS[case
+                                    .draw(gs::integers::<usize>().max_value(REASONS.len() - 1))];
+                                let retry = Event::StartAgain(next);
+                                if identity_change(next) {
+                                    check_replacement(&mut state, retry);
+                                    reach.mark("identity change during replacement");
+                                } else {
+                                    check_failure(&mut state, retry, Failure::ResyncExhausted);
+                                    reach.mark("continuous restart during replacement");
+                                }
+                            }
+                            1 => {
+                                check_replacement(&mut state, Event::ReplacementPublished);
+                                reach.mark("replacement published");
+                            }
+                            2..=4 => {
+                                let page = Event::PagePublished {
+                                    satisfied: case.draw(gs::booleans()),
+                                    exhausted: case.draw(gs::booleans()),
+                                    blocked_too_large: case.draw(gs::booleans()),
+                                };
+                                check_replacement(&mut state, page);
+                                reach.mark("replacement supersedes boundary");
+                            }
+                            _ => check_ending(&mut state, reply - 2, &mut reach),
+                        }
+                    }
+                    break;
+                }
                 if cut {
                     let after_older = matches!(state, State::FetchingOlder { .. });
                     check_failure(&mut state, event, Failure::ResyncExhausted);
@@ -254,6 +326,21 @@ fn generated_jobs_keep_one_cut_and_eight_older_reads_across_recovery() {
                     "older restart"
                 });
                 cut = true;
+            } else if !matches!(state, State::FetchingOlder { .. })
+                && case.draw(gs::integers::<u8>().max_value(5)) == 0
+            {
+                check_step(
+                    &mut state,
+                    Event::ReplacementPublished,
+                    State::Idle,
+                    Effect::RespondReplacement,
+                );
+                reach.mark(if cut {
+                    "replacement on fresh cut"
+                } else {
+                    "replacement on newest"
+                });
+                break;
             } else if step == finish {
                 let outcome = case.draw(gs::integers::<u8>().max_value(7));
                 check_ending(&mut state, outcome, &mut reach);
@@ -300,37 +387,29 @@ fn generated_jobs_keep_one_cut_and_eight_older_reads_across_recovery() {
 
 fn check_ending(state: &mut State, outcome: u8, reach: &mut ReachTracker) {
     let label = match outcome {
-        0..=2 => {
-            let published = Event::PagePublished {
-                satisfied: outcome != 2,
-                exhausted: outcome != 0,
+        0 => {
+            check_step(state, READY_PAGE, State::Idle, Effect::RespondReady);
+            "ready"
+        }
+        1 => {
+            check_step(state, FINAL_PAGE, State::Exhausted, Effect::RespondReady);
+            "final rows"
+        }
+        2 => {
+            let empty = Event::PagePublished {
+                satisfied: false,
+                exhausted: true,
                 blocked_too_large: false,
             };
-            match outcome {
-                0 => {
-                    check_step(state, published, State::Idle, Effect::RespondReady);
-                    "ready"
-                }
-                1 => {
-                    check_step(state, published, State::Exhausted, Effect::RespondReady);
-                    "final rows"
-                }
-                _ => {
-                    check_step(
-                        state,
-                        published,
-                        State::Exhausted,
-                        Effect::RespondEmptyExhausted,
-                    );
-                    check_step(
-                        state,
-                        OLDER,
-                        State::Exhausted,
-                        Effect::RespondEmptyExhausted,
-                    );
-                    "exhausted"
-                }
+            for event in [empty, OLDER] {
+                check_step(
+                    state,
+                    event,
+                    State::Exhausted,
+                    Effect::RespondEmptyExhausted,
+                );
             }
+            "exhausted"
         }
         3 => {
             let is_newest = !matches!(state, State::FetchingOlder { .. });
@@ -390,6 +469,7 @@ fn state_samples() -> Vec<State> {
     // Public payloads can also be constructed outside a reachable history.
     for older_reads in 0..=u8::MAX {
         states.push(State::ResyncingFreshCut { older_reads });
+        states.push(State::ReplacingHistory { older_reads });
         for resync_taken in [false, true] {
             states.push(State::FetchingOlder {
                 older_reads,
@@ -403,6 +483,7 @@ fn state_samples() -> Vec<State> {
 fn events() -> Vec<Event> {
     let mut events = vec![
         Event::RequestNewest,
+        Event::ReplacementPublished,
         Event::Reset,
         Event::Superseded,
         Event::TransportFailed,
@@ -443,7 +524,10 @@ fn every_declared_transition_and_every_out_of_order_refusal() {
     for (state, event) in cases {
         let reading = matches!(
             state,
-            State::FetchingNewest | State::FetchingOlder { .. } | State::ResyncingFreshCut { .. }
+            State::FetchingNewest
+                | State::FetchingOlder { .. }
+                | State::ResyncingFreshCut { .. }
+                | State::ReplacingHistory { .. }
         );
         let starting = matches!(event, Event::RequestNewest | Event::RequestOlder { .. });
         let result = TranscriptPaging::transition(&state, event);
@@ -452,7 +536,10 @@ fn every_declared_transition_and_every_out_of_order_refusal() {
             assert_eq!(result, Ok((State::Idle, vec![])));
             assert_eq!(job.advance(event), None);
             assert_eq!(job, State::Idle);
-        } else if starting == reading {
+        } else if starting == reading
+            || (event == Event::ReplacementPublished
+                && matches!(state, State::FetchingOlder { .. }))
+        {
             assert_eq!(
                 result,
                 Err(TransitionError::NotAllowed {
@@ -470,6 +557,14 @@ fn every_declared_transition_and_every_out_of_order_refusal() {
             assert_eq!(effects.len(), 1);
             assert_eq!(job.advance(event), Some(effects[0]));
             assert_eq!(job, next);
+            if event == Event::ReplacementPublished
+                || (matches!(state, State::ReplacingHistory { .. })
+                    && matches!(event, Event::PagePublished { .. }))
+            {
+                assert_eq!(effects[0], Effect::RespondReplacement);
+                assert_eq!(job, State::Idle);
+                continue;
+            }
             if let Event::PagePublished {
                 satisfied,
                 exhausted,

@@ -326,6 +326,15 @@ impl SwitchboardTransport {
                 if picked.is_some_and(|label| label != requested.agent) {
                     return Err(denied(&words::setting(SettingReason::NotOffered, "")));
                 }
+                // A restored footer has no live mode. Its display-only agent
+                // echo must not select a mode or block a real model pick.
+                if picked.is_none()
+                    && screen.selection.stale_report()
+                    && screen.selection.last_known.contains_key(&target)
+                    && requested.agent == program(caps.agent_program).1
+                {
+                    return Ok(unchanged());
+                }
                 if !unknown || picked.is_some() {
                     resolve(&requested.agent)?;
                 }

@@ -47,6 +47,29 @@ impl PageJob {
         Self::new(PageGoal::MissedMessages)
     }
 
+    pub(crate) fn replacing_history(&self) -> bool {
+        matches!(self.paging, Paging::ReplacingHistory { .. })
+    }
+
+    pub(crate) fn replacement_published(
+        &mut self,
+        a: &mut Attachment,
+        ticket: &PageTicket,
+    ) -> Result<PageStep, Response> {
+        // Only the new head's pin survives. An old boundary has no meaning
+        // here, even if the new history happens to reuse the same numbers.
+        a.cursors.clear();
+        a.forget_first_page();
+        a.record_older_edge(ticket);
+        a.started_live_messages.clear();
+        let rows = if matches!(self.goal, PageGoal::Newest) {
+            a.rows(|_, _| true)
+        } else {
+            Vec::new()
+        };
+        self.perform(a, Event::ReplacementPublished, rows)
+    }
+
     pub(crate) fn answer_edge(
         &mut self,
         a: &mut Attachment,
@@ -179,6 +202,23 @@ impl PageJob {
     ) -> Result<PageStep, Response> {
         let request = match self.paging.advance(event) {
             Some(Effect::SendNewest) => a.projection.refresh_newest(),
+            Some(Effect::SendReplacementNewest) => {
+                a.cursors.clear();
+                a.forget_first_page();
+                a.projection.refresh_newest()
+            }
+            Some(Effect::RespondReplacement) => {
+                a.replace_history = true;
+                if matches!(event, Event::StartAgain(_)) {
+                    // A second restart spent this job's one fresh read.
+                    a.cursors.clear();
+                    a.forget_first_page();
+                }
+                return Ok(PageStep::Ready(match self.goal {
+                    PageGoal::Newest => a.page_response(rows, None),
+                    PageGoal::Before { .. } | PageGoal::MissedMessages => a.live_tail_page(),
+                }));
+            }
             Some(Effect::SendOlder) => {
                 let Some(request) = a.projection.request_older() else {
                     return Err(self.failed(if a.projection.in_flight().is_some() {

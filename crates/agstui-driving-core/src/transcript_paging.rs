@@ -21,6 +21,9 @@ pub enum TranscriptPagingState {
     ResyncingFreshCut {
         older_reads: u8,
     },
+    ReplacingHistory {
+        older_reads: u8,
+    },
     Exhausted,
     BlockedTooLarge,
     Failed(PagingFailure),
@@ -40,6 +43,7 @@ pub enum TranscriptPagingEvent {
         blocked_too_large: bool,
     },
     StartAgain(StartAgainReason),
+    ReplacementPublished,
     MessageTooLarge {
         is_newest: bool,
     },
@@ -52,7 +56,9 @@ pub enum TranscriptPagingEvent {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TranscriptPagingEffect {
     SendNewest,
+    SendReplacementNewest,
     SendOlder,
+    RespondReplacement,
     RespondReady,
     RespondEmptyExhausted,
     RespondFailure(PagingFailure),
@@ -79,6 +85,7 @@ impl StateTag for State {
             Self::FetchingNewest => "newest",
             Self::FetchingOlder { .. } => "older",
             Self::ResyncingFreshCut { .. } => "fresh",
+            Self::ReplacingHistory { .. } => "replacing",
             Self::Exhausted => "exhausted",
             Self::BlockedTooLarge => "blocked",
             Self::Failed(_) => "failed",
@@ -97,7 +104,9 @@ impl EventTag for Event {
             Self::RequestNewest => "request_newest",
             Self::RequestOlder { .. } => "request_older",
             Self::PagePublished { .. } => "published",
+            Self::StartAgain(reason) if replaces_history(*reason) => "identity_changed",
             Self::StartAgain(_) => "start_again",
+            Self::ReplacementPublished => "replacement_published",
             Self::MessageTooLarge { .. } => "too_large",
             Self::Superseded => "superseded",
             Self::TransportFailed => "transport_failed",
@@ -158,6 +167,16 @@ fn fresh_cut(older_reads: u8) -> (State, Effect) {
     (State::ResyncingFreshCut { older_reads }, Effect::SendNewest)
 }
 
+fn replaces_history(reason: StartAgainReason) -> bool {
+    match reason {
+        StartAgainReason::HistoryReplaced | StartAgainReason::RunRestarted => true,
+        StartAgainReason::PinExpired
+        | StartAgainReason::RangeDirty
+        | StartAgainReason::AttachmentChanged
+        | StartAgainReason::PositionUnknown => false,
+    }
+}
+
 const fn edge(from: &'static str, event: &'static str, to: &'static str) -> Transition {
     Transition {
         from,
@@ -176,7 +195,7 @@ impl StateMachine for TranscriptPaging {
     fn transition(state: &State, event: Event) -> StateMachineResult<Self> {
         use State::{
             BlockedTooLarge, Exhausted, Failed, FetchingNewest, FetchingOlder, Idle,
-            ResyncingFreshCut,
+            ReplacingHistory, ResyncingFreshCut,
         };
         let refused = || TransitionError::NotAllowed {
             state: state.state_tag(),
@@ -188,7 +207,9 @@ impl StateMachine for TranscriptPaging {
                 older_reads,
                 resync_taken,
             } => (older_reads, resync_taken),
-            ResyncingFreshCut { older_reads } => (older_reads, true),
+            ResyncingFreshCut { older_reads } | ReplacingHistory { older_reads } => {
+                (older_reads, true)
+            }
             Idle | Exhausted | BlockedTooLarge | Failed(_) => {
                 let (next, effect) = match event {
                     Event::Reset => return Ok((Idle, vec![])),
@@ -200,15 +221,16 @@ impl StateMachine for TranscriptPaging {
                     } => {
                         if *state == Exhausted || exhausted {
                             EMPTY
-                        } else if *state == BlockedTooLarge || blocked_too_large {
-                            BLOCKED
                         } else if needs_fresh_cut {
                             fresh_cut(0)
+                        } else if *state == BlockedTooLarge || blocked_too_large {
+                            BLOCKED
                         } else {
                             older_read(0, false)
                         }
                     }
                     Event::StartAgain(_)
+                    | Event::ReplacementPublished
                     | Event::PagePublished { .. }
                     | Event::Superseded
                     | Event::MessageTooLarge { .. }
@@ -222,8 +244,26 @@ impl StateMachine for TranscriptPaging {
         let (next, effect) = match event {
             Event::Reset => return Ok((Idle, vec![])),
             Event::RequestNewest | Event::RequestOlder { .. } => return Err(refused()),
+            Event::StartAgain(reason) if replaces_history(reason) => {
+                // An old boundary cannot be answered even if the new positions overlap.
+                if resync_taken {
+                    (Idle, Effect::RespondReplacement)
+                } else {
+                    (
+                        ReplacingHistory { older_reads },
+                        Effect::SendReplacementNewest,
+                    )
+                }
+            }
             Event::StartAgain(_) if resync_taken => failure(PagingFailure::ResyncExhausted),
             Event::StartAgain(_) => fresh_cut(older_reads),
+            Event::ReplacementPublished if matches!(state, FetchingOlder { .. }) => {
+                return Err(refused());
+            }
+            Event::ReplacementPublished => (Idle, Effect::RespondReplacement),
+            Event::PagePublished { .. } if matches!(state, ReplacingHistory { .. }) => {
+                (Idle, Effect::RespondReplacement)
+            }
             Event::PagePublished {
                 satisfied,
                 exhausted,
@@ -272,6 +312,7 @@ impl StateMachine for TranscriptPaging {
             edge("blocked", "reset", "idle"),
             edge("blocked", "request_newest", "newest"),
             edge("blocked", "request_older", "blocked"),
+            edge("blocked", "request_older", "fresh"),
             edge("blocked", "request_older", "exhausted"),
             edge("exhausted", "reset", "idle"),
             edge("exhausted", "request_newest", "newest"),
@@ -282,6 +323,8 @@ impl StateMachine for TranscriptPaging {
             edge("newest", "published", "exhausted"),
             edge("newest", "published", "blocked"),
             edge("newest", "start_again", "fresh"),
+            edge("newest", "identity_changed", "replacing"),
+            edge("newest", "replacement_published", "idle"),
             edge("newest", "too_large", "blocked"),
             edge("newest", "superseded", "failed"),
             edge("newest", "transport_failed", "failed"),
@@ -294,6 +337,8 @@ impl StateMachine for TranscriptPaging {
             edge("older", "published", "failed"),
             edge("older", "start_again", "fresh"),
             edge("older", "start_again", "failed"),
+            edge("older", "identity_changed", "replacing"),
+            edge("older", "identity_changed", "idle"),
             edge("older", "too_large", "blocked"),
             edge("older", "superseded", "failed"),
             edge("older", "transport_failed", "failed"),
@@ -305,10 +350,21 @@ impl StateMachine for TranscriptPaging {
             edge("fresh", "published", "blocked"),
             edge("fresh", "published", "failed"),
             edge("fresh", "start_again", "failed"),
+            edge("fresh", "identity_changed", "idle"),
+            edge("fresh", "replacement_published", "idle"),
             edge("fresh", "too_large", "blocked"),
             edge("fresh", "superseded", "failed"),
             edge("fresh", "transport_failed", "failed"),
             edge("fresh", "invalid", "failed"),
+            edge("replacing", "reset", "idle"),
+            edge("replacing", "published", "idle"),
+            edge("replacing", "replacement_published", "idle"),
+            edge("replacing", "identity_changed", "idle"),
+            edge("replacing", "start_again", "failed"),
+            edge("replacing", "too_large", "blocked"),
+            edge("replacing", "superseded", "failed"),
+            edge("replacing", "transport_failed", "failed"),
+            edge("replacing", "invalid", "failed"),
         ];
         TRANSITIONS
     }

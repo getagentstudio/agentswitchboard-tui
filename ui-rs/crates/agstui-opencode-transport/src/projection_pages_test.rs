@@ -339,13 +339,11 @@ async fn a_boundary_refused_twice_is_returned_with_its_reason_and_can_be_asked_a
 }
 
 #[tokio::test]
-async fn each_restart_reason_recovers_at_the_same_boundary_in_the_store() {
+async fn continuous_restarts_recover_at_the_same_boundary_in_the_store() {
     use agentstudio_gateway_contract::session_read_wire::StartAgainReason as Reason;
     for reason in [
         Reason::PinExpired,
         Reason::RangeDirty,
-        Reason::RunRestarted,
-        Reason::HistoryReplaced,
         Reason::AttachmentChanged,
         Reason::PositionUnknown,
     ] {
@@ -357,6 +355,83 @@ async fn each_restart_reason_recovers_at_the_same_boundary_in_the_store() {
             assert_eq!(reader.counts().answered, 4, "{reason:?}");
             assert_eq!(reader.shown(), (1..=100).collect::<Vec<_>>());
             assert!(!reader.data().state().has_more_messages(&reader.id));
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn replacement_during_scroll_never_prepends_from_the_new_transcript() {
+    use agentstudio_gateway_contract::session_read_wire::StartAgainReason as Reason;
+    use serde_json::json;
+    for (reason, run) in [
+        (Reason::HistoryReplaced, false),
+        (Reason::RunRestarted, true),
+        (Reason::PinExpired, false),
+        (Reason::RangeDirty, true),
+    ] {
+        local(async {
+            let identity = |id| {
+                if run {
+                    json!({"kind":"inMemoryRun","routerRunId":id})
+                } else {
+                    json!({"kind":"savedHistory","historyId":id})
+                }
+            };
+            let mut reader = Reader::new(100, 64, 60);
+            reader.pages().replace_history(identity("h1"), 100);
+            assert!(reader.transport.refresh_sessions().await);
+            reader.bridge.open(reader.id.clone()).await.unwrap();
+            let messages = |reader: &Reader| {
+                reader.data().read(|state| {
+                    state
+                        .messages(&reader.id)
+                        .iter()
+                        .filter(|row| row.tag() != "idle")
+                        .map(|row| row.id().to_owned())
+                        .collect::<Vec<_>>()
+                })
+            };
+            let prefix = if run { "run" } else { "saved" };
+            let before = messages(&reader);
+            assert_eq!(before.len(), 60);
+            assert!(
+                before
+                    .iter()
+                    .all(|id| id.starts_with(&format!("{prefix}:h1:")))
+            );
+            reader.pages().restart_next_older_read(reason);
+            reader.pages().replace_history(identity("h2"), 50);
+            reader.older().await.unwrap();
+            assert_eq!(
+                messages(&reader),
+                before,
+                "{reason:?} spliced a replacement"
+            );
+            assert!(
+                reader
+                    .transport
+                    .take_history_replacement(reader.id.as_str())
+            );
+            reader.data().evict_session(&reader.id);
+            reader.data().message_sync(&reader.id).await.unwrap();
+            reader.apply_events();
+            assert_eq!(
+                messages(&reader),
+                (1..=50)
+                    .map(|n| format!("{prefix}:h2:group:g{n}"))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                reader.counts().answered,
+                3,
+                "reload should use the installed head"
+            );
+            assert!(
+                !reader
+                    .transport
+                    .take_history_replacement(reader.id.as_str())
+            );
         })
         .await;
     }
@@ -398,8 +473,18 @@ async fn queued_head_read_cannot_follow_a_detach_to_the_same_session() {
 }
 
 #[tokio::test]
+async fn queued_scroll_during_replacement_ends_without_a_stale_cursor_error() {
+    concurrent_scrolls(true).await;
+}
+
+#[tokio::test]
 async fn simultaneous_scrolls_share_the_published_boundary() {
+    concurrent_scrolls(false).await;
+}
+
+async fn concurrent_scrolls(replaced: bool) {
     use crate::opencode_transport::tests::get;
+    use agentstudio_gateway_contract::session_read_wire::StartAgainReason;
     local(async {
         let reader = Reader::new(100, 64, 60);
         let t = &reader.transport;
@@ -413,12 +498,25 @@ async fn simultaneous_scrolls_share_the_published_boundary() {
         let mut second = Box::pin(get(t, &older));
         assert!(poll!(&mut second).is_pending());
         assert_eq!(reader.counts().started, 2);
+        if replaced {
+            reader
+                .pages()
+                .restart_next_older_read(StartAgainReason::HistoryReplaced);
+            reader.pages().replace_history(
+                serde_json::json!({"kind":"savedHistory","historyId":"h2"}),
+                50,
+            );
+        }
         reader.pages().release();
         let page = settled(&mut first).await;
-        assert_eq!(page["data"][0]["id"], "saved:h:group:g40");
+        if replaced {
+            assert_eq!(page["data"], serde_json::json!([]));
+        } else {
+            assert_eq!(page["data"][0]["id"], "saved:h:group:g40");
+        }
         assert!(page["cursor"]["next"].is_null());
         assert_eq!(settled(&mut second).await, page);
-        assert_eq!(reader.counts().answered, 2);
+        assert_eq!(reader.counts().answered, if replaced { 3 } else { 2 });
     })
     .await;
 }

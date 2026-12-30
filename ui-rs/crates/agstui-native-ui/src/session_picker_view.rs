@@ -15,7 +15,7 @@ use opencode_tui_ui::{
 };
 use opentui::app::TaskHandle;
 use opentui::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::{
     cell::{Cell, RefCell},
     cmp::Reverse,
@@ -44,6 +44,7 @@ struct Picker {
 #[derive(Default)]
 struct ViewportActivity {
     marks: HashMap<SessionRef, TabMark>,
+    attempted: HashSet<SessionRef>,
     visible: Vec<SessionRef>,
     task: Option<TaskHandle>,
 }
@@ -53,6 +54,13 @@ impl ViewportActivity {
         if let Some(task) = self.task.take() {
             task.abort();
         }
+    }
+
+    fn finish_batch(&mut self, targets: Vec<SessionRef>, marks: HashMap<SessionRef, TabMark>) {
+        self.task = None;
+        // Even an empty reply completes these targets for the current generation.
+        self.attempted.extend(targets);
+        self.marks.extend(marks);
     }
 
     fn update(
@@ -77,15 +85,16 @@ impl ViewportActivity {
                 }
             }
         }
-        if self.visible == visible {
+        if self.visible != visible {
+            self.cancel();
+            self.visible = visible;
+        } else if self.task.is_some() {
             return;
         }
-        self.cancel();
-        self.visible = visible;
         let missing: Vec<_> = self
             .visible
             .iter()
-            .filter(|target| !self.marks.contains_key(*target))
+            .filter(|target| !self.attempted.contains(*target) && !self.marks.contains_key(*target))
             .take(MAX_ACTIVITY_TARGETS)
             .cloned()
             .collect();
@@ -483,17 +492,15 @@ impl Picker {
                     let source = self.transport.clone();
                     let weak = Rc::downgrade(self);
                     let window = ui.weak();
+                    let requested = targets.clone();
                     app.spawn(
                         async move { source.picker_activity(generation, targets).await },
                         move |_, marks| {
                             if let (Some(p), Some(ui)) = (weak.upgrade(), window.upgrade())
                                 && p.generation.get() == Some(generation)
                             {
-                                p.activity.borrow_mut().task = None;
-                                if !marks.is_empty() {
-                                    p.activity.borrow_mut().marks.extend(marks);
-                                    p.paint(&ui);
-                                }
+                                p.activity.borrow_mut().finish_batch(requested, marks);
+                                p.paint(&ui);
                             }
                         },
                     )

@@ -1,7 +1,7 @@
 use super::{exchange, frame, read_expected, run_byte_relay};
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::{TestCase, generators as gs};
-use std::io::{Error, ErrorKind, Read, Write};
+use std::io::{Error, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{
     Arc,
@@ -37,6 +37,23 @@ struct Slot {
     half_closed: bool,
 }
 
+fn expect_peer_eof(peer: &UnixStream) {
+    use rustix::event::{PollFd, PollFlags, poll};
+    use rustix::net::{RecvFlags, recv};
+
+    // Wait once for the relay's shutdown. A second blocking read would
+    // give a stuck stream another full watchdog interval.
+    let mut readiness = [PollFd::new(peer, PollFlags::IN)];
+    let timeout = WATCHDOG.try_into().unwrap();
+    assert_eq!(
+        poll(&mut readiness, Some(&timeout)).unwrap(),
+        1,
+        "missing peer EOF"
+    );
+    let (_, bytes) = recv(peer, &mut [0_u8][..], RecvFlags::DONTWAIT).unwrap();
+    assert_eq!(bytes, 0, "unexpected data instead of EOF");
+}
+
 fn open(ui: &mut UnixStream, connections: &mpsc::Receiver<UnixStream>, id: u32) -> Slot {
     ui.write_all(&frame(id, 1, &[])).unwrap();
     let mut peer = connections.recv_timeout(WATCHDOG).unwrap();
@@ -57,13 +74,13 @@ fn history(case: TestCase, reach: &mut ReachTracker) {
     let (connect, connections) = mpsc::channel();
     let seconds = Arc::new(AtomicU64::new(0));
     let clock = seconds.clone();
-    let reject=Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let fail_next=reject.clone();
+    let reject = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_next = reject.clone();
     let worker = std::thread::spawn(move || {
         run_byte_relay(
             parent,
             || {
-                if fail_next.swap(false,Ordering::SeqCst) {
+                if fail_next.swap(false, Ordering::SeqCst) {
                     return Err(ErrorKind::ConnectionRefused.into());
                 }
                 let (fd, peer) = UnixStream::pair()?;
@@ -83,11 +100,11 @@ fn history(case: TestCase, reach: &mut ReachTracker) {
     let mut observed = Vec::new();
     for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(24)) {
         let action = case.draw(gs::integers::<u8>().max_value(7));
-        if action==7 && !active.is_empty() && active.len()<8 {
-            high+=1;
-            reject.store(true,Ordering::SeqCst);
-            ui.write_all(&frame(high,1,&[])).unwrap();
-            read_expected(&mut ui,&frame(high,4,&[]));
+        if action == 7 && !active.is_empty() && active.len() < 8 {
+            high += 1;
+            reject.store(true, Ordering::SeqCst);
+            ui.write_all(&frame(high, 1, &[])).unwrap();
+            read_expected(&mut ui, &frame(high, 4, &[]));
             retired.push(high);
             observed.push("connect error");
             continue;
@@ -110,7 +127,7 @@ fn history(case: TestCase, reach: &mut ReachTracker) {
             }
             2 if !slot.half_closed => {
                 ui.write_all(&frame(id, 3, &[])).unwrap();
-                assert_eq!(slot.peer.read(&mut [0]).unwrap(), 0);
+                expect_peer_eof(&slot.peer);
                 slot.half_closed = true;
                 slot.peer.write_all(b"r").unwrap();
                 read_expected(&mut ui, &frame(id, 2, b"r"));
@@ -118,7 +135,7 @@ fn history(case: TestCase, reach: &mut ReachTracker) {
             }
             3 => {
                 ui.write_all(&frame(id, 4, &[])).unwrap();
-                assert_eq!(slot.peer.read(&mut [0]).unwrap(), 0);
+                expect_peer_eof(&slot.peer);
                 // For a half-closed stream read() already sees EOF. Dropping this
                 // peer now could send an independent EOF ahead of the pending RESET.
                 reset_peers.push(active.remove(index).peer);
@@ -233,8 +250,8 @@ fn history(case: TestCase, reach: &mut ReachTracker) {
         "{label}"
     );
     assert!(connections.try_recv().is_err());
-    for mut slot in active {
-        assert_eq!(slot.peer.read(&mut [0]).unwrap(), 0)
+    for slot in active {
+        expect_peer_eof(&slot.peer);
     }
     reach.mark(label);
 }

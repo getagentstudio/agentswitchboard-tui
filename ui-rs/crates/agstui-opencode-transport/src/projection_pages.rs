@@ -13,7 +13,7 @@ use agstui_driving_core::{
     DriveEvent,
     transcript_paging::{PagingFailure, TranscriptPagingEvent as Event},
 };
-use agstui_projection::{PageSelectorKind, SessionProjection, WindowDelta};
+use agstui_projection::{HistoryScope, PageSelectorKind, SessionProjection, WindowDelta};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -118,6 +118,7 @@ impl SwitchboardTransport {
         id: &str,
         query: PageQuery,
         reads: &Arc<tokio::sync::Mutex<()>>,
+        queued_scope: Option<HistoryScope>,
     ) -> Result<(PageJob, PageStep), Response> {
         let mut state = self.lock();
         let target = state
@@ -135,6 +136,14 @@ impl SwitchboardTransport {
             }
             if let PageQuery::Cursor { token, limit } = query {
                 let mut job = PageJob::new(PageGoal::Newest);
+                // A scroll queued on the outgoing transcript has no more rows.
+                // Never let it prepend from the replacement or fail the new view.
+                if (a.replace_history && a.cursors.edge(&token).is_none())
+                    || (queued_scope.is_some()
+                        && queued_scope != a.projection.as_of().map(HistoryScope::from))
+                {
+                    return Ok((job, PageStep::Ready(a.live_tail_page())));
+                }
                 let step = job.answer_edge(a, &token, limit)?;
                 return Ok((job, step));
             }
@@ -236,7 +245,7 @@ impl SwitchboardTransport {
             MessageRoute::Message(id, message_id) => self.message(id, message_id),
             MessageRoute::Page(id) => {
                 // A detached reader must never acquire the next session's pin.
-                let reads = {
+                let (reads, queued_scope) = {
                     let state = self.lock();
                     if !state
                         .focused
@@ -245,7 +254,12 @@ impl SwitchboardTransport {
                     {
                         return Err(refusal(409, "session is not focused"));
                     }
-                    state.transcript_reads.clone()
+                    let scope = state
+                        .attachment
+                        .as_ref()
+                        .and_then(|a| a.projection.as_of())
+                        .map(HistoryScope::from);
+                    (state.transcript_reads.clone(), scope)
                 };
                 let _reader = reads.lock().await;
                 if !Arc::ptr_eq(&reads, &self.lock().transcript_reads) {
@@ -256,7 +270,7 @@ impl SwitchboardTransport {
                 {
                     return reply;
                 }
-                let (job, step) = self.begin_page(id, query, &reads)?;
+                let (job, step) = self.begin_page(id, query, &reads, queued_scope)?;
                 job.finish(self, step).await
             }
         }
@@ -355,6 +369,7 @@ impl PageJob {
             let was_blocked = a.projection.newest_too_large();
             let was_trimmed = a.projection.newer_trimmed();
             let needed_fresh_cut = a.projection.needs_fresh_cut();
+            let old_scope = a.projection.as_of().map(HistoryScope::from);
             let next = {
                 // Only a request for the newest page carries what a fresh cut holds.
                 let shown = (pending.ticket.selector_kind != PageSelectorKind::OlderThan
@@ -363,10 +378,20 @@ impl PageJob {
                 match a.publish_page(&pending.ticket, reply) {
                     Ok(()) => {
                         a.labels.usage = crate::usage_readings::UsageWindow::read(&a.projection);
-                        if let Some(shown) = shown {
-                            shown.emit_missed(transport, a);
+                        let changed_identity = pending.ticket.selector_kind
+                            == PageSelectorKind::Newest
+                            && old_scope.is_some()
+                            && old_scope != a.projection.as_of().map(HistoryScope::from);
+                        if !a.projection.newest_too_large()
+                            && (self.replacing_history() || changed_identity)
+                        {
+                            self.replacement_published(a, &pending.ticket)
+                        } else {
+                            if let Some(shown) = shown {
+                                shown.emit_missed(transport, a);
+                            }
+                            self.next_step(a)
                         }
-                        self.next_step(a)
                     }
                     Err(refused) => self.refused(a, refused),
                 }
@@ -382,7 +407,9 @@ impl PageJob {
             {
                 a.reattached_tail = true;
             }
-            let restart_follow = needed_fresh_cut && !a.projection.needs_fresh_cut();
+            let replace_history = a.replace_history;
+            let restart_follow =
+                (needed_fresh_cut || replace_history) && !a.projection.needs_fresh_cut();
             if can_follow
                 && live
                 && (restart_follow || transport.attached.borrow().is_none() && next.is_ok())
@@ -392,7 +419,12 @@ impl PageJob {
             }
             let named = transport.name_from_history(&mut state);
             drop(state);
-            if named || blocked_changed || restart_follow || was_trimmed != newer_trimmed {
+            if named
+                || blocked_changed
+                || replace_history
+                || restart_follow
+                || was_trimmed != newer_trimmed
+            {
                 transport.notify_change();
             }
             step = next?;

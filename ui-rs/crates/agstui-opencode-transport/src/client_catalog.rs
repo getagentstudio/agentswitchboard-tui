@@ -455,7 +455,7 @@ impl SwitchboardTransport {
                 if screen.selection.stale_report()
                     && let Some(label) = screen.selection.last_known.get(target)
                 {
-                    lists.last_report(caps.agent_program, label);
+                    lists.last_report(caps, label);
                 } else {
                     lists.add(caps.agent_program, &caps.modes, &caps.models, &caps.current);
                 }

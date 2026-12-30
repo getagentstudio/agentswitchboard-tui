@@ -38,16 +38,17 @@ pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
                     return true;
                 }
                 if matches!(name, "agent.list" | "model.list" | "variant.list") {
-                    if let Some(reason) = source.catalog_notice() {
-                        crate::toast_notices::show_info(&ui, reason);
-                        return true;
-                    }
+                    let notice = source.catalog_notice();
                     let owner = source.clone();
                     let id = id.to_owned();
                     ui.app.spawn(
                         async move { owner.load_focused_choices(&id).await },
                         |_, ()| {},
                     );
+                    if let Some(reason) = notice {
+                        crate::toast_notices::show_info(&ui, reason);
+                        return true;
+                    }
                 }
             }
             match name {

@@ -9,6 +9,27 @@ use agentstudio_gateway_contract::session_commands_ext_wire::{
 use serde_json::json;
 
 #[tokio::test]
+async fn an_unloaded_report_with_choices_has_one_default_with_the_shared_efforts() {
+    let mut backend = driver();
+    let caps = backend.catalog.as_mut().unwrap();
+    caps.state = AgentLoadState::NotLoaded;
+    caps.current.model = None;
+    caps.models.push(
+        serde_json::from_value(json!({
+            "name":"B", "id":"b", "efforts":["high","low"]
+        }))
+        .unwrap(),
+    );
+    let (t, _) = setup_with_backend(backend);
+    open(&t).await;
+    let models = get(&t, "model").await;
+    assert_eq!(models["data"][0]["id"], "default");
+    assert_eq!(models["data"][0]["variants"], json!([{"id":"high"}]));
+    assert_eq!(models["data"][1]["id"], "a");
+    assert_eq!(models["data"][2]["id"], "b");
+}
+
+#[tokio::test]
 async fn unloaded_chat_uses_endpoint_modes_and_applies_a_pick_once() {
     for not_loaded_reason in [false, true] {
         let mut backend = driver();
@@ -65,7 +86,25 @@ async fn late_options_cannot_replace_an_upgrade_or_pollute_its_cache() {
     cold.current.model = None;
     *b.catalog_override.lock().unwrap() = Some(cold);
     t.refresh_choices(target.clone(), true).await;
-    assert_eq!(get(&t, "model").await["data"][0]["name"], "A");
+    let models = get(&t, "model").await;
+    assert_eq!(models["data"][0]["id"], "default");
+    assert_eq!(models["data"][0]["name"], "Last known · Code · A");
+    assert_eq!(models["data"][0]["variants"], json!([{"id":"high"}]));
+    assert_eq!(models["data"][1]["name"], "A");
+    let agents = get(&t, "agent").await;
+    assert_eq!(agents["data"][2]["id"], "Claude · Plan");
+    assert_eq!(agents["data"][3]["id"], "Claude");
+    assert_eq!(agents["data"][3]["hidden"], true);
+    assert_eq!(
+        send(
+            &t,
+            "session/ses_demo/agent",
+            Some(json!({"agent":"Claude"}))
+        )
+        .await
+        .status,
+        204
+    );
     assert_eq!(
         t.lock().selection.current.as_ref().unwrap().1.current.model,
         None

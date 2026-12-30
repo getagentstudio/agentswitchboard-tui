@@ -80,6 +80,44 @@ pub(crate) struct ChoiceCatalog {
     pub models: Vec<AgentModel>,
 }
 
+pub(crate) fn default_model(models: &[AgentModel]) -> AgentModel {
+    // Without an explicit model the agent chooses. Offer only efforts
+    // shared by every listed model for this unbound choice.
+    let efforts = models
+        .first()
+        .map(|first| {
+            first
+                .efforts
+                .iter()
+                .filter(|e| models.iter().all(|model| model.efforts.contains(e)))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    AgentModel {
+        id: "default".into(),
+        name: "Default".into(),
+        efforts,
+    }
+}
+
+impl ChoiceCatalog {
+    pub(crate) fn install(self, caps: &mut SessionCapabilities) {
+        caps.models = self.models;
+        caps.modes = self.modes;
+        Self::ensure_default(caps);
+    }
+
+    pub(crate) fn ensure_default(caps: &mut SessionCapabilities) {
+        if matches!(caps.current.model.as_deref(), None | Some("" | "default"))
+            && !caps.models.is_empty()
+            && !caps.models.iter().any(|model| model.id == "default")
+        {
+            caps.models.insert(0, default_model(&caps.models));
+        }
+    }
+}
+
 pub(crate) struct StartAttempt {
     pub request: SessionCreateArguments,
     pub created: Option<SessionRef>,
@@ -262,11 +300,13 @@ impl ClientSelection {
     }
     pub(crate) fn stale_report(&self) -> bool {
         self.choices.state() == State::StaleRetained
-            || (self.choices.state() == State::Loaded
-                && self.current.as_ref().is_some_and(|(target, caps)| {
-                    self.last_known.contains_key(target)
-                        && matches!(caps.current.model.as_deref(), None | Some("" | "default"))
-                }))
+            || (matches!(
+                self.choices.state(),
+                State::Loaded | State::NotLoadedFallback
+            ) && self.current.as_ref().is_some_and(|(target, caps)| {
+                self.last_known.contains_key(target)
+                    && matches!(caps.current.model.as_deref(), None | Some("" | "default"))
+            }))
     }
     pub(crate) fn older_notice(&self) -> Option<String> {
         match self.choices.state() {

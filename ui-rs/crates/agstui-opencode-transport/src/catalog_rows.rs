@@ -1,11 +1,11 @@
 //! Build the OpenCode rows for session and Home catalogs.
 use crate::{
-    client_selection::{agent_label, program},
+    client_selection::{agent_label, default_model, program},
     opencode_route_table::json_response,
 };
 use adapter_api::transport::Response;
 use agentstudio_gateway_contract::session_commands_ext_wire::client::{
-    AgentMode, AgentModel, AgentProgram, SessionChoices,
+    AgentLoadState, AgentMode, AgentModel, AgentProgram, SessionCapabilities, SessionChoices,
 };
 use serde_json::{Value, json};
 
@@ -39,18 +39,35 @@ pub(super) struct Lists {
     pub(super) commands: Vec<Value>,
 }
 impl Lists {
-    // These labels describe the last report. No old mode or model IDs
-    // are reintroduced as settings the Router would accept now.
-    pub(super) fn last_report(&mut self, agent: AgentProgram, label: &str) {
-        self.add(agent, &[], &[], &SessionChoices::default());
-        if let Some(name) = self.models.first_mut().and_then(|row| row.get_mut("name")) {
-            *name = label.into();
+    // Keep the last report as display metadata. Only the fallback path
+    // may also offer real choices while awaiting a live model report.
+    pub(super) fn last_report(&mut self, caps: &SessionCapabilities, label: &str) {
+        let fallback = caps.state == AgentLoadState::NotLoaded;
+        if fallback {
+            self.add(
+                caps.agent_program,
+                &caps.modes,
+                &caps.models,
+                &SessionChoices::default(),
+            );
+        } else {
+            self.add(caps.agent_program, &[], &[], &SessionChoices::default());
         }
-        if let Some(row) = self.agents.first_mut().and_then(Value::as_object_mut) {
-            let name = program(agent).1;
-            row.insert("id".into(), name.into());
-            row.insert("name".into(), name.into());
+        if let Some(model) = self
+            .models
+            .iter_mut()
+            .find(|model| model["id"] == "default")
+        {
+            model["name"] = label.into();
         }
+        // OpenCode can display a hidden primary agent by its session ID
+        // without offering it alongside the actual modes.
+        if !fallback {
+            self.agents.clear();
+        }
+        let (provider, name) = program(caps.agent_program);
+        self.agents
+            .push(primary_agent(name, provider, Some("default"), fallback));
     }
     pub(super) fn add_home(
         &mut self,
@@ -58,25 +75,7 @@ impl Lists {
         modes: &[AgentMode],
         models: &[AgentModel],
     ) {
-        // Without an explicit model the agent chooses. Offer only efforts
-        // shared by every listed model for this unbound choice.
-        let efforts = models
-            .first()
-            .map(|first| {
-                first
-                    .efforts
-                    .iter()
-                    .filter(|e| models.iter().all(|model| model.efforts.contains(e)))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let own = AgentModel {
-            id: "default".into(),
-            name: "Default".into(),
-            efforts,
-        };
-        let choices = std::iter::once(own)
+        let choices = std::iter::once(default_model(models))
             .chain(models.iter().filter(|m| m.id != "default").cloned())
             .collect::<Vec<_>>();
         let mut home_modes = modes.to_vec();
@@ -139,11 +138,8 @@ impl Lists {
                 .filter(|m| models.iter().any(|offered| offered.id == **m))
                 .or_else(|| models.first().map(|m| &m.id));
             let label = agent_label(agent, modes, &mode.id);
-            self.agents.push(json!({
-                "id":label,"name":label,"mode":"primary","hidden":false,
-                "model":{"providerID":id,"id":model},
-                "request":{"settings":{},"headers":{},"body":{}},"permissions":[]
-            }));
+            self.agents
+                .push(primary_agent(&label, id, model.map(String::as_str), false));
         }
     }
     // OpenCode resolves footer references in the model catalogue. Only the
@@ -225,6 +221,14 @@ impl Lists {
         ))
     }
 }
+fn primary_agent(label: &str, provider: &str, model: Option<&str>, hidden: bool) -> Value {
+    json!({
+        "id":label,"name":label,"mode":"primary","hidden":hidden,
+        "model":{"providerID":provider,"id":model},
+        "request":{"settings":{},"headers":{},"body":{}},"permissions":[]
+    })
+}
+
 fn models_variant(efforts: &[String]) -> Vec<Value> {
     efforts.iter().map(|id| json!({"id":id})).collect()
 }

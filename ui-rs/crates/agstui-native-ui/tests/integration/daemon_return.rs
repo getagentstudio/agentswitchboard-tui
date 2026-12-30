@@ -59,6 +59,7 @@ impl LinkClock for Outage {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Turn {
     ColdCatalog,
+    RestartedRouter,
     Idle,
     Running,
     Waiting,
@@ -71,6 +72,7 @@ struct Peer {
     first: bool,
     failed: usize,
     lists: usize,
+    restarted_reads: usize,
     gate: Option<std::sync::mpsc::Receiver<()>>,
 }
 impl relay_server::Script for Peer {
@@ -100,12 +102,29 @@ impl relay_server::Script for Peer {
         };
         Some(json!({"kind":"turnBaseline","openTurnId":running.then_some("observed")}))
     }
-    fn reply(&mut self, name: &str, _args: &Value) -> Option<Value> {
+    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+        if name == "session_read_page" && self.turn == Turn::RestartedRouter {
+            let after = self.timer.now_unix_ms() > 0;
+            let run = if after { "second" } else { "first" };
+            let text = if after {
+                "Native transcript after restart"
+            } else {
+                "Native transcript"
+            };
+            return Some(json!({"kind":"ok","target":args["target"],"page":{
+                "asOf":{"kind":"inMemoryRun","routerRunId":run,"event":"1"},"pinId":run,
+                "messages":[{"items":[{"id":run,"order":"1","firstSeenAtMs":1,"body":{
+                    "kind":"user","body":{"kind":"message","sender":"reader","text":{"text":text,"cut":false}}
+                }}]}],"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}
+            }}));
+        }
         if name == "events_observe" && self.timer.away.load(Ordering::SeqCst) {
             self.failed += 1;
             return Some(json!({"kind":"unavailable","mcpResult":"error","message":"daemon away"}));
         }
-        if name == "session_capabilities" && self.turn == Turn::ColdCatalog {
+        if name == "session_capabilities"
+            && matches!(self.turn, Turn::ColdCatalog | Turn::RestartedRouter)
+        {
             let cold = self.timer.now_unix_ms() > 0;
             let mut caps = json!({"agentProgram":"claude","state":"loaded","workingDirectory":"/demo",
                 "current":{"mode":"manual","model":"haiku"},"modes":[{"id":"manual","name":"Manual"}],
@@ -114,6 +133,11 @@ impl relay_server::Script for Peer {
                 "can":{"changeSettings":{"yes":true},"attach":{"no":"agentCannot"},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}});
             if cold {
                 caps["current"] = json!({"mode":"default","model":"default"});
+                if self.turn == Turn::RestartedRouter {
+                    self.restarted_reads += 1;
+                    caps["state"] = json!("notLoaded");
+                    caps["current"] = json!({});
+                }
                 caps["modes"] = json!([]);
                 caps["models"] = json!([]);
             }
@@ -166,6 +190,7 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
         first: true,
         failed: 0,
         lists: 0,
+        restarted_reads: 0,
     };
     let server = std::thread::spawn(move || {
         relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
@@ -274,7 +299,7 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
                     1 if turn != Turn::OpenBox
                         && raw.contains("Native transcript")
                         && follow.borrow().is_some()
-                        && (turn != Turn::ColdCatalog
+                        && (!matches!(turn, Turn::ColdCatalog | Turn::RestartedRouter)
                             || raw.contains("Manual") && raw.contains("Haiku 5.5"))
                         && if turn == Turn::Ended { busy } else { ready } =>
                     {
@@ -325,6 +350,20 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
                         && !returning
                         && raw.contains("Native transcript")
                         && match turn {
+                            Turn::RestartedRouter => {
+                                raw.contains("Native transcript after restart")
+                                    && raw.contains("Claude · Last known · Manual · Haiku 5.5")
+                                    && window
+                                        .upgrade()
+                                        .unwrap()
+                                        .local
+                                        .model_info(&opencode_local::model_pref::Model::new(
+                                            "claude", "haiku",
+                                        ))
+                                        .is_some()
+                                    && !raw.contains("default (unavailable)")
+                                    && !busy
+                            }
                             Turn::ColdCatalog => {
                                 // The recovery notice occupies the status row in place of Ready.
                                 let label = "Last known · Manual · Haiku 5.5";
@@ -343,6 +382,14 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
                             Turn::Idle | Turn::Ended => ready && !busy && !waiting,
                         } =>
                     {
+                        if turn == Turn::RestartedRouter {
+                            phase = 10;
+                            let ui = window.upgrade().unwrap();
+                            cx.app().defer(move |_| {
+                                ui.keymap.dispatch("model.list", None);
+                            });
+                            return;
+                        }
                         if turn == Turn::Idle {
                             assert!(
                                 raw.contains("draft")
@@ -351,6 +398,25 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
                                 "{raw}"
                             );
                         }
+                        done.set(true);
+                        cx.quit();
+                    }
+                    10 if raw.contains("Search models")
+                        && (0..frame.height).any(|y| {
+                            let line = frame.row(y);
+                            line.trim_end().ends_with("Haiku 5.5") && !line.contains("Last known")
+                        }) =>
+                    {
+                        phase = 11;
+                        cx.app().defer(|cx| {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("escape").unwrap()))
+                        });
+                    }
+                    11 if !window.upgrade().unwrap().dialogs.is_open()
+                        && raw.contains("Claude · Last known · Manual · Haiku 5.5")
+                        && raw.contains("Native transcript after restart") =>
+                    {
                         done.set(true);
                         cx.quit();
                     }
@@ -366,6 +432,9 @@ fn exercise_width(turn: Turn, seconds: u64, width: u16) {
         "{turn:?}, {seconds}s, {} failed dials",
         peer.failed
     );
+    if turn == Turn::RestartedRouter {
+        assert!(peer.restarted_reads > 0);
+    }
     assert!(peer.lists > 0);
     assert_eq!(peer.failed > 0, seconds > 1);
     eprintln!("returned {turn:?} after {seconds}s without manual reconnect");
@@ -404,4 +473,9 @@ fn daemon_return_preserves_open_box_without_manual_reconnect() {
 #[test]
 fn cold_catalog_shows_the_same_last_report_in_both_places() {
     exercise(Turn::ColdCatalog, 6);
+}
+
+#[test]
+fn router_restart_preserves_last_known_footer() {
+    exercise(Turn::RestartedRouter, 6);
 }
