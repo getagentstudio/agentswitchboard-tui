@@ -126,10 +126,9 @@ async fn a_sixteen_second_mint_and_a_one_second_upgrade_end_in_an_issued_ticket(
             request: &Request,
             mut response: Response,
         ) -> Result<Response, ErrorResponse> {
-            assert_eq!(
-                request.headers()[SEC_WEBSOCKET_PROTOCOL],
-                "switchboard.v1, bearer.test.0.jwt"
-            );
+            if request.headers()[SEC_WEBSOCKET_PROTOCOL] != "switchboard.v1, bearer.test.0.jwt" {
+                return Err(ErrorResponse::new(None));
+            }
             let named = HeaderValue::from_static("switchboard.v1");
             response.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, named);
             Ok(response)
