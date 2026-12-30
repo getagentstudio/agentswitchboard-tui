@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::path::Path;

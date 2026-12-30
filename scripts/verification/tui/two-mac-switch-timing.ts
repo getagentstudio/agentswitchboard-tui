@@ -1,3 +1,4 @@
+/* oxlint-disable no-restricted-globals, no-restricted-properties -- T-0368 */
 // Times what a person does on the same signed UI over two paths: a far side on this Mac and one
 // on the other Mac. Every time ends at the arrival of the terminal chunk that completes the
 // wanted frame. That is later than the UI's own store, so it is an upper bound on store time.

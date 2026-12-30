@@ -1,3 +1,4 @@
+/* oxlint-disable no-restricted-globals -- T-0368 */
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";

@@ -88,6 +88,7 @@ test("legal, tooling, shared and unknown paths force full CI even in a mixed cha
     "rust-toolchain.md",
     "deny.toml",
     "clippy.toml",
+    ".oxlintrc.json",
     "rustfmt.toml",
     "vendors/opencode",
     ".gitmodules",

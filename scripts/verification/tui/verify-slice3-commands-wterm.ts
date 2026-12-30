@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+/* oxlint-disable no-restricted-properties -- T-0368 */
 // Drive the Slice 3 daily commands on the signed native UI, one fresh gateway and
 // UI per grid, and keep one PNG for each of the 14 states at each grid.
 import assert from "node:assert/strict";

@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! V6: what names an old connection, or belongs to a follow that was
 //! replaced, never reaches what is shown; and a refused duplicate request
 //! never changes what a retry asks for (R9, R17, R33; one live follow and

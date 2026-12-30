@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! V6 for the live follow: across cuts and reconnects it continues where
 //! certified or rebases on a witnessed baseline, hands each event on once in
 //! the source's order, and drops what an old connection still sends.

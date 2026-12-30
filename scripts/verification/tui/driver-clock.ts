@@ -1,3 +1,4 @@
+/* oxlint-disable no-restricted-properties -- T-0368 */
 // The two-Mac driver's clock, and where the system clock stands on it. The FD 3 relay anchors its
 // times to the system clock when it starts. The driver's origin is fixed when the driver starts,
 // minutes earlier, and the system clock may be adjusted in between.

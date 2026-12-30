@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! The gateway end of V8's signed real-socket pair, as its own process. It
 //! dials the daemon peer, asks for a page holding one 384 KiB item and checks
 //! it byte for byte, then asks for forty pages one after another on the same

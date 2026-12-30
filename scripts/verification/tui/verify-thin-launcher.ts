@@ -1,3 +1,4 @@
+/* oxlint-disable no-restricted-globals -- T-0368 */
 import { cargoArgs } from "../cargo-command.ts";
 import {
   buildSignedUi,

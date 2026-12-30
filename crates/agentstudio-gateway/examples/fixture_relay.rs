@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! Staged E2E client only. Never sign this program with the launcher identifier.
 use serde_json::{Value, json};
 use std::{

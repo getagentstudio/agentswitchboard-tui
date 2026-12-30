@@ -1,3 +1,4 @@
+/* oxlint-disable no-restricted-properties -- T-0368 */
 import { commands } from "./command-titles.ts";
 // Phase 2 P2-2 and J3, J5, J6 on the signed native UI: hostile approval text at three grids,
 // the size and content limits this repository enforces (Lead ruling L3), queued prompts,

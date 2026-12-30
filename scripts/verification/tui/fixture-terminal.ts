@@ -1,3 +1,4 @@
+/* oxlint-disable no-restricted-globals, no-restricted-properties -- T-0368 */
 import { encodeBracketedPaste, encodeTerminalKeys } from "./wterm-key-encoder.ts";
 import {
   checkedDimensions,

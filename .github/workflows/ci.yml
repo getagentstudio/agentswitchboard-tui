@@ -245,17 +245,21 @@ jobs:
           else
             bun run scripts/tooling/check-source-sizes.ts
           fi
-      - name: Bun tests
-        run: bun test
       - uses: actions/setup-node@v4
         with:
           node-version: 26
       - uses: pnpm/action-setup@v4
         with:
           version: 12.14.0
-      - name: Review checks apparatus (credential-free)
+      - name: Install review dependencies and lint root TypeScript
         run: |
           pnpm --dir review install --frozen-lockfile
+          # Oxlint rejects parent paths, so run the review package's binary from the root.
+          review/node_modules/.bin/oxlint -c .oxlintrc.json --deny-warnings --report-unused-disable-directives-severity=error scripts
+      - name: Bun tests
+        run: bun test
+      - name: Review checks apparatus (credential-free)
+        run: |
           pnpm --dir review run check
           pnpm --dir review run lint
           pnpm --dir review run format:check

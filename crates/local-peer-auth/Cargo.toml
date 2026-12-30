@@ -11,6 +11,7 @@ unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(capture_keylogs)'] }
 
 [lints.clippy]
+disallowed_methods = "deny"
 wildcard_imports = "deny"
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"

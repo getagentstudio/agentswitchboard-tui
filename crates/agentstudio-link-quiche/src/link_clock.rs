@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! The one clock the link reads and waits on, injected into both sides and
 //! into the transport binding.
 //!

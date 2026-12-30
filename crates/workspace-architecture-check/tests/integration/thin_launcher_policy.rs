@@ -267,7 +267,17 @@ fn check_tree(dir: &Path, launcher: bool) -> Check {
         if count == 1 {
             attached.insert(file.with_file_name(expected));
         }
-        production.push(text);
+        // Exempt only the launch clock's exact annotation. Keep its line in the size count.
+        let source = if launcher && relative == Path::new("src/main.rs") {
+            text.replacen(
+                "#[expect(clippy::disallowed_methods, reason = \"T-0368\")]\nfn launch()",
+                "\nfn launch()",
+                1,
+            )
+        } else {
+            text
+        };
+        production.push(source);
     }
     if tests != attached {
         return Err(format!(
@@ -470,6 +480,20 @@ fn source_bypasses_are_rejected() {
     fs::create_dir(&src).unwrap();
     let main = src.join("main.rs");
     let checked = || check_tree(root.path(), true);
+    let clock = r#"#[expect(clippy::disallowed_methods, reason = "T-0368")]"#;
+    fs::write(&main, format!("{clock}\nfn launch() {{}}")).unwrap();
+    checked().unwrap();
+    for invalid in [
+        format!("{clock}\nfn main() {{}}"),
+        format!("{clock}\n{clock}\nfn launch() {{}}"),
+        format!(
+            "{}\nfn launch() {{}}",
+            clock.replace("disallowed_methods", "unwrap_used")
+        ),
+    ] {
+        fs::write(&main, &invalid).unwrap();
+        assert!(checked().is_err(), "accepted {invalid}");
+    }
     for bypass in [
         r#"#[path = "extra_test.rs"] mod extra;"#,
         r#"#[path = "../extra/big.rs"] mod big;"#,
