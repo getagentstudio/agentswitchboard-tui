@@ -1,7 +1,6 @@
 //! Translate host submission failures without losing the draft or the reason.
 use agstui_opencode_transport::SwitchboardTransport;
 use opencode_tui::{Route, Tui};
-use std::sync::Arc;
 
 fn unmapped_status(message: &str) -> bool {
     let message = message.trim();
@@ -17,10 +16,10 @@ fn unmapped_status(message: &str) -> bool {
             .is_some_and(|(_, code)| code.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
+pub(super) fn install(tui: &Tui, hold: super::Hold) {
     // The store can remove an optimistic tab before OpenCode's submit
     // failure saves its draft. In that order Home is already mounted.
-    let files = transport;
+    let files = hold.source.clone();
     let home = tui.weak();
     let mut first_prompt = None;
     tui.app.on_layout_changed(move |cx, _, _| {
@@ -92,9 +91,14 @@ pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
             if raw_error {
                 notice.message = agstui_opencode_transport::request_reason(&notice.message);
             }
-            if let Some(reason) =
-                crate::selection_recovery::restore_refused(&tui, &files, &notice.message)
-            {
+            let restored =
+                crate::selection_recovery::restore_refused(&tui, &files, &notice.message);
+            // A fast refusal can remove the provisional session before Home
+            // ever unmounts. Reset before publishing the refusal and draft.
+            if failed_start && restored.is_none() && matches!(*tui.route(), Route::Home) {
+                super::home_program::reset_start_mode(&tui, &hold);
+            }
+            if let Some(reason) = restored {
                 notice.title = Some(
                     if reason == "Stopped waiting. Your prompt was not sent."
                         || reason.starts_with("The mode is now ")

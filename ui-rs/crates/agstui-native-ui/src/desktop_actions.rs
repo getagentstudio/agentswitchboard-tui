@@ -183,7 +183,6 @@ pub(crate) fn watch_session_route(
             tui.toasts.dismiss();
         }
     });
-    delivery_notices::install(tui, transport.clone());
     crate::chat_recovery::install(tui, transport.clone());
     let was_open = std::cell::Cell::new(false);
     let previous = RefCell::new(tui.route());
@@ -552,8 +551,6 @@ pub(super) fn focus(
 #[path = "search_navigation.rs"]
 mod search_navigation;
 
-#[path = "delivery_notices.rs"]
-mod delivery_notices;
 #[cfg(test)]
 #[path = "desktop_actions_test.rs"]
 mod tests;

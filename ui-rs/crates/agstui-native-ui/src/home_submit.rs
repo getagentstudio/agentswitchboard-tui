@@ -28,6 +28,8 @@ struct HomeSend {
 }
 type Hold = Rc<HomeSend>;
 
+#[path = "delivery_notices.rs"]
+mod delivery_notices;
 #[path = "home_program.rs"]
 mod home_program;
 use home_program::{RejectedChoice, apply_home_agent, guard_program};
@@ -379,22 +381,15 @@ pub(super) fn install(
         source: transport.clone(),
         rejected: Default::default(),
     });
+    delivery_notices::install(tui, hold.clone());
     let window = tui.weak();
     let cancel = hold.clone();
     let was_home = Cell::new(matches!(*tui.route(), Route::Home));
     let leave = tui.keymap.keymap().on_state(move || {
         let Some(ui) = window.upgrade() else { return };
         let home = matches!(*ui.route(), Route::Home);
-        if !was_home.replace(home)
-            && home
-            && let Some(model) = ui.local.agent().and_then(|row| row.model)
-        {
-            // A refused provisional chat can return without session.new.
-            cancel.agent.replace(Some(CarriedAgent {
-                provider: model.provider_id.0,
-                target: cancel.source.home_target(),
-            }));
-            apply_home_agent(&ui, &cancel.source, &cancel);
+        if !was_home.replace(home) && home {
+            home_program::reset_start_mode(&ui, &cancel);
         }
         if !home || ui.dialogs.is_open() {
             cancel.end(Some(&ui), HomeEnd::Refused(INTERRUPTED.into()));

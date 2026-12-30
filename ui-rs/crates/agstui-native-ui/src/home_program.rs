@@ -1,5 +1,16 @@
 use super::{Hold, HomeSend, Route, SwitchboardTransport, Tui};
 
+pub(super) fn reset_start_mode(ui: &Tui, hold: &HomeSend) {
+    let Some(model) = ui.local.agent().and_then(|row| row.model) else {
+        return;
+    };
+    hold.agent.replace(Some(super::CarriedAgent {
+        provider: model.provider_id.0,
+        target: hold.source.home_target(),
+    }));
+    apply_home_agent(ui, &hold.source, hold);
+}
+
 // Home lists the start mode first for each provider. Carry only the
 // provider, never the previous chat's combined agent and mode label.
 pub(super) fn apply_home_agent(ui: &Tui, source: &SwitchboardTransport, hold: &HomeSend) {
