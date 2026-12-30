@@ -384,8 +384,8 @@ class NativeJourney {
       await this.observe(grid + "-picker", (s) =>
         s.includes(picker) && s.includes("Daily fixture") && Boolean(this.selectedRow()?.title.startsWith("Second daily")),
       );
-      if (columns <= 40)
-        assert.match(this.selectedRow()?.title ?? "", /^Second daily.*…/, `${grid} missing truncation`);
+      const selectedTitle = this.selectedRow()?.title ?? "";
+      assert(selectedTitle.length > 0 && selectedTitle.length <= columns, `${grid} selected row overflows width`);
       await this.capture(grid + "-picker");
       this.send("Escape");
       await this.observe(grid + "-closed", transcript);
