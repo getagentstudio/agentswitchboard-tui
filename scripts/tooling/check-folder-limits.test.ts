@@ -304,6 +304,89 @@ test("base limits cannot be removed or raised by edits or the proposed bless out
   });
 });
 
+test("live limits cannot relax a stricter working baseline even without a base ref", () => {
+  inRepository((repo) => {
+    const strict = { maxSrcRootFiles: 5, maxSubfolderFiles: 5, excludeUnitTestSiblings: false };
+    const original = JSON.stringify({ folders: {}, limits: strict });
+    repo.write(baseline, original);
+    for (const args of [[], ["--bless"]]) {
+      const result = check(repo.root, args);
+      expect(result.status).toBe(1);
+      for (const key of Object.keys(strict)) expect(result.stderr).toContain(key);
+      expect(readFileSync(join(repo.root, baseline), "utf8")).toBe(original);
+    }
+  });
+});
+
+test("tighter live limits require blessing once and survive a base comparison", () => {
+  inRepository((repo) => {
+    const loose = { ...limits, maxSrcRootFiles: 9, maxSubfolderFiles: 17 };
+    repo.write(baseline, JSON.stringify({ folders: {}, limits: loose }));
+    const args = ["--base-ref", repo.commitAll("before tightening")];
+    const stale = check(repo.root, args);
+    expect(stale.status).toBe(1);
+    expect(stale.stderr).toContain("maxSrcRootFiles");
+    expect(stale.stderr).toContain("maxSubfolderFiles");
+    expect(stale.stderr).toContain(`bun run ${script} --bless`);
+    expect(check(repo.root, [...args, "--bless"]).status).toBe(0);
+    expect(JSON.parse(readFileSync(join(repo.root, baseline), "utf8"))).toEqual({
+      folders: {},
+      limits,
+    });
+    expect(check(repo.root, args).status).toBe(0);
+  });
+});
+
+test("blessing cannot hide removed or raised working limits from the base commit", () => {
+  inRepository((repo) => {
+    repo.write(baseline, JSON.stringify({ folders: {}, limits }));
+    const base = repo.commitAll("recorded policy");
+    for (const candidate of [undefined, { ...limits, maxSrcRootFiles: 9 }]) {
+      const edited = JSON.stringify({ folders: {}, limits: candidate });
+      repo.write(baseline, edited);
+      const result = check(repo.root, ["--base-ref", base, "--bless"]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(base);
+      expect(readFileSync(join(repo.root, baseline), "utf8")).toBe(edited);
+    }
+  });
+});
+
+test("removing a folder from the baseline cannot hide a live limit increase from the base", () => {
+  inRepository((repo) => {
+    const strict = { ...limits, maxSrcRootFiles: 5 };
+    addFiles(repo, "src", 6);
+    repo.write(baseline, JSON.stringify({ folders: { src: 6 }, limits: strict }));
+    const base = repo.commitAll("six files with a five-file limit");
+    const edited = JSON.stringify({ folders: {}, limits: strict });
+    repo.write(baseline, edited);
+    for (const mode of [[], ["--bless"]]) {
+      const result = check(repo.root, ["--base-ref", base, ...mode]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("maxSrcRootFiles");
+      expect(result.stderr).toContain(base);
+      expect(readFileSync(join(repo.root, baseline), "utf8")).toBe(edited);
+    }
+  });
+});
+
+test("the base protects sibling counting even when the working limits match the live config", () => {
+  inRepository((repo) => {
+    const strict = { ...limits, excludeUnitTestSiblings: false };
+    repo.write(baseline, JSON.stringify({ folders: {}, limits: strict }));
+    const base = repo.commitAll("count unit tests");
+    const edited = JSON.stringify({ folders: {}, limits });
+    repo.write(baseline, edited);
+    for (const mode of [[], ["--bless"]]) {
+      const result = check(repo.root, ["--base-ref", base, ...mode]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("excludeUnitTestSiblings");
+      expect(result.stderr).toContain(base);
+      expect(readFileSync(join(repo.root, baseline), "utf8")).toBe(edited);
+    }
+  });
+});
+
 test("invalid current and committed baselines fail closed without overwriting bytes", () => {
   inRepository((repo) => {
     for (const raw of [

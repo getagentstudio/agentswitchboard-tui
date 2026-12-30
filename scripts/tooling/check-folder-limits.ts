@@ -264,7 +264,33 @@ function readBaseBaseline(root: string, path: string, ref: string): FolderBaseli
   return parseBaseline(gitOutput(root, ["show", object]));
 }
 
-function compareWithBase(ref: string, base: FolderBaseline, candidate: FolderBaseline): string[] {
+function compareFolderLimits(
+  previous: FolderLimits,
+  current: FolderLimits,
+  source: string,
+): Pick<FolderEvaluation, "errors" | "shrinkErrors"> {
+  const errors: string[] = [];
+  const shrinkErrors: string[] = [];
+  for (const key of ["maxSrcRootFiles", "maxSubfolderFiles", "excludeUnitTestSiblings"] as const) {
+    if (current[key] === previous[key]) continue;
+    const relaxed = key === "excludeUnitTestSiblings" ? current[key] : current[key] > previous[key];
+    const change = `${key} changed from ${previous[key]} to ${current[key]} (${source}).`;
+    if (relaxed) {
+      errors.push(`Folder file count baseline error: ${change} Do not relax the limits.`);
+    } else {
+      shrinkErrors.push(
+        `Folder file count baseline error: ${change} Record the tighter limits with: ${folderFileCountConfig.blessCommand}`,
+      );
+    }
+  }
+  return { errors, shrinkErrors };
+}
+
+function compareBaseFolders(
+  ref: string,
+  base: FolderBaseline,
+  candidate: FolderBaseline,
+): string[] {
   const errors: string[] = [];
   for (const [directory, count] of Object.entries(candidate.folders)) {
     const prior = base.folders[directory];
@@ -277,17 +303,6 @@ function compareWithBase(ref: string, base: FolderBaseline, candidate: FolderBas
       errors.push(
         `${label} raised its baseline from ${prior} to ${count} compared to ${ref}. Do not raise the baseline.`,
       );
-  }
-  if (base.limits) {
-    if (!candidate.limits)
-      errors.push(`Folder file count baseline error: limits were removed compared to ${ref}.`);
-    else
-      for (const key of ["maxSrcRootFiles", "maxSubfolderFiles"] as const) {
-        if (candidate.limits[key] > base.limits[key])
-          errors.push(
-            `Folder file count baseline error: ${key} raised from ${base.limits[key]} to ${candidate.limits[key]} compared to ${ref}. Do not raise the limits.`,
-          );
-      }
   }
   return errors;
 }
@@ -334,12 +349,37 @@ export function main(args: readonly string[] = process.argv.slice(2)): number {
     const result = evaluateFolderFileCounts(gitPaths(root), baseline?.folders);
     const candidate = bless ? proposedBaseline(result.overLimit) : baseline;
     const errors: string[] = [];
+    if (baseline?.limits) {
+      const parity = compareFolderLimits(
+        baseline.limits,
+        folderFileCountConfig,
+        "live config vs working baseline",
+      );
+      errors.push(...parity.errors);
+      if (!bless) errors.push(...parity.shrinkErrors);
+    }
     if (base && baseRef) {
       if (!baseline)
         errors.push(
           `Folder file count baseline error: ${JSON.stringify(options.baselinePath)} was deleted compared to ${baseRef}.`,
         );
-      if (candidate) errors.push(...compareWithBase(baseRef, base, candidate));
+      if (candidate) errors.push(...compareBaseFolders(baseRef, base, candidate));
+      if (base.limits) {
+        if (baseline?.limits) {
+          errors.push(
+            ...compareFolderLimits(base.limits, baseline.limits, `working baseline vs ${baseRef}`)
+              .errors,
+          );
+        } else if (baseline) {
+          errors.push(
+            `Folder file count baseline error: limits were removed compared to ${baseRef}.`,
+          );
+        }
+        errors.push(
+          ...compareFolderLimits(base.limits, folderFileCountConfig, `live config vs ${baseRef}`)
+            .errors,
+        );
+      }
     }
 
     if (!bless) {
