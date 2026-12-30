@@ -380,7 +380,6 @@ impl History {
                 let expired = at_deadline(dial, clock, Duration::from_secs(21)).await;
                 let stage = DialStage::AcquireCredential;
                 assert_eq!(expired, Err(PersonLinkError::DialTimedOut { stage }));
-                reach.mark("not_spent_after_acquire_timeout");
                 "timeout_acquire_credential"
             }
             Operation::Stall(at) => {
@@ -389,14 +388,11 @@ impl History {
                 let expired = at_deadline(dial, clock, Duration::from_secs(10)).await;
                 let (stage, label) = stage_expectation(at);
                 assert_eq!(expired, Err(PersonLinkError::DialTimedOut { stage }));
-                reach.mark("spent_preserved_after_transport_timeout");
                 label
             }
             Operation::Refuse(status) => {
-                assert_eq!(
-                    self.client.list_person_sessions(None).await,
-                    Err(PersonLinkError::UpgradeRefused { status })
-                );
+                let refused = self.client.list_person_sessions(None).await;
+                assert_eq!(refused, Err(PersonLinkError::UpgradeRefused { status }));
                 outcome = if status == 503 {
                     let already_reported = std::mem::replace(&mut self.reported_503, true);
                     if already_reported {
@@ -520,6 +516,11 @@ impl History {
             self.seen
         );
         reach.mark(label);
+        match operation {
+            Operation::Acquire => reach.mark("not_spent_after_acquire_timeout"),
+            Operation::Stall(_) => reach.mark("spent_preserved_after_transport_timeout"),
+            _ => {}
+        }
     }
 }
 
