@@ -19,7 +19,7 @@ use std::sync::Mutex as SyncMutex;
 use zeroize::Zeroizing;
 
 pub(super) const MACHINE: &str = "01938a3e-7c2d-7a11-8b22-334455667741";
-const REQUIRED: [&str; 13] = [
+const REQUIRED: [&str; 14] = [
     "timeout_acquire_credential",
     "timeout_dns_resolve",
     "timeout_tcp_connect",
@@ -31,9 +31,13 @@ const REQUIRED: [&str; 13] = [
     "upgrade_refused_status",
     "idle_close_retry_succeeded",
     "connected_call_answered",
+    "slow_dial_connected",
     "refresh_budget_page1_timeout",
     "refresh_budget_partial_walk_preserved",
 ];
+
+/// Just inside the handshake's own limit, and past any limit it shared with the credential.
+const SLOW_HANDSHAKE: Duration = Duration::from_millis(9_999);
 
 #[derive(Clone, Copy, Debug)]
 enum Operation {
@@ -41,6 +45,7 @@ enum Operation {
     Stall(TransportDialStage),
     Refuse(u16),
     Answer,
+    SlowDial,
     IdleClose,
     NoReply,
     FirstPage,
@@ -83,7 +88,13 @@ impl PersonUpgradeCredentialProvider for Peer {
             return Box::pin(std::future::pending());
         }
         let value = credential(url, script.token);
-        Box::pin(async move { Ok(value) })
+        let slow = matches!(script.operation, Operation::SlowDial);
+        let wait = Duration::from_secs(if slow { 16 } else { 0 });
+        let arrives = self.clock.sleep_until(self.clock.now().after(wait));
+        Box::pin(async move {
+            arrives.await;
+            Ok(value)
+        })
     }
 }
 
@@ -113,6 +124,10 @@ impl CentralWebSocketTransport for Peer {
                 }
                 Operation::Refuse(status) => return Err(CentralTransportError::HttpStatus(status)),
                 Operation::NoReply => self.clock.advance(latency),
+                Operation::SlowDial => {
+                    let opens = self.clock.now().after(SLOW_HANDSHAKE);
+                    self.clock.sleep_until(opens).await;
+                }
                 _ => {}
             }
             Ok(CentralUpgradeResponse {
@@ -339,11 +354,8 @@ impl History {
         reach: &mut ReachTracker,
     ) {
         // A provider refresh closes the cached socket but must preserve spend and outcome history.
-        assert!(
-            self.client
-                .update_provider(Box::new(self.peer.clone()))
-                .await
-        );
+        let refresh = self.client.update_provider(Box::new(self.peer.clone()));
+        assert!(refresh.await);
         let token = {
             let mut script = self.peer.script.lock().unwrap();
             script.operation = operation;
@@ -361,34 +373,26 @@ impl History {
         let mut socket_open = false;
         let mut outcome = UpgradeAttemptOutcome::LinkLost;
         let label = match operation {
-            Operation::Acquire | Operation::Stall(_) => {
-                let stage = match operation {
-                    Operation::Stall(stage) => stage_expectation(stage),
-                    _ => (DialStage::AcquireCredential, "timeout_acquire_credential"),
-                };
-                let result = at_deadline(
-                    self.client.list_person_sessions(None),
-                    clock,
-                    Duration::from_secs(10),
-                )
-                .await;
-                assert_eq!(
-                    result,
-                    Err(PersonLinkError::DialTimedOut { stage: stage.0 })
-                );
-                if matches!(operation, Operation::Acquire) {
-                    reservations = 0;
-                    outcome = self.previous;
-                } else {
-                    outcome = UpgradeAttemptOutcome::TransportOrTimeout;
-                }
-                stage.1
+            Operation::Acquire => {
+                reservations = 0;
+                outcome = self.previous;
+                let dial = self.client.list_person_sessions(None);
+                let expired = at_deadline(dial, clock, Duration::from_secs(21)).await;
+                let stage = DialStage::AcquireCredential;
+                assert_eq!(expired, Err(PersonLinkError::DialTimedOut { stage }));
+                "timeout_acquire_credential"
+            }
+            Operation::Stall(at) => {
+                outcome = UpgradeAttemptOutcome::TransportOrTimeout;
+                let dial = self.client.list_person_sessions(None);
+                let expired = at_deadline(dial, clock, Duration::from_secs(10)).await;
+                let (stage, label) = stage_expectation(at);
+                assert_eq!(expired, Err(PersonLinkError::DialTimedOut { stage }));
+                label
             }
             Operation::Refuse(status) => {
-                assert_eq!(
-                    self.client.list_person_sessions(None).await,
-                    Err(PersonLinkError::UpgradeRefused { status })
-                );
+                let refused = self.client.list_person_sessions(None).await;
+                assert_eq!(refused, Err(PersonLinkError::UpgradeRefused { status }));
                 outcome = if status == 503 {
                     let already_reported = std::mem::replace(&mut self.reported_503, true);
                     if already_reported {
@@ -422,17 +426,20 @@ impl History {
                     "connected_call_answered"
                 }
             }
+            Operation::SlowDial => {
+                let mut dial = std::pin::pin!(self.client.list_person_sessions(None));
+                assert!(futures_util::poll!(&mut dial).is_pending());
+                clock.advance(Duration::from_secs(16));
+                let answer = at_deadline(dial, clock, SLOW_HANDSHAKE).await;
+                assert_eq!(answer, Ok(response_page(generation, false)));
+                (socket_open, expected_calls) = (true, 1);
+                "slow_dial_connected"
+            }
             Operation::NoReply => {
                 expected_calls = 1;
-                assert_eq!(
-                    at_deadline(
-                        self.client.list_person_sessions(None),
-                        clock,
-                        Duration::from_secs(30)
-                    )
-                    .await,
-                    Err(PersonLinkError::TimedOut)
-                );
+                let call = self.client.list_person_sessions(None);
+                let expired = at_deadline(call, clock, Duration::from_secs(30)).await;
+                assert_eq!(expired, Err(PersonLinkError::TimedOut));
                 "timeout_call_limit"
             }
             Operation::FirstPage => {
@@ -532,6 +539,7 @@ fn dial_and_refresh_match_the_history_after_every_operation(case: hegel::TestCas
         Operation::Refuse(case.draw(gs::integers::<u16>().min_value(300).max_value(599))),
         Operation::IdleClose,
         Operation::Answer,
+        Operation::SlowDial,
         Operation::NoReply,
         Operation::FirstPage,
         Operation::Partial,

@@ -24,11 +24,12 @@ pub struct SocketLimits {
     pub per_second: u64,
     pub deadline_ms: u64,
 }
+/// The Router ends its own mint after 15 s, so a client waits longer to hear that answer.
 pub const MINT: SocketLimits = SocketLimits {
     connections: 8,
     burst: 10,
     per_second: 2,
-    deadline_ms: 2000,
+    deadline_ms: 20_000,
 };
 pub const BROKER: SocketLimits = SocketLimits {
     connections: 16,

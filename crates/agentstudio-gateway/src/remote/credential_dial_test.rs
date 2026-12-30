@@ -8,9 +8,9 @@ use crate::remote::person_link_settings::{
 use crate::remote::person_link_settings::{
     CredentialFuture, PersonBearerToken, PersonUpgradeCredential,
 };
-use agentstudio_link_quiche::ManualLinkClock;
-use std::sync::Arc;
+use agentstudio_link_quiche::{LinkClock, ManualLinkClock};
 use std::sync::Mutex as StdMutex;
+use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -21,6 +21,8 @@ struct Provider {
     target: Option<PersonLinkUrl>,
     fresh: bool,
     stall_first: bool,
+    /// The credential arrives only once this clock has moved on by this much.
+    slow: Option<(ManualLinkClock, Duration)>,
     outcomes: Arc<StdMutex<Vec<UpgradeAttemptOutcome>>>,
 }
 impl PersonUpgradeCredentialProvider<crate::remote::person_link_settings::PersonLinkUrl>
@@ -38,7 +40,14 @@ impl PersonUpgradeCredentialProvider<crate::remote::person_link_settings::Person
         }
         let n = if self.fresh { outcomes.len() } else { 0 };
         let target = self.target.as_ref().unwrap_or(url).clone();
+        let arrives = self
+            .slow
+            .as_ref()
+            .map(|(clock, wait)| clock.sleep_until(clock.now().after(*wait)));
         Box::pin(async move {
+            if let Some(arrives) = arrives {
+                arrives.await;
+            }
             Ok(PersonUpgradeCredential::new(
                 target,
                 PersonBearerToken::parse(&format!("test.{n}.jwt")).unwrap(),
@@ -185,10 +194,14 @@ async fn acquisition_timeout_leaves_the_same_credential_usable() {
     };
     let client = reader(&listener, provider, clock.clone());
     let mut first = Box::pin(client.list_person_sessions(None));
-    assert!(futures_util::poll!(&mut first).is_pending());
-    clock.advance(CONNECT_LIMIT);
+    // Still waiting at the handshake's limit, the broker's own 20 s and just before 21 s.
+    for step_ms in [0, 10_000, 10_000, 999] {
+        clock.advance(Duration::from_millis(step_ms));
+        assert!(futures_util::poll!(&mut first).is_pending());
+    }
+    clock.advance(Duration::from_millis(1));
     assert_eq!(
-        first.await.unwrap_err(),
+        bounded("acquisition timeout", first).await.unwrap_err(),
         PersonLinkError::DialTimedOut {
             stage: DialStage::AcquireCredential
         }
@@ -209,6 +222,34 @@ async fn acquisition_timeout_leaves_the_same_credential_usable() {
         result.unwrap_err(),
         PersonLinkError::UpgradeRefused { status: 403 }
     );
+}
+
+#[tokio::test]
+async fn a_credential_that_takes_sixteen_seconds_still_reaches_central() {
+    use futures_util::StreamExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let clock = ManualLinkClock::at_unix_ms(1);
+    let provider = Provider {
+        slow: Some((clock.clone(), Duration::from_secs(16))),
+        ..Provider::default()
+    };
+    let client = reader(&listener, provider, clock.clone());
+    let mut call = Box::pin(client.list_person_sessions(None));
+    assert!(futures_util::poll!(&mut call).is_pending());
+    clock.advance(Duration::from_secs(16));
+    bounded("call after a slow credential", async {
+        tokio::select! {
+            result = &mut call => panic!("unexpected result {result:?}"),
+            () = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                stream.readable().await.unwrap();
+                clock.advance(Duration::from_secs(1));
+                let mut socket = tokio_tungstenite::accept_hdr_async(stream, EchoProtocol).await.unwrap();
+                assert!(socket.next().await.unwrap().unwrap().is_text());
+            } => {},
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
