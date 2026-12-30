@@ -1,0 +1,26 @@
+{
+  "folders": {
+    "crates/agentstudio-daemon/src": 36,
+    "crates/agentstudio-daemon/tests/e2e": 37,
+    "crates/agentstudio-gateway-contract/src": 14,
+    "crates/agentstudio-gateway-core/src/remote": 22,
+    "crates/agentstudio-gateway/src": 13,
+    "crates/agentstudio-gateway/src/remote": 18,
+    "crates/agentstudio-link-core/src": 19,
+    "crates/agentstudio-link-quiche/src": 33,
+    "crates/agentstudio-link-quiche/tests/e2e": 19,
+    "crates/agentstudio-link-wire/src": 13,
+    "crates/agentstudio-router-broker/src": 9,
+    "crates/agstui-driving-core/src": 13,
+    "crates/agstui-projection/src": 16,
+    "ui-rs/crates/agstui-native-ui/src": 33,
+    "ui-rs/crates/agstui-native-ui/tests/integration": 29,
+    "ui-rs/crates/agstui-opencode-transport/src": 69,
+    "ui-rs/crates/agstui-switchboard-plugin/src": 27
+  },
+  "limits": {
+    "excludeUnitTestSiblings": true,
+    "maxSrcRootFiles": 8,
+    "maxSubfolderFiles": 16
+  }
+}

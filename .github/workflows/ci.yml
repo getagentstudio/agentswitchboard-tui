@@ -224,6 +224,16 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Validate flake quarantine
         run: bun run scripts/tooling/validate-flake-quarantine.ts
+      - name: Enforce folder file count limits
+        env:
+          FOLDER_LIMIT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+        run: |
+          if [[ -n "$FOLDER_LIMIT_BASE_SHA" ]]; then
+            git cat-file -e "${FOLDER_LIMIT_BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$FOLDER_LIMIT_BASE_SHA"
+            bun run scripts/tooling/check-folder-limits.ts --base-ref "$FOLDER_LIMIT_BASE_SHA"
+          else
+            bun run scripts/tooling/check-folder-limits.ts
+          fi
       - name: Bun tests
         run: bun test
       - uses: actions/setup-node@v4
