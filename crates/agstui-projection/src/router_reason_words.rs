@@ -93,8 +93,9 @@ pub const FILE_TYPE: &str = "Only images and PDF can be sent. Mention a text fil
 pub const TOO_MANY_FILES: &str = "A prompt takes up to 32 files.";
 pub const START_UNKNOWN: &str = "The session may have been started. Press Enter to ask again.";
 pub const CHOICES_REFUSED: &str = "This session's choices aren't available to you.";
+pub const CHOICES_READ_FAILED: &str = "The Mac didn't answer. Try again.";
 pub const CODEX_DISCONNECTED: &str =
-    "The Router isn't connected to Codex yet. Open this chat in Codex.";
+    "Codex chats can't be driven from this TUI yet. Open this chat in Codex.";
 pub const CODEX_START_NOTE: &str = "Codex: start it in Codex for now";
 pub const CODEX_START: &str = "Codex sessions can't be started from here yet.";
 
@@ -311,7 +312,10 @@ pub fn action(reason: ActionReason, agent: &str) -> String {
         ActionReason::NotOpen => command(CommandRefusalCode::SessionClosed).into(),
         ActionReason::NotLoaded => "The agent isn't loaded yet. Send a prompt first.".into(),
         ActionReason::NoCatalogue => {
-            format!("{} doesn't tell its choices yet.", bounded(agent, 55))
+            format!(
+                "{} didn't report any model or mode choices.",
+                bounded(agent, 48)
+            )
         }
     }
 }
@@ -367,6 +371,13 @@ pub fn files(reason: switchboard_session_payloads::session_client::FileRefusal) 
 }
 pub const BEING_DELIVERED: &str = "This prompt is being sent right now.";
 pub const ALREADY_PLACED: &str = "This prompt was already sent.";
+pub const PAGE_SESSION_CHANGED: &str = "The chat changed. Open it again to read these messages.";
+pub const PAGE_REVOKED: &str = "You can no longer read this chat.";
+pub const PAGE_UNAVAILABLE: &str = "Couldn't load these messages. Try again.";
+pub const PAGE_RESYNC_EXHAUSTED: &str =
+    "The chat changed while loading earlier messages. Scroll up to try again.";
+pub const PAGE_INVALID: &str = "Couldn't read this page of messages. Reload the chat.";
+pub const NEWEST_TOO_LARGE: &str = "The newest message is too large to show here.";
 pub const MESSAGE_TOO_LARGE: &str = "This message is too large to show here.";
 pub fn command_refused(
     cause: agentstudio_gateway_contract::session_command_wire::CommandRefusalCause,

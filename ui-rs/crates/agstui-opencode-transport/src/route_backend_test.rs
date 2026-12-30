@@ -60,6 +60,8 @@ pub struct Backend {
     pub hold_options: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
     pub settings_gate: Option<tokio::sync::Notify>,
     pub settings_reply: Mutex<Option<serde_json::Value>>,
+    pub start_options: Option<serde_json::Value>,
+    pub endpoint_id: Option<&'static str>,
     pub directory_reads: AtomicUsize,
     pub catalog_reads: AtomicUsize,
     pub catalog_override:
@@ -93,6 +95,7 @@ pub struct Backend {
     pub echo_rename: bool,
     pub status_reply: Mutex<Option<SessionCommandResult>>,
     pub command_reply: Option<(SessionCommandOutcome, Option<serde_json::Value>)>,
+    pub command_outcomes: Mutex<std::collections::VecDeque<SessionCommandOutcome>>,
     pub decision_reply: Option<ApprovalDecideReply>,
     pub answers: Mutex<Vec<ApprovalDecideArguments>>,
     pub commands: Mutex<Vec<SessionCommandArguments>>,
@@ -131,8 +134,12 @@ impl Backend {
             return Err(offline());
         }
         let (outcome, mut router_reply) = self
-            .command_reply
-            .clone()
+            .command_outcomes
+            .lock()
+            .map_err(|_| offline())?
+            .pop_front()
+            .map(|outcome| (outcome, None))
+            .or_else(|| self.command_reply.clone())
             .unwrap_or((SessionCommandOutcome::OnRecord { receipt: 1 }, None));
         if let Some(title) = echoed {
             router_reply =
@@ -158,7 +165,7 @@ impl GatewayBackendPort for Backend {
             }
             let session = json!({
                 "sessionId":"ses_demo", "machineId":"m", "title":"Demo",
-                "endpoint":{"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"}
+                "endpoint":{"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":self.endpoint_id.unwrap_or("codex-local")}
             });
             let mut demo: ListedSession = serde_json::from_value(session).unwrap();
             if self.catalog.is_some() {
@@ -498,6 +505,9 @@ impl GatewayBackendPort for Backend {
                 let held = self.hold_options.lock().unwrap().take();
                 if let Some(hold) = held {
                     hold.notified().await;
+                }
+                if let Some(options) = &self.start_options {
+                    return Ok(options.clone());
                 }
             }
             if matches!(tool, ClientTool::SessionSettingsChange { .. })

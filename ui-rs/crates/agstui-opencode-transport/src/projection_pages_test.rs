@@ -174,6 +174,25 @@ async fn local(test: impl Future<Output = ()>) {
     tokio::task::LocalSet::new().run_until(test).await;
 }
 
+#[tokio::test]
+async fn archived_chat_keeps_older_pages_without_starting_a_watch() {
+    use crate::opencode_transport::tests::get;
+    use std::sync::atomic::Ordering;
+    const PAGE: &str = "session/ses_demo/message";
+    let (t, backend) = setup_with_backend(Backend::default());
+    backend.newest_order.store(10, Ordering::SeqCst);
+    get(&t, "session").await;
+    let target = t.listed("ses_demo").unwrap().0;
+    t.lock()
+        .change_availability(&target, agstui_projection::AvailabilityEvent::Archived);
+    assert!(t.open_session("ses_demo").await);
+    let head = get(&t, PAGE).await;
+    let next = head["cursor"]["next"].as_str().unwrap();
+    let older = get(&t, &format!("{PAGE}?cursor={next}")).await;
+    assert_eq!(older["data"][1]["id"], "saved:h:item:m7");
+    assert!(t.attached.borrow().is_none());
+}
+
 /// Catches a newest page answered for `Home`, and a page drawn newest first.
 #[tokio::test]
 async fn home_shows_the_first_page_oldest_first_and_pages_down_to_the_tail() {
@@ -304,13 +323,200 @@ async fn a_boundary_refused_twice_is_returned_with_its_reason_and_can_be_asked_a
         let older = format!("{path}?cursor={}", head["cursor"]["next"].as_str().unwrap());
         backend.expire_pin.store(true, SeqCst);
         let refused = send(&transport, &older, None).await;
-        assert_eq!(refused.status, 409);
+        assert_eq!(refused.status, 400);
         let body: Value = serde_json::from_slice(&refused.bytes().await.unwrap()).unwrap();
-        assert_eq!(body["error"], "StartAgain { reason: PinExpired }");
+        assert_eq!(
+            body["message"],
+            "The chat changed while loading earlier messages. Scroll up to try again."
+        );
+        assert_eq!(body["error"], body["message"]);
         // The head, the refused page, one fresh cut and the second refusal.
         assert_eq!(backend.page_calls.load(SeqCst), 4);
         backend.expire_pin.store(false, SeqCst);
         assert_eq!(send(&transport, &older, None).await.status, 200);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn continuous_restarts_recover_at_the_same_boundary_in_the_store() {
+    use agentstudio_gateway_contract::session_read_wire::StartAgainReason as Reason;
+    for reason in [
+        Reason::PinExpired,
+        Reason::RangeDirty,
+        Reason::AttachmentChanged,
+        Reason::PositionUnknown,
+    ] {
+        local(async {
+            let mut reader = Reader::opened(100, 64, 60).await;
+            assert_eq!(reader.shown(), (41..=100).collect::<Vec<_>>());
+            reader.pages().restart_next_older_read(reason);
+            reader.older().await.unwrap();
+            assert_eq!(reader.counts().answered, 4, "{reason:?}");
+            assert_eq!(reader.shown(), (1..=100).collect::<Vec<_>>());
+            assert!(!reader.data().state().has_more_messages(&reader.id));
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn replacement_during_scroll_never_prepends_from_the_new_transcript() {
+    use agentstudio_gateway_contract::session_read_wire::StartAgainReason as Reason;
+    use serde_json::json;
+    for (reason, run) in [
+        (Reason::HistoryReplaced, false),
+        (Reason::RunRestarted, true),
+        (Reason::PinExpired, false),
+        (Reason::RangeDirty, true),
+    ] {
+        local(async {
+            let identity = |id| {
+                if run {
+                    json!({"kind":"inMemoryRun","routerRunId":id})
+                } else {
+                    json!({"kind":"savedHistory","historyId":id})
+                }
+            };
+            let mut reader = Reader::new(100, 64, 60);
+            reader.pages().replace_history(identity("h1"), 100);
+            assert!(reader.transport.refresh_sessions().await);
+            reader.bridge.open(reader.id.clone()).await.unwrap();
+            let messages = |reader: &Reader| {
+                reader.data().read(|state| {
+                    state
+                        .messages(&reader.id)
+                        .iter()
+                        .filter(|row| row.tag() != "idle")
+                        .map(|row| row.id().to_owned())
+                        .collect::<Vec<_>>()
+                })
+            };
+            let prefix = if run { "run" } else { "saved" };
+            let before = messages(&reader);
+            assert_eq!(before.len(), 60);
+            assert!(
+                before
+                    .iter()
+                    .all(|id| id.starts_with(&format!("{prefix}:h1:")))
+            );
+            reader.pages().restart_next_older_read(reason);
+            reader.pages().replace_history(identity("h2"), 50);
+            reader.older().await.unwrap();
+            assert_eq!(
+                messages(&reader),
+                before,
+                "{reason:?} spliced a replacement"
+            );
+            assert!(
+                reader
+                    .transport
+                    .take_history_replacement(reader.id.as_str())
+            );
+            reader.data().evict_session(&reader.id);
+            reader.data().message_sync(&reader.id).await.unwrap();
+            reader.apply_events();
+            assert_eq!(
+                messages(&reader),
+                (1..=50)
+                    .map(|n| format!("{prefix}:h2:group:g{n}"))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                reader.counts().answered,
+                3,
+                "reload should use the installed head"
+            );
+            assert!(
+                !reader
+                    .transport
+                    .take_history_replacement(reader.id.as_str())
+            );
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn queued_head_read_cannot_follow_a_detach_to_the_same_session() {
+    use crate::opencode_transport::tests::get;
+    local(async {
+        let reader = Reader::new(100, 64, 60);
+        let t = &reader.transport;
+        assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
+        let path = "session/ses_demo/message";
+        let head = get(t, path).await;
+        let older = format!("{path}?cursor={}", head["cursor"]["next"].as_str().unwrap());
+        reader.pages().hold();
+        let mut first = Box::pin(send(t, &older, None));
+        reader.started_reads(&mut first, 2).await;
+        let mut queued = Box::pin(send(t, path, None));
+        assert!(poll!(&mut queued).is_pending());
+        assert_eq!(reader.counts().started, 2);
+        t.detach();
+        assert!(t.open_session("ses_demo").await);
+        reader.pages().release();
+        assert_eq!(get(t, path).await["data"], head["data"]);
+        for request in [&mut first, &mut queued] {
+            let response = settled(request).await;
+            assert_eq!(response.status, 400);
+            let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(
+                body["message"],
+                "The chat changed. Open it again to read these messages."
+            );
+        }
+        assert_eq!(reader.counts().started, 3);
+        assert_eq!(reader.counts().cancelled, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn queued_scroll_during_replacement_ends_without_a_stale_cursor_error() {
+    concurrent_scrolls(true).await;
+}
+
+#[tokio::test]
+async fn simultaneous_scrolls_share_the_published_boundary() {
+    concurrent_scrolls(false).await;
+}
+
+async fn concurrent_scrolls(replaced: bool) {
+    use crate::opencode_transport::tests::get;
+    use agentstudio_gateway_contract::session_read_wire::StartAgainReason;
+    local(async {
+        let reader = Reader::new(100, 64, 60);
+        let t = &reader.transport;
+        assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
+        let path = "session/ses_demo/message";
+        let head = get(t, path).await;
+        let older = format!("{path}?cursor={}", head["cursor"]["next"].as_str().unwrap());
+        reader.pages().hold();
+        let mut first = Box::pin(get(t, &older));
+        reader.started_reads(&mut first, 2).await;
+        let mut second = Box::pin(get(t, &older));
+        assert!(poll!(&mut second).is_pending());
+        assert_eq!(reader.counts().started, 2);
+        if replaced {
+            reader
+                .pages()
+                .restart_next_older_read(StartAgainReason::HistoryReplaced);
+            reader.pages().replace_history(
+                serde_json::json!({"kind":"savedHistory","historyId":"h2"}),
+                50,
+            );
+        }
+        reader.pages().release();
+        let page = settled(&mut first).await;
+        if replaced {
+            assert_eq!(page["data"], serde_json::json!([]));
+        } else {
+            assert_eq!(page["data"][0]["id"], "saved:h:group:g40");
+        }
+        assert!(page["cursor"]["next"].is_null());
+        assert_eq!(settled(&mut second).await, page);
+        assert_eq!(reader.counts().answered, if replaced { 3 } else { 2 });
     })
     .await;
 }

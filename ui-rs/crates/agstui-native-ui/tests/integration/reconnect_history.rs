@@ -18,6 +18,150 @@ use std::{
 
 const REPLACEMENT: &str = "Fixture history from replacement snapshot";
 const BANNER: &str = "Connection lost.";
+
+#[derive(Default)]
+struct ReplacedOnScroll {
+    replaced: bool,
+    fresh_reads: usize,
+}
+
+impl relay_server::Script for ReplacedOnScroll {
+    fn take_hold(&mut self) -> bool {
+        false
+    }
+
+    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+        match name {
+            "session_approvals_list" => return Some(json!({"status":"ready","items":[]})),
+            "session_read_page" => {}
+            _ => return None,
+        }
+        let selector = &args["selector"];
+        if selector["kind"] == "olderThan" {
+            assert!(!self.replaced);
+            assert_eq!(selector["before"], "41");
+            self.replaced = true;
+            return Some(
+                json!({"kind":"startAgain","target":args["target"],"reason":"historyReplaced"}),
+            );
+        }
+        assert_eq!(selector["kind"], "newest");
+        let (history, first, last, older) = if self.replaced {
+            self.fresh_reads += 1;
+            ("h2", 1, 50, json!({"kind":"exhausted"}))
+        } else {
+            ("h1", 41, 100, json!({"kind":"more","from":"41"}))
+        };
+        let messages = (first..=last).map(|id| {
+            json!({"items":[{"id":format!("m{id}"),"order":id.to_string(),"firstSeenAtMs":10,
+                "body":{"kind":"assistant","group":{"id":format!("g{id}"),"order":id.to_string()},
+                "body":{"kind":"message","text":{"text":format!("{history} passage {id}"),"cut":false}}}}]})
+        }).collect::<Vec<_>>();
+        Some(json!({"kind":"ok","target":args["target"],"page":{
+            "asOf":{"kind":"savedHistory","historyId":history,"event":last.to_string()},
+            "pinId":format!("pin-{history}"),"messages":messages,"older":older,"newer":{"kind":"exhausted"}
+        }}))
+    }
+}
+
+#[test]
+fn scrolling_into_replaced_history_reloads_without_splicing_or_toasting() {
+    crate::shell_schedule::one_worker!();
+    let app = crate::shell_schedule::default_app();
+    let (stream, relay) = UnixStream::pair().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut peer = ReplacedOnScroll::default();
+        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+        peer
+    });
+    let done = Rc::new(Cell::new(false));
+    let seen = done.clone();
+    let result = run_with_stream(
+        app,
+        stream,
+        CliOptions {
+            session: Some(relay_server::SESSION.parse().unwrap()),
+            workspace: Some(WORKSPACE.parse().unwrap()),
+            machine: None,
+        },
+        Arc::new(ManualLinkClock::new()),
+        None,
+        |ui| {
+            let weak = ui.weak();
+            let id = adapter_api::generated::SessionID::from(relay_server::SESSION.to_owned());
+            let mut scrolling = false;
+            let mut settled = 0;
+            let mut budget = 600;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let screen = frame.text();
+                assert!(
+                    budget > 0,
+                    "scrolling={scrolling}, settled={settled}: {screen}"
+                );
+                budget -= 1;
+                cx.app().request_redraw();
+                if let Some(notice) = ui.toasts.current() {
+                    assert_ne!(
+                        notice.variant,
+                        opencode_tui_ui::toast::Variant::Error,
+                        "{}",
+                        notice.message
+                    );
+                }
+                if !scrolling {
+                    if !screen.contains("h1 passage 100") {
+                        return;
+                    }
+                    scrolling = true;
+                }
+                let (rows, more) = ui.data.read(|state| {
+                    let rows = state
+                        .messages(&id)
+                        .iter()
+                        .map(|row| serde_json::to_value(row).unwrap())
+                        .filter(|row| row["type"] != "idle")
+                        .collect::<Vec<_>>();
+                    (rows, state.has_more_messages(&id))
+                });
+                let replaced = rows
+                    .iter()
+                    .any(|row| row["id"].as_str().unwrap().starts_with("saved:h2:"));
+                if !replaced && settled == 0 {
+                    if more && budget % 3 == 0 {
+                        cx.app().defer(move |_| {
+                            ui.keymap.dispatch("session.page.up", None);
+                        });
+                    }
+                    return;
+                }
+                assert_eq!(rows.len(), 50, "mixed or incomplete replacement: {screen}");
+                for (index, row) in rows.iter().enumerate() {
+                    let number = index + 1;
+                    assert_eq!(row["id"], format!("saved:h2:group:g{number}"));
+                    assert_eq!(row["content"][0]["text"], format!("h2 passage {number}"));
+                }
+                assert!(!more);
+                if settled == 0 && !screen.contains("h2 passage") {
+                    return;
+                }
+                assert!(
+                    screen.contains("h2 passage") && !screen.contains("h1 passage"),
+                    "{screen}"
+                );
+                settled += 1;
+                if settled == 25 {
+                    seen.set(true);
+                    cx.quit();
+                }
+            });
+        },
+    );
+    assert_eq!(result, Ok(()));
+    let peer = server.join().unwrap();
+    assert!(peer.replaced && peer.fresh_reads > 0 && done.get());
+}
+
 struct Reset(u32, UnixStream);
 impl Reset {
     fn send(self) {

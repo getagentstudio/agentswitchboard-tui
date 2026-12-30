@@ -6,10 +6,9 @@ use crate::{
     SwitchboardTransport,
     attached_session::Attachment,
     first_window::{FirstPageWalk, FirstWindow},
-    opencode_route_table::refusal,
     opencode_transport::{Reply, Screen},
     page_in_flight::{PagePurpose, PageRequest},
-    page_steps::{PageRefusal, retired_pin},
+    page_steps::page_failure,
     session_events::prior_message_row,
 };
 use adapter_api::transport::Response;
@@ -18,9 +17,10 @@ use agentstudio_gateway_contract::{
     session_contract::SessionRef,
     session_read_wire::ReadPageReply,
 };
+use agstui_driving_core::transcript_paging::PagingFailure;
 use agstui_projection::{
-    ObservationDelta, OlderEdge, PageTicket, ProjectedMessage, ProjectionLimits, SessionProjection,
-    WindowDelta,
+    ObservationDelta, OlderEdge, PageTicket, ProjectedMessage, ProjectionLimits, ProjectionNotice,
+    SessionProjection, WindowDelta,
 };
 use serde_json::Value;
 
@@ -59,7 +59,7 @@ impl Attachment {
         let open_id = u64::MAX - self.walks;
         let (messages, ticket, args) =
             SessionProjection::open(self.target.clone(), open_id, limits)
-                .map_err(|_| refusal(409, "invalid attachment"))?;
+                .map_err(|_| page_failure(PagingFailure::InvalidPage))?;
         self.abandon_page();
         let walk = FirstPageWalk {
             window: FirstWindow { open_id, messages },
@@ -78,30 +78,30 @@ impl Attachment {
         ticket: &PageTicket,
         reply: ReadPageReply,
     ) -> Result<WalkStep, Response> {
-        let superseded = || refusal(409, "superseded page");
+        let superseded = || page_failure(PagingFailure::SessionChanged);
         // Out of the slot until the next read puts it back, so a failed walk is gone.
         let mut walk = self.take_walk(ticket).ok_or_else(superseded)?;
-        if let Some(reason) = retired_pin(ticket, &reply) {
-            if std::mem::replace(&mut walk.fresh_cut_taken, true) {
-                return Err(refusal(
-                    409,
-                    &format!("StartAgain {{ reason: {reason:?} }}"),
-                ));
-            }
-            let request = walk.window.messages.refresh_newest();
-            return Ok(WalkStep::Read(
-                self.send_page(request, PagePurpose::FirstPage(walk)),
-            ));
-        }
         let delta = walk
             .window
             .messages
             .publish(ticket.clone(), reply)
-            .map_err(|_| PageRefusal::Invalid.response())?;
+            .map_err(|_| page_failure(PagingFailure::InvalidPage))?;
         match delta {
             WindowDelta::Replaced { .. } | WindowDelta::PrependedOlder { .. } => {}
             WindowDelta::IgnoredStale => return Err(superseded()),
-            WindowDelta::Notice(notice) => return Err(PageRefusal::Notice(notice).response()),
+            WindowDelta::Notice(ProjectionNotice::StartAgain { .. }) => {
+                if std::mem::replace(&mut walk.fresh_cut_taken, true) {
+                    return Err(page_failure(PagingFailure::ResyncExhausted));
+                }
+                let request = walk.window.messages.refresh_newest();
+                return Ok(WalkStep::Read(
+                    self.send_page(request, PagePurpose::FirstPage(walk)),
+                ));
+            }
+            WindowDelta::Notice(ProjectionNotice::MessageTooLarge { .. }) => {
+                return Err(page_failure(PagingFailure::MessageTooLarge));
+            }
+            WindowDelta::Notice(_) => return Err(page_failure(PagingFailure::InvalidPage)),
         }
         if let Some(request) = walk.window.messages.request_older() {
             return Ok(WalkStep::Read(
@@ -111,14 +111,14 @@ impl Attachment {
         if walk.window.messages.needs_fresh_cut()
             || !matches!(walk.window.messages.older(), OlderEdge::Exhausted)
         {
-            return Err(refusal(409, "no older pin"));
+            return Err(page_failure(PagingFailure::PageUnavailable));
         }
         // A page short of the limit reads as the whole session. Never pass a window cut for
         // its size off as one.
         if walk.window.messages.newer_trimmed()
             && walk.window.messages.messages().len() < walk.limit
         {
-            return Err(refusal(409, "the first page does not fit"));
+            return Err(page_failure(PagingFailure::MessageTooLarge));
         }
         let limit = walk.limit;
         self.first_window = Some(walk.window);
@@ -201,23 +201,15 @@ impl SwitchboardTransport {
                 Err(refused) => break Err(refused),
             };
             let exchanged = self.exchange_page(request).await;
-            let shown = shown_attachment(&mut self.lock(), &target, generation).is_some();
             let Some((pending, answer)) = exchanged else {
-                break Err(refusal(
-                    409,
-                    if shown {
-                        "superseded page"
-                    } else {
-                        "session changed"
-                    },
-                ));
+                break Err(page_failure(PagingFailure::SessionChanged));
             };
             let Ok(reply) = answer else {
-                break Err(refusal(502, "page unavailable"));
+                break Err(page_failure(PagingFailure::PageUnavailable));
             };
             let mut state = self.lock();
             step = shown_attachment(&mut state, &target, generation)
-                .ok_or_else(|| refusal(409, "session changed"))
+                .ok_or_else(|| page_failure(PagingFailure::SessionChanged))
                 .and_then(|a| a.continue_walk(&pending.ticket, reply));
             if matches!(step, Ok(WalkStep::Ready(_))) && self.name_from_history(&mut state) {
                 drop(state);

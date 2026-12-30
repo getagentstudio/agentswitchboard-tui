@@ -354,6 +354,33 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     return;
                 }
                 let reply = cx.fetch(fetch).await;
+                // Revocation can clear the active snapshot before the command reply arrives.
+                let confirmation = match name {
+                    ARCHIVE => Some(("/data/archived", "Archived.")),
+                    CLOSE => Some(("/data/closed", "Session closed (reloadable)")),
+                    REOPEN => Some(("/data/reopened", "Chat reopened")),
+                    _ => None,
+                };
+                if let Some((field, message)) = confirmation
+                    && let Ok(value) = &reply
+                    && value.pointer(field).and_then(|v| v.as_bool()) == Some(true)
+                {
+                    if name == ARCHIVE {
+                        source.state().send(crate::PluginAction::RefreshSessions);
+                    }
+                    cx.with(|host| {
+                        if !matches!(host.route(), Route::Session{id} if id == active.target.session_id) {
+                            return;
+                        }
+                        if name == ARCHIVE && !host.edit_tab(opencode_plugin_abi::TabEdit::Close {
+                            session: Some(active.target.session_id.clone()),
+                        }) {
+                            host.navigate(Route::Home);
+                        }
+                        host.toast(Toast::new(Variant::Info, message));
+                    });
+                    return;
+                }
                 if !still_active(&source, &active) {
                     cx.with(|host| {
                         if matches!(host.route(), Route::Session{id} if id == active.target.session_id) {
@@ -370,33 +397,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                             SanitizedText::sanitize(reason).as_str(),
                         ))
                     }
-                    Ok(value)
-                        if name == REOPEN
-                            && value.pointer("/data/reopened").is_some_and(|v| v == true) =>
-                    {
-                        host.toast(Toast::new(Variant::Info, "Chat reopened"))
-                    }
-                    Ok(value)
-                        if name == CLOSE
-                            && value.pointer("/data/closed").and_then(|v| v.as_bool())
-                                == Some(true) =>
-                    {
-                        host.toast(Toast::new(Variant::Info, "Session closed (reloadable)"));
-                    }
-                    Ok(value)
-                        if name == ARCHIVE
-                            && value.pointer("/data/archived").and_then(|v| v.as_bool())
-                                == Some(true) =>
-                    {
-                        source.state().send(crate::PluginAction::RefreshSessions);
-                        if !host.edit_tab(opencode_plugin_abi::TabEdit::Close {
-                            session: Some(active.target.session_id.clone()),
-                        }) {
-                            host.navigate(Route::Home);
-                        }
-                        host.toast(Toast::new(Variant::Info, "Archived."));
-                    }
-                    Ok(_) if matches!(name, CLOSE | ARCHIVE | REOPEN) => {
+                    Ok(_) if confirmation.is_some() => {
                         host.toast(Toast::new(Variant::Error, "Command not confirmed"))
                     }
                     Ok(value) if name == PULL => {

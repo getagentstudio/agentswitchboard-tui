@@ -4,7 +4,9 @@
 //! screen has not loaded retire the pin.
 use agentstudio_gateway_contract::{
     observation_records::RawRouterItem,
-    session_read_wire::{PageSelector, ReadPageArguments, ReadPageReply, SearchHitRef},
+    session_read_wire::{
+        PageSelector, ReadPageArguments, ReadPageReply, SearchHitRef, StartAgainReason,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -28,12 +30,14 @@ pub struct ReadCounts {
 }
 
 struct Book {
+    identity: Value,
     newest: u64,
     revisions: BTreeMap<u64, u64>,
     event: u64,
     unloaded_bound: usize,
     unloaded: BTreeSet<u64>,
     dirty: bool,
+    restart: Option<StartAgainReason>,
     pin: Option<Pin>,
     pins_taken: u64,
     counts: ReadCounts,
@@ -76,12 +80,14 @@ impl ScriptedPages {
     pub fn new(newest: u64, unloaded_bound: usize) -> Self {
         Self {
             book: Mutex::new(Book {
+                identity: json!({"kind":"savedHistory","historyId":"h"}),
                 newest,
                 revisions: BTreeMap::new(),
                 event: 1000,
                 unloaded_bound,
                 unloaded: BTreeSet::new(),
                 dirty: false,
+                restart: None,
                 pin: None,
                 pins_taken: 0,
                 counts: ReadCounts::default(),
@@ -127,6 +133,18 @@ impl ScriptedPages {
     }
     pub fn release(&self) {
         self.answerable.send_replace(usize::MAX);
+    }
+
+    pub fn restart_next_older_read(&self, reason: StartAgainReason) {
+        self.book().restart = Some(reason);
+    }
+
+    pub fn replace_history(&self, identity: Value, newest: u64) {
+        let mut book = self.book();
+        book.identity = identity;
+        book.newest = newest;
+        book.pin = None;
+        book.revisions.clear();
     }
 
     /// The gateway let its copy of the session go, and the pin with it.
@@ -195,6 +213,10 @@ impl Book {
         let (first, last) = match &args.selector {
             PageSelector::Newest => (newest.saturating_sub(limit - 1).max(1), newest),
             PageSelector::OlderThan { pin_id, before } => {
+                if let Some(reason) = self.restart.take() {
+                    self.pin = None;
+                    return json!({"kind":"startAgain", "reason":reason});
+                }
                 if std::mem::take(&mut self.dirty) {
                     self.pin = None;
                     return refused("rangeDirty");
@@ -249,8 +271,10 @@ impl Book {
                 json!({"kind":"exhausted"})
             }
         };
+        let mut position = self.identity.clone();
+        position["event"] = json!(pin.as_of.to_string());
         json!({"kind":"ok","page":{
-            "pinId":pin.id, "asOf":{"kind":"savedHistory","historyId":"h","event":pin.as_of.to_string()},
+            "pinId":pin.id, "asOf":position,
             "messages":messages, "older":edge(first > 1, first), "newer":edge(last < newest, last)
         }})
     }

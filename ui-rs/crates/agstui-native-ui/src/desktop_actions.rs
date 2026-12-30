@@ -180,7 +180,7 @@ pub(crate) fn watch_session_route(
     let dismiss = tui.weak();
     tui.app.on_message(move |_, _: &DismissNotice| {
         if let Some(tui) = dismiss.upgrade() {
-            tui.toasts.dismiss();
+            crate::toast_notices::dismiss(&tui);
         }
     });
     crate::chat_recovery::install(tui, transport.clone());
@@ -195,7 +195,7 @@ pub(crate) fn watch_session_route(
             && tui.dialogs.is_open()
             && tui.dialogs.key().as_deref() != Some("open")
         {
-            tui.toasts.dismiss();
+            crate::toast_notices::dismiss(&tui);
         }
         if (*previous.borrow() != route
             || tui.dialogs.is_open()
@@ -206,7 +206,7 @@ pub(crate) fn watch_session_route(
             }))
             && handle.state().reset_interrupt()
         {
-            tui.toasts.error("Interrupt cancelled");
+            crate::toast_notices::show_error(&tui, "Interrupt cancelled");
         }
         if *previous.borrow() == route
             && (!matches!(&*route, Route::Home) || Rc::ptr_eq(&previous.borrow(), &route))
@@ -306,7 +306,7 @@ pub(crate) fn install(
             if let Some(ui) = window.upgrade() {
                 match search {
                     Ok(query) => show(&ui, &query),
-                    Err(message) => ui.toasts.error(message),
+                    Err(message) => crate::toast_notices::show_error(&ui, message),
                 };
             }
         });
@@ -476,7 +476,7 @@ fn submit_decision(
                     drop(tui.data.form_sync(&location));
                 }
             } else if let Some(tui) = weak.upgrade() {
-                tui.toasts.error("Approval decision could not be submitted");
+                crate::toast_notices::show_error(&tui, "Approval decision could not be submitted");
             }
             handle.state().refresh();
         },
@@ -514,7 +514,7 @@ pub(super) fn focus(
                 return;
             }
             let Some((id, info)) = id else {
-                tui.toasts.error("Session unavailable");
+                crate::toast_notices::show_error(&tui, "Session unavailable");
                 return;
             };
             let already_mounted = matches!(&*route,Route::Session{id:shown} if shown.as_str()==id);

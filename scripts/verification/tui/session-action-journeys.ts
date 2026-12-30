@@ -116,7 +116,12 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   send("Escape");
   await observe("rename-closed", (s) => !s.includes("Sessions"));
   await palette("fork", commands.fork);
-  await visible("whole-fork", "Full session");
+  const forkDialog = await observe(
+    "whole-fork",
+    (s) => s.includes(commands.fork) && s.includes("Create a new session") && /\bCancel\b.*\bFork\b/.test(s),
+  );
+  assert(!forkDialog.includes("Search"), "fork confirm dialog showed a Search input");
+  assert(!forkDialog.includes("Full session"), "legacy fork select option still shown");
   send("Enter");
   await observe(
     "fork-refusal",

@@ -95,14 +95,17 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
 
   await driver.step("Whole fork opens the child", ["08-fork-success"], async () => {
     await command("/fork");
-    await driver.visible("fork-dialog", commands.fork, "Full session");
+    const dialog = await driver.visible("fork-dialog", commands.fork, "Create a new session", "Cancel");
+    assert(/\bCancel\b.*\bFork\b/.test(dialog.all), "fork confirm dialog missing Cancel/Fork buttons");
+    assert(!dialog.all.includes("Search"), "fork confirm dialog showed a Search input");
+    assert(!dialog.all.includes("Full session"), "legacy fork select option still shown");
     const offset = driver.log().length;
     driver.send("Enter");
     await driver.logged("child session", offset, /fixture-forked child=/);
     await driver.capture(
       "08-fork-success",
       (view) =>
-        !view.all.includes("Full session") &&
+        !view.all.includes("Create a new session") &&
         view.all.includes("fixture forkSession") &&
         // Tab titles don't fit 48 columns, so the end may be cut.
         /fork of second dail/i.test(view.all),
@@ -185,14 +188,17 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
   let refusedFork = "";
   await driver.step("Unsupported fork keeps the parent open", ["09-fork-refusal"], async () => {
     await command("/fork");
-    await driver.visible("fork-refusal-dialog", commands.fork, "Full session");
+    const dialog = await driver.visible("fork-refusal-dialog", commands.fork, "Create a new session", "Cancel");
+    assert(/\bCancel\b.*\bFork\b/.test(dialog.all), "fork confirm dialog missing Cancel/Fork buttons");
+    assert(!dialog.all.includes("Search"), "fork confirm dialog showed a Search input");
+    assert(!dialog.all.includes("Full session"), "legacy fork select option still shown");
     const offset = driver.log().length;
     driver.send("Enter");
     // Keep the notice even at a grid where the refusal reason never appears.
     refusedFork = (await driver.observe("fork-notice", ({ raw }) => / x +\u2503/.test(raw))).all;
     const view = await driver.capture(
       "09-fork-refusal",
-      ({ all }) => !all.includes("Full session") && all.includes("This agent can't copy a session."),
+      ({ all }) => !all.includes("Create a new session") && all.includes("This agent can't copy a session."),
     );
     assert(view.all.includes("Session compacted"), "parent transcript replaced");
     assert(!driver.log().slice(offset).includes("fixture-forked"), "refused fork made a child");

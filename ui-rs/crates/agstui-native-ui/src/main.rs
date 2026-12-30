@@ -8,6 +8,8 @@ use agstui_native_ui::{
 use std::{process::ExitCode, sync::Arc};
 use system_link_clock::SystemLinkClock;
 
+const USAGE: &str = "agstui [-s|--session id-or-name] [--machine UUIDv7] [--workspace UUIDv7]";
+
 fn launch() -> Result<(), StartupError> {
     process_hardening::apply()?;
     // Still one thread: take Rex's OSC 7577 token out of the environment before any other
@@ -44,7 +46,7 @@ fn launch() -> Result<(), StartupError> {
         flag => {
             println!("agstui {}", env!("CARGO_PKG_VERSION"));
             if flag == Invocation::Help {
-                println!("agstui [--machine UUIDv7] [--session id-or-name] [--workspace UUIDv7]");
+                println!("{USAGE}");
             }
             Ok(())
         }
@@ -55,6 +57,9 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("agstui-ui: {error}");
+            if matches!(error, StartupError::Arguments) {
+                eprintln!("{USAGE}");
+            }
             ExitCode::FAILURE
         }
     }

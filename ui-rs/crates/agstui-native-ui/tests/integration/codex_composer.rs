@@ -89,7 +89,8 @@ fn exercise(width: u16, height: u16, missing: Option<&'static str>) {
             tui.app.on_headless_frame(move |cx, frame| {
                 let ui = window.upgrade().unwrap();
                 let screen = frame.text();
-                let reason = "The Router isn't connected to Codex yet. Open this chat in Codex.";
+                let reason =
+                    "Codex chats can't be driven from this TUI yet. Open this chat in Codex.";
                 assert!(
                     ![
                         "Connection lost",
@@ -102,16 +103,22 @@ fn exercise(width: u16, height: u16, missing: Option<&'static str>) {
                     .any(|s| screen.contains(s)),
                     "{screen}"
                 );
+                if phase == 0 {
+                    assert!(
+                        screen.matches("Codex chats can't be driven").count() <= 1,
+                        "{screen}"
+                    );
+                }
                 let (state, keys) = match phase {
                     0 if missing.is_some()
-                        && screen.contains("The Router isn't connected")
+                        && screen.contains("Codex chats can't be driven")
                         && screen.contains("Codex ·") =>
                     {
                         ("open", "/models")
                     }
                     0 if screen.contains("Native transcript")
                         && screen.contains("Codex · Auto")
-                        && screen.contains("The Router isn't connected") =>
+                        && screen.contains("Codex chats can't be driven") =>
                     {
                         ("open", "/models")
                     }
@@ -119,7 +126,7 @@ fn exercise(width: u16, height: u16, missing: Option<&'static str>) {
                         ("", "\n")
                     }
                     2 if ui.toasts.current().is_some_and(|n| n.message == reason)
-                        && screen.contains("The Router") =>
+                        && screen.contains("Codex chats") =>
                     {
                         ("models", "")
                     }
@@ -161,12 +168,12 @@ fn exercise(width: u16, height: u16, missing: Option<&'static str>) {
                     );
                 }
                 if state == "draft" {
-                    assert!(screen.contains("The Router isn't connected to Codex yet."));
-                    assert!(screen.contains(if width >= 80 {
-                        "Open this chat in Codex."
+                    let strip = if width >= 80 {
+                        reason
                     } else {
-                        "…"
-                    }));
+                        "Codex chats can't be driven from this TUI…"
+                    };
+                    assert!(screen.contains(strip), "{screen}");
                     assert!(!screen.contains("Queue prompt"));
                     ui.keymap.dispatch("prompt.queue", None);
                     assert_eq!(
@@ -277,7 +284,7 @@ fn every_blocked_codex_action_explains_the_missing_log() {
                     };
                     assert_eq!(
                         notice.message,
-                        "The Router isn't connected to Codex yet. Open this chat in Codex.",
+                        "Codex chats can't be driven from this TUI yet. Open this chat in Codex.",
                         "{screen}"
                     );
                     assert!(!ui.dialogs.is_open(), "{screen}");
@@ -292,7 +299,7 @@ fn every_blocked_codex_action_explains_the_missing_log() {
                     cx.quit();
                     return;
                 }
-                if !screen.contains("The Router isn't connected") || !screen.contains("Codex ·") {
+                if !screen.contains("Codex chats can't be driven") || !screen.contains("Codex ·") {
                     return;
                 }
                 let action = actions[step.get()];
@@ -335,7 +342,7 @@ fn every_blocked_codex_action_explains_the_missing_log() {
 }
 
 #[test]
-fn home_explains_codex_without_offering_a_start_and_translates_host_errors() {
+fn home_explains_codex_without_offering_a_start_and_preserves_submission_errors() {
     crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
     crate::shell_schedule::schedule_ui(&app);
@@ -403,9 +410,10 @@ fn home_explains_codex_without_offering_a_start_and_translates_host_errors() {
                             ui.toasts.error("declared error 409");
                         });
                     }
-                    3 if ui.toasts.current().is_some_and(|n| {
-                        n.message == agstui_opencode_transport::REQUEST_FAILED
-                    }) =>
+                    3 if ui
+                        .toasts
+                        .current()
+                        .is_some_and(|n| n.message == "declared error 409") =>
                     {
                         cx.app().defer(move |_| {
                             let mut notice = ui.toasts.current().unwrap();

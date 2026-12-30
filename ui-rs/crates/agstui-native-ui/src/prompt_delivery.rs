@@ -23,10 +23,10 @@ impl Delivery {
     }
     pub(super) fn replay(self, ui: &Tui) {
         if ui.keymap.dispatch(self.name(), None) != RunResult::Ok {
-            ui.toasts.error(READ_FAILED);
+            crate::toast_notices::show_error(ui, READ_FAILED);
         } else if matches!(self, Self::Queue) && ui.keymap.mode() == "autocomplete" {
             // OpenCode consumes Queue even when it cannot complete a server command.
-            ui.toasts.error("This prompt cannot be queued");
+            crate::toast_notices::show_error(ui, "This prompt cannot be queued");
         }
     }
 }
@@ -217,7 +217,7 @@ pub(super) fn wait_for_mode(
                     }
                     match result {
                         Err(reason) if reason == "Stopped waiting. Your prompt was not sent." => {
-                            ui.toasts.error(reason)
+                            crate::toast_notices::show_error(&ui, reason)
                         }
                         Err(reason) => crate::prompt_reason::refuse(&ui, reason),
                         Ok(())
@@ -274,7 +274,7 @@ pub(super) fn wait_for_stop(
             }
             if let Some(reason) = client.prompt_loss_reason(Some(&held.id)) {
                 if held.wait.finish() {
-                    ui.toasts.error(reason);
+                    crate::toast_notices::show_error(&ui, reason);
                 }
                 return;
             }

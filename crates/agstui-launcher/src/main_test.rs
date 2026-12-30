@@ -2,6 +2,18 @@ use super::{canonical_uuid, parse_args};
 use std::ffi::OsString;
 
 #[test]
+fn usage_lists_session_aliases_and_scope_flags() {
+    assert_eq!(
+        parse_args(["-s".into()].into_iter()).unwrap_err(),
+        format!("invalid argument\n{}", super::USAGE)
+    );
+    assert_eq!(
+        super::USAGE,
+        "agstui [-s|--session UUIDv4|UUIDv7] [--machine UUIDv7] [--workspace UUIDv7]"
+    );
+}
+
+#[test]
 fn launch_arguments_require_unique_flags_and_distinguish_sessions_from_workspaces() {
     let id = "01905563-9acd-7123-a923-456789abcdef";
     let v4 = "01905563-9acd-4123-a923-456789abcdef";
@@ -10,6 +22,8 @@ fn launch_arguments_require_unique_flags_and_distinguish_sessions_from_workspace
     assert_eq!(parse_args(valid.clone().into_iter()).unwrap(), valid);
     for input in [
         vec!["--session".into(), v4.into()],
+        vec!["-s".into(), v4.into()],
+        vec![format!("-s={}", v4.to_uppercase()).into()],
         vec![format!("--session={}", v4.to_uppercase()).into()],
     ] {
         assert_eq!(
@@ -19,6 +33,7 @@ fn launch_arguments_require_unique_flags_and_distinguish_sessions_from_workspace
     }
     for input in [
         vec!["--machine".into(), id.into(), "--session".into(), v4.into()],
+        vec!["--machine".into(), id.into(), format!("-s={v4}").into()],
         vec![
             format!("--machine={id}").into(),
             "--session".into(),
@@ -38,6 +53,14 @@ fn launch_arguments_require_unique_flags_and_distinguish_sessions_from_workspace
     }
     for args in [
         vec!["--session", id, "--session", id],
+        vec!["-s", id, "--session", v4],
+        vec!["--session", id, "-s", v4],
+        vec!["-s="],
+        vec!["-s", "name"],
+        vec!["-s", "01905563-9acd-7123-7923-456789abcdef"],
+        vec!["-s=01905563-9acd-5123-a923-456789abcdef"],
+        vec!["-s=01905563-9acd-7123-a923-456789abcde\n"],
+        vec!["-s=01905563-9acd-7123-a923-456789abcdef", "-s", id],
         vec!["--workspace", id, "--workspace", id],
         vec!["--unknown", id],
         vec!["--workspace", v4],
@@ -61,8 +84,10 @@ fn launch_arguments_require_unique_flags_and_distinguish_sessions_from_workspace
         vec!["--version", "--help"],
         vec!["positional"],
     ] {
-        assert!(
-            parse_args(args.iter().map(OsString::from)).is_err(),
+        let error = parse_args(args.iter().map(OsString::from)).unwrap_err();
+        assert_eq!(
+            error.lines().skip(1).collect::<Vec<_>>(),
+            [super::USAGE],
             "{args:?}"
         );
     }

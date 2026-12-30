@@ -3,6 +3,93 @@ use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::{Hegel, generators as draw};
 
 #[test]
+fn short_session_preserves_lookup_and_rejection_for_arbitrary_text() {
+    Hegel::new(|case| {
+        let text = case.draw(draw::text());
+        let expected = parse(["--session".into(), text.clone().into()].into_iter());
+        assert_eq!(
+            parse(["-s".into(), text.clone().into()].into_iter()),
+            expected
+        );
+        assert_eq!(parse([format!("-s={text}").into()].into_iter()), expected);
+        assert_eq!(
+            parse([format!("--session={text}").into()].into_iter()),
+            expected
+        );
+    })
+    .settings(campaign_settings("native session alias", 1000))
+    .run();
+}
+
+#[test]
+fn session_spelling_preserves_the_target_in_every_scope_order() {
+    let machine = "00000000-0000-7000-8000-000000000001";
+    let workspace = "00000000-0000-7000-8000-000000000002";
+    Hegel::new(|case| {
+        let suffix = case.draw(draw::integers::<u32>());
+        let version = if case.draw(draw::booleans()) { 4 } else { 7 };
+        let id = format!("aaaaaaaa-0000-{version}000-a000-{suffix:012x}");
+        let expected = Invocation::Launch(super::CliOptions {
+            session: Some(id.parse().unwrap()),
+            machine: Some(machine.parse().unwrap()),
+            workspace: Some(workspace.parse().unwrap()),
+        });
+        let value = if case.draw(draw::booleans()) {
+            id.to_uppercase()
+        } else {
+            id
+        };
+        let flag = if case.draw(draw::booleans()) {
+            "-s"
+        } else {
+            "--session"
+        };
+        let inline = format!("{flag}={value}");
+        let session = if case.draw(draw::booleans()) {
+            vec![inline.as_str()]
+        } else {
+            vec![flag, &value]
+        };
+        let machine = &["--machine", machine][..];
+        let workspace = &["--workspace", workspace][..];
+        for order in [
+            [&session[..], machine, workspace],
+            [&session, workspace, machine],
+            [machine, &session, workspace],
+            [workspace, &session, machine],
+            [machine, workspace, &session],
+            [workspace, machine, &session],
+        ] {
+            assert_eq!(
+                parse(order.concat().into_iter().map(Into::into)).unwrap(),
+                expected
+            );
+        }
+    })
+    .settings(campaign_settings("native scoped session", 1000))
+    .run();
+}
+
+#[test]
+fn mixed_session_aliases_cannot_overwrite_a_lookup_or_id() {
+    Hegel::new(|case| {
+        let suffix = case.draw(draw::integers::<u32>());
+        let id = format!("00000000-0000-7000-8000-{suffix:012x}");
+        let name = format!("会話={suffix}");
+        for (first, second) in [("-s", "--session"), ("--session", "-s")] {
+            for (a, b) in [(&name, &id), (&id, &name), (&name, &name), (&id, &id)] {
+                assert_eq!(
+                    parse([format!("{first}={a}").into(), second.into(), b.into()].into_iter()),
+                    Err(crate::StartupError::Arguments)
+                );
+            }
+        }
+    })
+    .settings(campaign_settings("native duplicate session", 1000))
+    .run();
+}
+
+#[test]
 fn launcher_accepts_only_valid_flag_sequences() {
     let labels = [
         "session",
@@ -29,6 +116,10 @@ fn launcher_accepts_only_valid_flag_sequences() {
         "machine duplicate",
         "machine with help",
         "machine noncanonical",
+        "short session",
+        "inline short session",
+        "duplicate short then long",
+        "duplicate long then short",
     ];
     let mut reach = ReachTracker::new(&labels);
     Hegel::new(|case| {
@@ -37,6 +128,7 @@ fn launcher_accepts_only_valid_flag_sequences() {
         let second = format!("00000000-0000-7000-a000-{suffix:012x}");
         let v4 = first.replace("-7000-", "-4000-");
         let inline = format!("--session={v4}");
+        let short = format!("-s={v4}");
         let inline_machine = format!("--machine={second}");
         let index = case.draw(draw::integers::<usize>().max_value(labels.len() - 1));
         let compact = first.replace('-', "");
@@ -64,18 +156,22 @@ fn launcher_accepts_only_valid_flag_sequences() {
             21 => vec!["--machine", &first, "--machine", &second],
             22 => vec!["--machine", &first, "--help"],
             23 => vec!["--machine", &compact],
+            24 => vec!["-s", &first],
+            25 => vec![&short],
+            26 => vec![&short, "--session", &first],
+            27 => vec![&inline, "-s", &second],
             _ => vec![],
         };
         let parsed = parse(args.into_iter().map(Into::into));
-        if matches!(index, 0..=2 | 8 | 12 | 14 | 15 | 18 | 19) {
+        if matches!(index, 0..=2 | 8 | 12 | 14 | 15 | 18 | 19 | 24 | 25) {
             let Invocation::Launch(options) = parsed.unwrap() else {
                 panic!("not a launch")
             };
             assert_eq!(
                 options.session.map(|v| v.to_string()),
                 match index {
-                    0 | 2 | 12 => Some(first.clone()),
-                    14 | 15 | 18 => Some(v4),
+                    0 | 2 | 12 | 24 => Some(first.clone()),
+                    14 | 15 | 18 | 25 => Some(v4),
                     _ => None,
                 }
             );

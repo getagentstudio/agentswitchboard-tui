@@ -44,13 +44,13 @@ pub(super) fn home_pickers(
                         return;
                     };
                     if let Some(reason) = next.catalog_notice() {
-                        ui.toasts.error(reason);
+                        crate::toast_notices::show_error(&ui, reason);
                     } else if ui.local.agent().is_some() {
                         if !ui.dialogs.is_open() {
                             crate::host_commands::dispatch(&ui, name);
                         }
                     } else {
-                        ui.toasts.error(READ_FAILED);
+                        crate::toast_notices::show_error(&ui, READ_FAILED);
                     }
                 },
             );
@@ -103,7 +103,7 @@ pub(super) fn load(
             if let Route::Session { id } = &*ui.route()
                 && let Some(reason) = source.prompt_loss_reason(Some(id.as_str()))
             {
-                ui.toasts.error(reason);
+                crate::toast_notices::show_error(ui, reason);
             } else if let Some(area) = ui.textarea.borrow().as_ref() {
                 picker.take();
                 pending.replace(Some((
@@ -111,7 +111,7 @@ pub(super) fn load(
                     crate::prompt_wait::PromptWait::begin(ui, &source, &handle, area.text()),
                 )));
             } else {
-                ui.toasts.error(READ_FAILED);
+                crate::toast_notices::show_error(ui, READ_FAILED);
             }
             true
         },
@@ -132,7 +132,8 @@ pub(super) fn load(
             let Some(info) = info else {
                 if draft.take().is_some_and(|(_, wait)| wait.finish()) || requested.take().is_some()
                 {
-                    tui.toasts.error(
+                    crate::toast_notices::show_error(
+                        &tui,
                         notices
                             .prompt_loss_reason(Some(&target))
                             .or_else(|| notices.catalog_notice())
@@ -190,7 +191,7 @@ pub(super) fn load(
                         return;
                     }
                     if let Some(reason) = notices.prompt_loss_reason(Some(&target)) {
-                        ui.toasts.error(reason);
+                        crate::toast_notices::show_error(&ui, reason);
                     } else if ui.local.catalog_ready()
                         && ui.local.agent().is_some()
                         && ui.local.selection().is_some()

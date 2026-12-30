@@ -310,6 +310,30 @@ impl SwitchboardTransport {
         }
         // Stream termination can clear the running turn or revoke the session.
         // Text deltas alone do not change the plugin's controls.
+        // The provider can still be cold at submission and turn start.
+        // Only a live running-to-idle transition can retire that earlier read.
+        use agstui_driving_core::session_choices::{
+            ChoicesUnavailableReason as Reason, SessionChoicesState as State,
+        };
+        let refresh_after_turn = live
+            && previous_turn.is_some()
+            && matches!(
+                delta,
+                ObservationDelta::RunningTurnChanged {
+                    running_turn_id: None,
+                    ..
+                }
+            )
+            && !projection.revoked()
+            && screen.connection.live()
+            && screen.focused.as_ref() == Some(&a.target)
+            && (screen.selection.stale_report()
+                || matches!(
+                    screen.selection.choices.state(),
+                    State::Idle
+                        | State::AdmissionPending(_)
+                        | State::Unavailable(Reason::Refused | Reason::ReadFailed)
+                ));
         let refresh = if live
             && projection.running_turn_id().is_some()
             && previous_turn.as_deref() != projection.running_turn_id()
@@ -324,7 +348,7 @@ impl SwitchboardTransport {
                 a.labels.observe_start(turn, caps);
             }
             Some(a.target.clone())
-        } else if settings_hint && !projection.revoked() {
+        } else if refresh_after_turn || (settings_hint && !projection.revoked()) {
             Some(a.target.clone())
         } else {
             None
@@ -479,6 +503,9 @@ impl SwitchboardTransport {
         if state.connection.live() || matches!(signal, ExecutionSignal::LinkLost) {
             self.track_execution(&mut state, &session_id, signal);
         }
+        if refresh_after_turn {
+            state.selection.choices_read = Default::default();
+        }
         let refresh = refresh.map(|target| (target, state.selection.choices_read.clone()));
         drop(state);
         if let Some((target, gate)) = refresh
@@ -486,7 +513,7 @@ impl SwitchboardTransport {
         {
             let owner = self.clone();
             runtime.spawn(async move {
-                owner.read_choices(target, false, gate).await;
+                owner.read_choices(target, refresh_after_turn, gate).await;
             });
         }
         if controls_changed || named || refresh_refused {

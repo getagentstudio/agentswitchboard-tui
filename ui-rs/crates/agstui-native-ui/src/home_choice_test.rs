@@ -320,6 +320,69 @@ fn autocomplete_prefix_enter_and_nonselected_tap_open_models() {
 }
 
 #[test]
+fn exact_model_alias_and_models_open_the_same_picker() {
+    for word in ["/model", "/models"] {
+        shell_at(
+            peer(Order::Explicit),
+            Route::Home,
+            move |ui, source, _, _| {
+                let window = ui.weak();
+                let mut phase = 0;
+                ui.app.on_headless_frame(move |cx, frame| {
+                    let ui = window.upgrade().unwrap();
+                    let screen = frame.text();
+                    match phase {
+                        0 if ui.dialogs.is_open() => {
+                            phase = 1;
+                            cx.app().defer(move |_| ui.dialogs.clear());
+                        }
+                        1 if !ui.dialogs.is_open()
+                            && ui.local.catalog_ready()
+                            && source.start_folder().is_some()
+                            && ui.textarea.borrow().as_ref().is_some_and(|area| {
+                                ui.app.focused().is_some_and(|focus| focus.is(area))
+                            }) =>
+                        {
+                            phase = 2;
+                            cx.app().defer(move |cx| type_text(cx.app(), word));
+                        }
+                        2 if ui
+                            .textarea
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|area| area.text() == word) =>
+                        {
+                            let slash = ui
+                                .keymap
+                                .commands()
+                                .into_iter()
+                                .find(|cmd| cmd.id == "model.list")
+                                .unwrap()
+                                .slash
+                                .unwrap();
+                            assert_eq!(slash.name, "models");
+                            assert_eq!(
+                                slash.aliases.iter().any(|alias| alias == "model"),
+                                word == "/model"
+                            );
+                            phase = 3;
+                            cx.app().defer(move |cx| {
+                                cx.app()
+                                    .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
+                            });
+                        }
+                        3 if screen.contains("Search models") && screen.contains("Opus") => {
+                            cx.quit()
+                        }
+                        _ => {}
+                    }
+                });
+            },
+        );
+    }
+}
+
+#[test]
 fn mode_alias_opens_agents_instead_of_models() {
     for word in ["/mode", "/agents"] {
         shell_at(

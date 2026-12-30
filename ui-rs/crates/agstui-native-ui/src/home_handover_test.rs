@@ -289,7 +289,7 @@ fn journey(from_home: bool, history: Vec<During>) {
                             .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
                     });
                 }
-                7 if screen.contains("Full session") => {
+                7 if screen.contains("Create a new session") => {
                     phase = 8;
                     cx.app().defer(|cx| {
                         cx.app()

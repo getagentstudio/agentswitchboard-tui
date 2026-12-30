@@ -158,7 +158,7 @@ pub(super) fn restore_available(ui: &Tui, client: &SwitchboardTransport) {
                 .state()
                 .explain_prompt(session.map(ToString::to_string), &text, &message);
         }
-        ui.toasts.error(message);
+        crate::toast_notices::show_error(ui, message);
     }
     match item.insertion {
         Insertion::BeforeTyping => {
@@ -291,8 +291,10 @@ pub(super) fn install(ui: &Tui, client: Arc<SwitchboardTransport>) {
                 return false;
             }
             if name == "prompt.stash.pop" {
-                ui.toasts
-                    .error("Clear the composer before restoring a draft.");
+                crate::toast_notices::show_error(
+                    &ui,
+                    "Clear the composer before restoring a draft.",
+                );
             } else {
                 // Keep browsing and deletion available. The vendor removes a
                 // selection before calling us, so put it back if the field was busy.
@@ -302,17 +304,18 @@ pub(super) fn install(ui: &Tui, client: Arc<SwitchboardTransport>) {
                     Rc::new(move |entry| {
                         let Some(ui) = owner.upgrade() else { return };
                         let Some(prompt) = entry.get("prompt").cloned() else {
-                            ui.toasts.error("That draft couldn't be read.");
+                            crate::toast_notices::show_error(&ui, "That draft couldn't be read.");
                             return;
                         };
                         let owner = ui.weak();
                         ui.prompt.stash.push(&ui, prompt, move |result| {
                             if let Some(ui) = owner.upgrade() {
                                 match result {
-                                    Err(message) => ui.toasts.error(message),
-                                    Ok(_) => ui
-                                        .toasts
-                                        .error("Clear the composer before restoring a draft."),
+                                    Err(message) => crate::toast_notices::show_error(&ui, message),
+                                    Ok(_) => crate::toast_notices::show_error(
+                                        &ui,
+                                        "Clear the composer before restoring a draft.",
+                                    ),
                                 }
                             }
                         });

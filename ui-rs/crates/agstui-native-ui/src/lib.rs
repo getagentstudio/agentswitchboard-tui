@@ -11,6 +11,7 @@ mod fd3_runtime;
 mod fork_question;
 mod home_submit;
 mod host_commands;
+mod notices;
 pub mod process_hardening;
 mod prompt_delivery;
 mod prompt_reason;
@@ -29,6 +30,7 @@ mod slash_commands;
 mod tab_indicators;
 pub use cli_arguments::CliOptions;
 pub use fd3_runtime::{run_with_query, run_with_stream};
+use notices::toast_notices;
 pub use shell_assembly::mount_switchboard_shell;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

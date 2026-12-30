@@ -6,12 +6,16 @@ use crate::{
     opencode_transport::{Reply, Screen},
     page_cursors::PageQuery,
     page_in_flight::PagePurpose,
-    page_steps::{PageGoal, PageJob, PageStep, retired_pin},
+    page_steps::{PageGoal, PageJob, PageStep, page_failure},
 };
 use adapter_api::{error::TaggedError, generated::MessageNotFoundError, transport::Response};
-use agstui_driving_core::DriveEvent;
-use agstui_projection::{PageSelectorKind, SessionProjection, WindowDelta};
+use agstui_driving_core::{
+    DriveEvent,
+    transcript_paging::{PagingFailure, TranscriptPagingEvent as Event},
+};
+use agstui_projection::{HistoryScope, PageSelectorKind, SessionProjection, WindowDelta};
 use serde_json::json;
+use std::sync::Arc;
 
 // Decode one path segment exactly once. A literal '+' is part of the ID.
 pub(crate) fn decode_path_segment(segment: &str) -> Option<String> {
@@ -54,6 +58,8 @@ impl SwitchboardTransport {
         state.selection.effort = Default::default();
         state.selection.model = Default::default();
         state.selection.choices_read = Default::default();
+        state.selection.reset_choices();
+        state.transcript_reads = Default::default();
         state.selection.codex_probe = Default::default();
         state.focus_revision = Default::default();
         if !state.connection.relay_closed() {
@@ -107,7 +113,13 @@ impl SwitchboardTransport {
             .map(opencode_store::Window::Around)
     }
 
-    fn begin_page(&self, id: &str, query: PageQuery) -> Result<(PageJob, PageStep), Response> {
+    fn begin_page(
+        &self,
+        id: &str,
+        query: PageQuery,
+        reads: &Arc<tokio::sync::Mutex<()>>,
+        queued_scope: Option<HistoryScope>,
+    ) -> Result<(PageJob, PageStep), Response> {
         let mut state = self.lock();
         let target = state
             .focused
@@ -115,23 +127,27 @@ impl SwitchboardTransport {
             .filter(|t| t.session_id == id)
             .cloned()
             .ok_or_else(|| refusal(409, "session is not focused"))?;
-        let blocked = state.selection.send_block(&target);
-        let state_missing_catalog = state.selection.current.is_none();
+        if !Arc::ptr_eq(reads, &state.transcript_reads) {
+            return Err(page_failure(PagingFailure::SessionChanged));
+        }
         if let Some(a) = state.attachment.as_mut() {
             if a.target != target || a.projection.revoked() {
-                return Err(refusal(403, "attachment unavailable"));
+                return Err(page_failure(PagingFailure::AttachmentRevoked));
             }
             if let PageQuery::Cursor { token, limit } = query {
                 let mut job = PageJob::new(PageGoal::Newest);
+                // A scroll queued on the outgoing transcript has no more rows.
+                // Never let it prepend from the replacement or fail the new view.
+                if (a.replace_history && a.cursors.edge(&token).is_none())
+                    || (queued_scope.is_some()
+                        && queued_scope != a.projection.as_of().map(HistoryScope::from))
+                {
+                    return Ok((job, PageStep::Ready(a.live_tail_page())));
+                }
                 let step = job.answer_edge(a, &token, limit)?;
                 return Ok((job, step));
             }
             let mut job = PageJob::new(PageGoal::Newest);
-            if let Some(reason) = blocked
-                && state_missing_catalog
-            {
-                return Ok((job, PageStep::Ready(a.unavailable_page(reason))));
-            }
             if let Some(reason) = &a.unavailable_reason {
                 let page = a.unavailable_page(reason);
                 return Ok((job, PageStep::Ready(page)));
@@ -139,6 +155,7 @@ impl SwitchboardTransport {
             let jump_published =
                 std::mem::take(&mut a.jump_published) && !a.projection.needs_fresh_cut();
             let step = if !jump_published {
+                job.start_newest()?;
                 a.started_live_messages.clear();
                 let request = a.projection.refresh_newest();
                 PageStep::Read(a.send_page(request, PagePurpose::Transcript))
@@ -148,15 +165,17 @@ impl SwitchboardTransport {
             return Ok((job, step));
         }
         if matches!(query, PageQuery::Cursor { .. }) {
-            return Err(refusal(409, "stale cursor"));
+            return Err(page_failure(PagingFailure::SessionChanged));
         }
         state.generation = state
             .generation
             .checked_add(1)
-            .ok_or_else(|| refusal(409, "attachment generation exhausted"))?;
+            .ok_or_else(|| page_failure(PagingFailure::InvalidPage))?;
+        let mut job = PageJob::new(PageGoal::Newest);
+        job.start_newest()?;
         let (projection, ticket, args) =
             SessionProjection::open(target.clone(), state.generation, self.limits)
-                .map_err(|_| refusal(409, "invalid attachment"))?;
+                .map_err(|_| page_failure(PagingFailure::InvalidPage))?;
         let mut attachment = Attachment::new(target.clone(), projection, self.clock.now_unix_ms());
         if let Some(turns) = state.detached_models.remove(&target) {
             attachment.labels.turns = turns;
@@ -165,14 +184,6 @@ impl SwitchboardTransport {
             .forks
             .get(&target)
             .map(|origin| origin.row(attachment.opened_at_ms));
-        if let Some(reason) = blocked
-            && state_missing_catalog
-        {
-            attachment.projection.cancel_in_flight(ticket);
-            let response = attachment.unavailable_page(reason);
-            state.attachment = Some(attachment);
-            return Ok((PageJob::new(PageGoal::Newest), PageStep::Ready(response)));
-        }
         let request = attachment.send_page((ticket, args), PagePurpose::Transcript);
         state.attachment = Some(attachment);
         // Show existing history without waiting on the model picker. An
@@ -180,7 +191,7 @@ impl SwitchboardTransport {
         if state.action_block(&target).is_none() && !state.selection.awaiting_codex(&target) {
             self.attached.send_replace(Some((state.generation, target)));
         }
-        Ok((PageJob::new(PageGoal::Newest), PageStep::Read(request)))
+        Ok((job, PageStep::Read(request)))
     }
 
     pub(crate) fn message(&self, id: &str, message_id: &str) -> Reply {
@@ -233,13 +244,33 @@ impl SwitchboardTransport {
         match route {
             MessageRoute::Message(id, message_id) => self.message(id, message_id),
             MessageRoute::Page(id) => {
+                // A detached reader must never acquire the next session's pin.
+                let (reads, queued_scope) = {
+                    let state = self.lock();
+                    if !state
+                        .focused
+                        .as_ref()
+                        .is_some_and(|target| target.session_id == id)
+                    {
+                        return Err(refusal(409, "session is not focused"));
+                    }
+                    let scope = state
+                        .attachment
+                        .as_ref()
+                        .and_then(|a| a.projection.as_of())
+                        .map(HistoryScope::from);
+                    (state.transcript_reads.clone(), scope)
+                };
+                let _reader = reads.lock().await;
+                if !Arc::ptr_eq(&reads, &self.lock().transcript_reads) {
+                    return Err(page_failure(PagingFailure::SessionChanged));
+                }
                 if let PageQuery::Oldest { limit } = query
-                    && !self.codex_disconnected(id)
                     && let Some(reply) = self.first_page(id, limit).await
                 {
                     return reply;
                 }
-                let (job, step) = self.begin_page(id, query)?;
+                let (job, step) = self.begin_page(id, query, &reads, queued_scope)?;
                 job.finish(self, step).await
             }
         }
@@ -264,14 +295,7 @@ impl PageJob {
                 state.focused.as_ref() == Some(&target) && state.generation == open_id
             };
             let Some((pending, answer)) = transport.exchange_page(request).await else {
-                return Err(refusal(
-                    409,
-                    if shown(&transport.lock()) {
-                        "superseded page"
-                    } else {
-                        "session changed"
-                    },
-                ));
+                return Err(self.failed(Event::Superseded));
             };
             if answer.is_err() && matches!(self.goal, PageGoal::Newest) {
                 let probe = {
@@ -285,7 +309,7 @@ impl PageJob {
             // Taken after the pending read, which locks the screen itself as it ends.
             let mut state = transport.lock();
             if !shown(&state) {
-                return Err(refusal(409, "session changed"));
+                return Err(self.failed(Event::Superseded));
             }
             let codex_disconnected = state.selection.send_block(&target).is_some();
             let archived = state.is_archived(&target);
@@ -297,9 +321,9 @@ impl PageJob {
             let a = state
                 .attachment
                 .as_mut()
-                .ok_or_else(|| refusal(409, "detached"))?;
+                .ok_or_else(|| self.failed(Event::Superseded))?;
             if a.target != target || a.projection.revoked() {
-                return Err(refusal(403, "attachment unavailable"));
+                return Err(page_failure(PagingFailure::AttachmentRevoked));
             }
             let reply = match answer {
                 Ok(reply) => reply,
@@ -308,10 +332,11 @@ impl PageJob {
                     let error = err.to_string();
                     let failed = a.projection.fail_in_flight(pending.ticket.clone(), error);
                     if matches!(failed, WindowDelta::IgnoredStale) {
-                        return Err(refusal(409, "superseded page"));
+                        return Err(self.failed(Event::Superseded));
                     }
+                    let failure = self.failed(Event::TransportFailed);
                     if a.projection.as_of().is_some() || !matches!(self.goal, PageGoal::Newest) {
-                        return Err(refusal(502, "page unavailable"));
+                        return Err(failure);
                     }
                     if archived {
                         let reason =
@@ -319,30 +344,23 @@ impl PageJob {
                         a.unavailable_reason = Some(reason.into());
                         return Ok(a.unavailable_page(reason));
                     }
-                    let reason = if codex_disconnected {
-                        agstui_projection::router_reason_words::CODEX_DISCONNECTED
-                    } else {
-                        crate::READ_FAILED
-                    };
-                    if !codex_disconnected {
-                        a.unavailable_reason = Some(reason.into());
-                    }
-                    let response = a.unavailable_page(reason);
-                    let lost = !live;
                     if codex_disconnected {
+                        // The composer already explains why driving is unavailable.
                         transport.attached.send_replace(None);
-                    } else if can_follow && transport.attached.borrow().is_none() {
+                        return Ok(a.live_tail_page());
+                    }
+                    a.unavailable_reason = Some(crate::READ_FAILED.into());
+                    let response = a.unavailable_page(crate::READ_FAILED);
+                    let lost = !live;
+                    if can_follow && transport.attached.borrow().is_none() {
                         transport
                             .attached
                             .send_replace(Some((open_id, target.clone())));
                     }
                     drop(state);
-                    if !lost
-                        && !codex_disconnected
-                        && let Some(cause) = cause
-                    {
+                    if !lost && let Some(cause) = cause {
                         transport.restart_after_loss(&target, cause);
-                    } else if !lost && !codex_disconnected {
+                    } else if !lost {
                         transport.mark_link_down(&target);
                     }
                     return Ok(response);
@@ -351,10 +369,8 @@ impl PageJob {
             let was_blocked = a.projection.newest_too_large();
             let was_trimmed = a.projection.newer_trimmed();
             let needed_fresh_cut = a.projection.needs_fresh_cut();
-            let next = if let Some(reason) = retired_pin(&pending.ticket, &reply) {
-                a.projection.cancel_in_flight(pending.ticket.clone());
-                self.fresh_cut(a, &format!("StartAgain {{ reason: {reason:?} }}"))
-            } else {
+            let old_scope = a.projection.as_of().map(HistoryScope::from);
+            let next = {
                 // Only a request for the newest page carries what a fresh cut holds.
                 let shown = (pending.ticket.selector_kind != PageSelectorKind::OlderThan
                     && !matches!(self.goal, PageGoal::Newest))
@@ -362,12 +378,22 @@ impl PageJob {
                 match a.publish_page(&pending.ticket, reply) {
                     Ok(()) => {
                         a.labels.usage = crate::usage_readings::UsageWindow::read(&a.projection);
-                        if let Some(shown) = shown {
-                            shown.emit_missed(transport, a);
+                        let changed_identity = pending.ticket.selector_kind
+                            == PageSelectorKind::Newest
+                            && old_scope.is_some()
+                            && old_scope != a.projection.as_of().map(HistoryScope::from);
+                        if !a.projection.newest_too_large()
+                            && (self.replacing_history() || changed_identity)
+                        {
+                            self.replacement_published(a, &pending.ticket)
+                        } else {
+                            if let Some(shown) = shown {
+                                shown.emit_missed(transport, a);
+                            }
+                            self.next_step(a)
                         }
-                        self.next_step(a)
                     }
-                    Err(refused) => Err(refused.response()),
+                    Err(refused) => self.refused(a, refused),
                 }
             };
             let blocked_changed = was_blocked || a.projection.newest_too_large();
@@ -381,7 +407,9 @@ impl PageJob {
             {
                 a.reattached_tail = true;
             }
-            let restart_follow = needed_fresh_cut && !a.projection.needs_fresh_cut();
+            let replace_history = a.replace_history;
+            let restart_follow =
+                (needed_fresh_cut || replace_history) && !a.projection.needs_fresh_cut();
             if can_follow
                 && live
                 && (restart_follow || transport.attached.borrow().is_none() && next.is_ok())
@@ -391,7 +419,12 @@ impl PageJob {
             }
             let named = transport.name_from_history(&mut state);
             drop(state);
-            if named || blocked_changed || restart_follow || was_trimmed != newer_trimmed {
+            if named
+                || blocked_changed
+                || replace_history
+                || restart_follow
+                || was_trimmed != newer_trimmed
+            {
                 transport.notify_change();
             }
             step = next?;

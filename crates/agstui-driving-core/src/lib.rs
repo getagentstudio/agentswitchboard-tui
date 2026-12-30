@@ -1,11 +1,17 @@
 //! Portable state transitions and backend calls for driving gateway sessions.
 mod approval_tracking;
 mod backend_port;
+mod choices;
 pub mod client_capability;
 mod command_request;
 mod command_tracking;
 mod drive_types;
 mod driving_core;
+pub use choices::session_choices;
+pub use session_choices::SessionChoices;
+mod paging;
+pub use paging::transcript_paging;
+pub use transcript_paging::TranscriptPaging;
 mod session_key;
 mod session_state;
 pub mod writing_book;

@@ -1,7 +1,7 @@
 //! Catalogs are scoped to the selected machine, workspace and active session.
 use crate::{
     SwitchboardTransport,
-    client_selection::{CatalogNotice, Home, HomeCatalog, endpoint_program, program},
+    client_selection::{Home, HomeCatalog, HomeCatalogNotice, endpoint_program, program},
     opencode_route_table::json_response,
     session_folder::UNREPORTED_FOLDER,
 };
@@ -18,7 +18,7 @@ use agstui_projection::router_reason_words as words;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-pub const READ_FAILED: &str = "The Mac didn't answer. Try again.";
+pub use words::CHOICES_READ_FAILED as READ_FAILED;
 
 pub(crate) fn denied(message: &str) -> Response {
     json_response(400, json!({"error":message,"message":message}))
@@ -282,14 +282,21 @@ impl SwitchboardTransport {
         home: &Home,
         workspace: &str,
     ) -> Result<StartOptions, String> {
-        self.router_tool(
-            ClientTool::SessionStartOptions {
-                endpoint: home.endpoint.clone(),
-                workspace_id: workspace.into(),
-            },
-            &home.label,
-        )
-        .await
+        let revision = self.lock().focus_revision.clone();
+        let options = self
+            .router_tool(
+                ClientTool::SessionStartOptions {
+                    endpoint: home.endpoint.clone(),
+                    workspace_id: workspace.into(),
+                },
+                &home.label,
+            )
+            .await?;
+        let mut state = self.lock();
+        if state.focused.is_none() && std::sync::Arc::ptr_eq(&revision, &state.focus_revision) {
+            state.selection.remember_options(&home.machine, &options);
+        }
+        Ok(options)
     }
     pub(crate) fn invalidate_lists(&self) {
         let screen = self.lock();
@@ -366,16 +373,16 @@ impl SwitchboardTransport {
     }
 
     pub fn catalog_notice(&self) -> Option<String> {
-        self.lock()
-            .selection
-            .catalog_notice
-            .as_ref()
-            .map(|notice| match notice {
-                CatalogNotice::CodexDisconnected => words::CODEX_DISCONNECTED.into(),
-                CatalogNotice::OlderRouter(text) | CatalogNotice::ChoicesUnavailable(text) => {
-                    text.clone()
-                }
-            })
+        let state = self.lock();
+        if state.focused.is_some() {
+            state.selection.focused_notice()
+        } else {
+            state
+                .selection
+                .home_notice
+                .as_ref()
+                .map(|notice| notice.0.clone())
+        }
     }
     pub fn show_home(&self) {
         let mut state = self.lock();
@@ -391,7 +398,7 @@ impl SwitchboardTransport {
         }
         state.selection.home = None;
         state.selection.current = None;
-        state.selection.catalog_notice = None;
+        state.selection.home_notice = None;
         state.selection.mode = None;
         drop(state);
         self.invalidate_lists();
@@ -440,18 +447,15 @@ impl SwitchboardTransport {
                         row["id"] = name.into();
                         row["name"] = name.into();
                     }
-                    if let Some(provider) = lists.providers.first_mut() {
-                        provider["name"] = "".into();
-                    }
                     if path == "model" {
                         lists.add_history(agent, labels);
                     }
                     return lists.response(path, directory);
                 };
-                if screen.selection.stale_choices.as_ref() == Some(target)
+                if screen.selection.stale_report()
                     && let Some(label) = screen.selection.last_known.get(target)
                 {
-                    lists.last_report(caps.agent_program, label);
+                    lists.last_report(caps, label);
                 } else {
                     lists.add(caps.agent_program, &caps.modes, &caps.models, &caps.current);
                 }
@@ -484,8 +488,7 @@ impl SwitchboardTransport {
                     SessionListViewState::Error { .. } | SessionListViewState::Loaded { .. }
                 )
             {
-                screen.selection.catalog_notice =
-                    Some(CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()));
+                screen.selection.home_notice = Some(HomeCatalogNotice(READ_FAILED.to_owned()));
                 if matches!(
                     screen.core.session_list(),
                     SessionListViewState::Error { .. }
@@ -500,7 +503,7 @@ impl SwitchboardTransport {
         let Some(workspace) = home.workspace.as_ref().or_else(|| home.workspaces.first()) else {
             use agentstudio_gateway_contract::session_commands_ext_wire::SessionCreateRefusalReason;
             let reason = words::start(SessionCreateRefusalReason::WorkspaceRequired, &home.label);
-            self.lock().selection.catalog_notice = Some(CatalogNotice::ChoicesUnavailable(reason));
+            self.lock().selection.home_notice = Some(HomeCatalogNotice(reason));
             return Lists::default().response(path, directory);
         };
         let cache = {
@@ -540,15 +543,13 @@ impl SwitchboardTransport {
         let options = match result {
             Ok(options) if !options.agents.is_empty() => options,
             Err(reason) => {
-                state.selection.catalog_notice =
-                    Some(CatalogNotice::ChoicesUnavailable(reason.clone()));
+                state.selection.home_notice = Some(HomeCatalogNotice(reason.clone()));
                 drop(state);
                 self.notify_change();
                 return Some(denied(reason));
             }
             Ok(_) => {
-                state.selection.catalog_notice =
-                    Some(CatalogNotice::ChoicesUnavailable(READ_FAILED.into()));
+                state.selection.home_notice = Some(HomeCatalogNotice(READ_FAILED.into()));
                 drop(state);
                 self.notify_change();
                 return lists.response(path, directory);
@@ -562,7 +563,7 @@ impl SwitchboardTransport {
         {
             catalog.first_folder = options.folders.first().cloned();
         }
-        state.selection.catalog_notice = None;
+        state.selection.home_notice = None;
         drop(state);
         self.notify_change();
         for agent in &options.agents {

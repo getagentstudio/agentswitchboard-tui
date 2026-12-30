@@ -23,22 +23,6 @@ mod live_transcript;
 
 const PAGE: &str = "session/ses_demo/message";
 
-#[tokio::test]
-async fn archived_chat_keeps_older_pages_without_starting_a_watch() {
-    let (t, backend) = setup();
-    backend.newest_order.store(10, Ordering::SeqCst);
-    get(&t, "session").await;
-    let target = t.listed("ses_demo").unwrap().0;
-    t.lock()
-        .change_availability(&target, agstui_projection::AvailabilityEvent::Archived);
-    assert!(t.open_session("ses_demo").await);
-    let head = get(&t, PAGE).await;
-    let next = head["cursor"]["next"].as_str().unwrap();
-    let older = get(&t, &format!("{PAGE}?cursor={next}")).await;
-    assert_eq!(older["data"][1]["id"], "saved:h:item:m7");
-    assert!(t.attached.borrow().is_none());
-}
-
 async fn first_older_page() -> (SwitchboardTransport, Arc<Backend>, String, String) {
     let (t, backend) = setup();
     backend.newest_order.store(10, Ordering::SeqCst);
@@ -60,10 +44,11 @@ async fn first_older_page() -> (SwitchboardTransport, Arc<Backend>, String, Stri
 
 async fn assert_stale(t: &SwitchboardTransport, cursor: &str) {
     let reply = send(t, &format!("{PAGE}?cursor={cursor}"), None).await;
-    assert_eq!(reply.status, 409);
+    assert_eq!(reply.status, 400);
+    let message = "The chat changed. Open it again to read these messages.";
     assert_eq!(
         serde_json::from_slice::<Value>(&reply.bytes().await.unwrap()).unwrap(),
-        json!({"error":"stale cursor"})
+        json!({"error":message,"message":message})
     );
 }
 
@@ -153,7 +138,20 @@ async fn retained_cursor_stops_after_eight_reads_or_exhausted_history() {
     let (t, backend, next, _) = first_older_page().await;
     backend.newest_order.store(26, Ordering::SeqCst);
     get(&t, PAGE).await;
-    assert_stale(&t, &next).await;
+    let client = Client::with_transport("http://switchboard.invalid", Arc::new(t.clone())).unwrap();
+    let error = client
+        .message_list(&adapter_api::generated::MessageListInput {
+            session_id: "ses_demo".into(),
+            cursor: Some(next),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.declared().unwrap().status, 400);
+    assert_eq!(
+        error.tui_message(),
+        "The chat changed while loading earlier messages. Scroll up to try again."
+    );
     assert_eq!(backend.page_calls.load(Ordering::SeqCst), 11);
 
     let (t, backend, last, _) = first_older_page().await;
@@ -203,7 +201,9 @@ async fn stream_reset_retires_edges_and_revocation_refuses_access() {
         for cursor in [&next, &previous] {
             if reason == EndReason::NotAdmitted {
                 let response = send(&t, &format!("{PAGE}?cursor={cursor}"), None).await;
-                assert_eq!(response.status, 403);
+                assert_eq!(response.status, 404);
+                let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+                assert_eq!(body["message"], "You can no longer read this chat.");
             } else {
                 assert_stale(&t, cursor).await;
             }

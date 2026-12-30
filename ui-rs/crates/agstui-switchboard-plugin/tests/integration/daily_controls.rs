@@ -111,6 +111,82 @@ fn unserved_side_question_has_no_command() {
     registry.dispose(Some(&host));
 }
 #[test]
+fn confirmed_actions_survive_revocation_without_affecting_another_tab() {
+    use agstui_switchboard_plugin::PluginAction;
+    use opencode_plugin_abi::Action;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    for (command, field, notice) in [
+        ("switchboard.archive", "archived", "Archived."),
+        ("switchboard.close", "closed", "Session closed (reloadable)"),
+        ("switchboard.reopen", "reopened", "Chat reopened"),
+    ] {
+        for navigate in [false, true] {
+            let mut host = Desktop::default();
+            host.route = Route::Session {
+                id: "ses_one".into(),
+            };
+            host.fetches.replace(Some(vec![]));
+            host.toasts.replace(Some(vec![]));
+            let revoked = Arc::new(AtomicBool::new(false));
+            let lost = revoked.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let handle = PluginHandle::new(SwitchboardPluginState::new(
+                move || {
+                    if lost.load(Ordering::SeqCst) {
+                        return ScreenSnapshot::default();
+                    }
+                    let mut view = screen("ses_one");
+                    view.active.as_mut().unwrap().closed = field == "reopened";
+                    view
+                },
+                move |action| tx.send(action).unwrap(),
+            ));
+            let mut registry = Registered::new(plugin().id, None);
+            with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
+            host.command(&registry, command);
+            if field == "archived" {
+                let Some(Action::Command { name, .. }) = host.select.take().map(|s| s.action)
+                else {
+                    panic!("missing archive selection")
+                };
+                registry.commands().find(|(c, _)| c.name == name).unwrap().1(
+                    &host,
+                    Some("archive"),
+                );
+            }
+            assert_eq!(host.fetches.borrow().as_ref().unwrap().len(), 1);
+            revoked.store(true, Ordering::SeqCst);
+            if navigate {
+                host.route = Route::Session {
+                    id: "ses_two".into(),
+                };
+            }
+            for reply in registry.replies() {
+                reply(&host, RequestId(1), Ok(json!({"data":{(field):true}})));
+            }
+            let toasts = host.toasts.take().unwrap();
+            let messages: Vec<_> = toasts.iter().map(|t| t.message.as_str()).collect();
+            assert_eq!(messages, if navigate { vec![] } else { vec![notice] });
+            if field == "archived" {
+                assert!(matches!(rx.try_recv(), Ok(PluginAction::RefreshSessions)));
+            }
+            assert!(rx.try_recv().is_err());
+            let closed = host.closed_tabs.take();
+            if !navigate && field == "archived" {
+                assert_eq!(closed, ["ses_one"]);
+            } else {
+                assert!(closed.is_empty());
+            }
+            registry.dispose(Some(&host));
+        }
+    }
+}
+
+#[test]
 fn only_confirmed_archive_refreshes_the_picker_and_close_stays_reloadable() {
     use agstui_switchboard_plugin::PluginAction;
     use opencode_plugin_abi::Action;

@@ -11,7 +11,7 @@ use opentui::keymap::{Command, Disposer, Layer};
 use std::{rc::Rc, sync::Arc};
 
 pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
-    // Below the plugin's admission/refresh layer and the loading gates.
+    // The loading layer replays picker commands once the first catalog is ready.
     let mut layer = Layer::new();
     for name in [
         "agent.list",
@@ -32,9 +32,40 @@ pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
             if !matches!(*ui.route(), Route::Home | Route::Session { .. }) {
                 return false;
             }
+            if let Some(id) = session(&ui.route()) {
+                if let Some(reason) = source.send_block(id) {
+                    crate::toast_notices::show_info(&ui, reason);
+                    return true;
+                }
+                if matches!(name, "agent.list" | "model.list" | "variant.list") {
+                    let notice = source.catalog_notice();
+                    let owner = source.clone();
+                    let id = id.to_owned();
+                    ui.app.spawn(
+                        async move { owner.load_focused_choices(&id).await },
+                        |_, ()| {},
+                    );
+                    if let Some(reason) = notice {
+                        crate::toast_notices::show_info(&ui, reason);
+                        return true;
+                    }
+                }
+            }
             match name {
                 "agent.list" => {
                     if session(&ui.route()).is_none() {
+                        let window = ui.weak();
+                        ui.app.defer(move |_| {
+                            if let Some(ui) = window.upgrade()
+                                && matches!(*ui.route(), Route::Home)
+                                && ui.dialogs.is_open()
+                            {
+                                crate::toast_notices::show_info(
+                                    &ui,
+                                    agstui_projection::router_reason_words::CODEX_START_NOTE,
+                                );
+                            }
+                        });
                         return false;
                     }
                     modes(&ui, &source);
@@ -112,7 +143,7 @@ fn cycle_model(ui: &Tui, source: &SwitchboardTransport, favorite: bool, reverse:
     }
     if choices.is_empty() {
         if favorite {
-            ui.toasts.error("Add a favorite model to use this shortcut");
+            crate::toast_notices::show_error(ui, "Add a favorite model to use this shortcut");
         }
         return;
     }
@@ -168,7 +199,7 @@ fn modes(ui: &Tui, source: &Arc<SwitchboardTransport>) {
                 {
                     pick_agent(&ui, &source, &row.value);
                 } else {
-                    ui.toasts.error("The choices changed. Choose again.");
+                    crate::toast_notices::show_error(&ui, "The choices changed. Choose again.");
                 }
                 ui.dialogs.clear();
             }));
@@ -182,8 +213,7 @@ fn modes(ui: &Tui, source: &Arc<SwitchboardTransport>) {
 fn efforts(ui: &Tui, source: &Arc<SwitchboardTransport>) {
     let variants = ui.local.variants();
     if variants.is_empty() {
-        ui.toasts
-            .error("The current model does not support any variants.");
+        crate::toast_notices::show_error(ui, "The current model does not support any variants.");
         return;
     }
     let mut rows = vec![SelectOption::new("Default", None)];
@@ -217,7 +247,7 @@ fn efforts(ui: &Tui, source: &Arc<SwitchboardTransport>) {
                         .as_ref()
                         .is_some_and(|v| !ui.local.variants().contains(v))
                 {
-                    ui.toasts.error("The choices changed. Choose again.");
+                    crate::toast_notices::show_error(&ui, "The choices changed. Choose again.");
                     return;
                 }
                 pick_effort(&ui, &source, row.value.as_deref());
@@ -231,7 +261,7 @@ fn efforts(ui: &Tui, source: &Arc<SwitchboardTransport>) {
 
 fn models(ui: &Tui, source: &Arc<SwitchboardTransport>) {
     let Some(current) = ui.local.current() else {
-        ui.toasts.error("The agent is not known yet.");
+        crate::toast_notices::show_error(ui, "The agent is not known yet.");
         return;
     };
     let weak = ui.weak();
@@ -286,7 +316,7 @@ fn models(ui: &Tui, source: &Arc<SwitchboardTransport>) {
                         .is_none_or(|m| m.provider_id != row.value.provider_id)
                 {
                     ui.dialogs.clear();
-                    ui.toasts.error("The choices changed. Choose again.");
+                    crate::toast_notices::show_error(&ui, "The choices changed. Choose again.");
                     return;
                 }
                 pick_model(&ui, &source, &row.value, true);

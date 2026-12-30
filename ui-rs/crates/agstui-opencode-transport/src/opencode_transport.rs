@@ -81,6 +81,7 @@ pub struct SwitchboardTransport {
     pub(crate) start_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) session_navigation: Arc<tokio::sync::Mutex<()>>,
     pub(crate) focus_changed: Arc<Notify>,
+    pub(crate) admission_changed: Arc<Notify>,
     initial_workspace_filter: Option<String>,
     /// `--machine` with `--session`: the Mac that holds that one session ID.
     pub(crate) launch_directory: Option<String>,
@@ -129,6 +130,7 @@ impl SwitchboardTransport {
             start_lock: Arc::default(),
             session_navigation: Arc::default(),
             focus_changed: Arc::default(),
+            admission_changed: Arc::default(),
             initial_workspace_filter: None,
             launch_directory: None,
             launch_machine: None,
@@ -164,6 +166,7 @@ impl SwitchboardTransport {
         state.focus_sequence = state.focus_sequence.wrapping_add(1);
         let sequence = state.focus_sequence;
         let previous = state.pending_focus.replace((id.to_owned(), sequence));
+        self.admission_changed.notify_waiters();
         if previous.is_some() {
             self.focus_changed.notify_waiters();
         }
@@ -219,6 +222,7 @@ impl SwitchboardTransport {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
     pub(crate) fn notify_change(&self) {
+        self.admission_changed.notify_waiters();
         let listener = self
             .on_change
             .lock()
@@ -531,7 +535,7 @@ impl SwitchboardTransport {
                         if state.focused.as_ref() != Some(&target) {
                             self.detach_locked(&mut state);
                             state.selection.current = None;
-                            state.selection.catalog_notice = None;
+                            state.selection.home_notice = None;
                             state.selection.mode = None;
                             state.selection.workspace = session.workspace_id.clone();
                             state.selection.folder = None;

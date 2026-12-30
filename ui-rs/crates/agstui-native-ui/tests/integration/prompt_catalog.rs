@@ -259,7 +259,7 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
         }
     });
     let no_send = match catalog {
-        Catalog::Codex => Some("The Router isn't connected to Codex yet."),
+        Catalog::Codex => Some("Codex chats can't be driven from this TUI yet."),
         Catalog::MissingFile => Some("No matching files"),
         Catalog::LegacyFiles => Some("is older"),
         _ => None,

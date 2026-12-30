@@ -3,10 +3,8 @@
 use crate::PluginHandle;
 use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
-    Command, Fetch, Prompt, Route, Select, SelectOption, Setup, Toast, Variant,
-    interact::{Handled, LayerScope},
-    task::Cx,
-    types::V2Event,
+    Command, Fetch, Prompt, Route, Select, SelectOption, Setup, Toast, Variant, interact::Handled,
+    task::Cx, types::V2Event,
 };
 const NAME: &str = "switchboard.folder";
 const PATH: &str = "/api/switchboard/folder";
@@ -82,57 +80,7 @@ async fn choose(cx: &Cx) -> Result<bool, String> {
     Ok(true)
 }
 pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
-    let mut guard = crate::dialog_layout::layer(LayerScope::Global, &[]);
-    for command in [
-        "model.list",
-        "agent.list",
-        "agent.cycle",
-        "agent.cycle.reverse",
-        "variant.list",
-        "variant.cycle",
-        "prompt.skills",
-    ] {
-        guard
-            .keys
-            .push(opencode_plugin_abi::interact::Bind::command(
-                command, command,
-            ));
-    }
     let ready = handle.clone();
-    let catalog = handle.clone();
-    setup.layer(guard, move |host, event| {
-        let screen = catalog.state().snapshot();
-        let route = host.route();
-        let (target, notice) = if let Route::Session { id } = route {
-            let Some(active) = screen.active.filter(|s| s.target.session_id == id) else {
-                return Handled::Pass;
-            };
-            (Some(active.target), active.catalog_notice)
-        } else if matches!(route, Route::Home) {
-            (None, screen.home_notice)
-        } else {
-            return Handled::Pass;
-        };
-        if target.is_some()
-            && let Some(reason) = screen.send_block
-        {
-            host.toast(Toast::new(Variant::Info, reason));
-            return Handled::Consume;
-        }
-        if target.is_none() && notice.is_none()
-            && matches!(event,opencode_plugin_abi::interact::Event::Key(key) if key.bind.as_deref()==Some("agent.list"))
-        {
-            host.toast(Toast::new(Variant::Info,agstui_projection::router_reason_words::CODEX_START_NOTE));
-        }
-        catalog
-            .state()
-            .send(crate::PluginAction::RefreshChoices(target));
-        if let Some(message) = notice {
-            host.toast(Toast::new(Variant::Info, message));
-            return Handled::Consume;
-        }
-        Handled::Pass
-    });
     let resume = setup.tasks();
     setup.command(Command::new("switchboard.start.choose"), move |host, _| {
         if !matches!(host.route(), Route::Home) {

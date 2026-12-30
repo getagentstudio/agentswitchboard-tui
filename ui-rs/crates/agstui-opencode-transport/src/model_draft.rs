@@ -16,6 +16,10 @@ pub(crate) struct ModelDraft {
     picked: Option<String>,
 }
 impl ModelDraft {
+    pub(crate) fn has_pick(&self) -> bool {
+        self.picked.is_some()
+    }
+
     pub(crate) fn pick(&mut self, model: &str) {
         self.picked = Some(model.to_owned());
     }

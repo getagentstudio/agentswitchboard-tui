@@ -28,7 +28,7 @@ struct HomeSend {
 }
 type Hold = Rc<HomeSend>;
 
-#[path = "delivery_notices.rs"]
+#[path = "notices/delivery_notices.rs"]
 mod delivery_notices;
 #[path = "home_program.rs"]
 mod home_program;
@@ -106,7 +106,7 @@ impl HomeEnd {
         #[cfg(test)]
         ENDINGS.with_borrow_mut(|events| events.push(self.clone()));
         if let (Some(ui), Self::Refused(reason)) = (ui, self) {
-            ui.toasts.error(reason);
+            crate::toast_notices::show_error(ui, reason);
         }
     }
 }
@@ -174,7 +174,7 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
         return;
     }
     let Some(text) = ui.textarea.borrow().as_ref().map(|area| area.text()) else {
-        ui.toasts.error(READ_FAILED);
+        crate::toast_notices::show_error(ui, READ_FAILED);
         return;
     };
     if text.trim().is_empty() {
@@ -396,7 +396,7 @@ pub(super) fn install(
             cancel.agent.take();
             cancel.rejected.take();
         } else if let Some(reason) = cancel.notice.take() {
-            ui.toasts.error(reason);
+            crate::toast_notices::show_error(&ui, reason);
         }
     });
     let window = tui.weak();

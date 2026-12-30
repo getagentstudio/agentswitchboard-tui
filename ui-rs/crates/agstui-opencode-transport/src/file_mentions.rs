@@ -70,10 +70,8 @@ impl SwitchboardTransport {
                 .unwrap_or_else(|| "folder not known".into());
             let refusal = if let Some(reason) = screen.selection.send_block(&target) {
                 Some(reason.to_owned())
-            } else if let Some(crate::client_selection::CatalogNotice::OlderRouter(message)) =
-                &screen.selection.catalog_notice
-            {
-                Some(message.clone())
+            } else if let Some(message) = screen.selection.older_notice() {
+                Some(message)
             } else if screen.is_archived(&target) {
                 Some(words::ARCHIVED.into())
             } else {

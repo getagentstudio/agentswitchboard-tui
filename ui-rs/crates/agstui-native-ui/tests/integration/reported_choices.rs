@@ -245,3 +245,237 @@ fn newer_reports_reach_the_composer_without_overriding_a_pick() {
     );
     assert_eq!((peer.settings, peer.prompts), (2, 3));
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChoiceJourney {
+    Models,
+    Agents,
+    Variants,
+    Scheduled,
+    Unloaded,
+}
+
+impl ChoiceJourney {
+    fn picker(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Agents => ("/agents", "Search agents", "Plan"),
+            Self::Variants => ("/variants", "Select variant", "high"),
+            _ => ("/models", "Search models", "Gemini Carbon"),
+        }
+    }
+}
+
+struct ChoiceFollowOpened;
+
+struct ChoiceGateway {
+    proxy: AppProxy,
+    journey: ChoiceJourney,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+    options: usize,
+}
+
+impl relay_server::Script for ChoiceGateway {
+    fn watch_opened(&mut self, _: u32, _: &UnixStream) {
+        let _ = self.proxy.send(ChoiceFollowOpened);
+    }
+
+    fn take_hold(&mut self) -> bool {
+        false
+    }
+
+    fn reply(&mut self, name: &str, _: &Value) -> Option<Value> {
+        let unloaded = self.journey == ChoiceJourney::Unloaded;
+        let endpoint = json!({"endpointId":"antigravity-local","serviceId":"00000000-0000-0000-0000-000000000001"});
+        let models = json!([
+            {"id":"gemini-4-neon","name":"Gemini Neon","efforts":["low","high"]},
+            {"id":"gemini-4-carbon","name":"Gemini Carbon","efforts":["high"]}
+        ]);
+        let modes = json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}]);
+        Some(match name {
+            "session_list" if unloaded => json!({"partial":true,"sessions":[{
+                "sessionId":SESSION,"machineId":"desktop","title":"Native test","workspaceId":WORKSPACE,"endpoint":endpoint
+            }]}),
+            "session_approvals_list" => json!({"status":"ready","items":[]}),
+            "session_start_options" if unloaded => {
+                self.options += 1;
+                json!({"agents":[{"agentProgram":"antigravity","endpoint":endpoint,"modes":modes,
+                    "models":models,"catalogue":"lastSeen"}],"folders":["/demo"],"foldersTruncated":false})
+            }
+            "session_capabilities" => {
+                let previous = self.reads.fetch_add(1, Ordering::SeqCst);
+                if !unloaded && previous == 0 {
+                    // A malformed reply, not a link loss. The next read can succeed immediately.
+                    return Some(json!({"unreadable":true}));
+                }
+                let mut caps = json!({"agentProgram":"codex","state":"loaded","workingDirectory":"/demo",
+                    "current":{"model":"gemini-4-neon","mode":"code"},"models":models,"modes":modes,
+                    "skills":[],"commands":[],
+                    "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
+                    "can":{"changeSettings":{"yes":true},"attach":{"yes":true},"findFiles":{"yes":true},
+                        "fork":{"yes":true},"compact":{"yes":true}}});
+                if unloaded {
+                    caps["agentProgram"] = json!("antigravity");
+                    caps["state"] = json!("notLoaded");
+                    caps["current"] = json!({"mode":"code"});
+                    caps["models"] = json!([]);
+                    caps["modes"] = json!([]);
+                }
+                caps
+            }
+            _ => return None,
+        })
+    }
+}
+
+fn submit_picker(app: &App, slash: &str) {
+    for key in slash.chars() {
+        app.dispatch(Event::Key(KeyEvent::new(
+            opentui::input::KeyCode::Char(key),
+            opentui::input::Modifiers::NONE,
+        )));
+    }
+    app.dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
+}
+
+fn exercise_choices(journey: ChoiceJourney) {
+    crate::shell_schedule::one_worker!();
+    let app = App::headless(opentui::app::HeadlessOptions {
+        width: 120,
+        height: 36,
+        ..Default::default()
+    })
+    .unwrap();
+    crate::shell_schedule::schedule_ui(&app);
+    let clock = Arc::new(ManualLinkClock::new());
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let following = Rc::new(Cell::new(false));
+    let ready = following.clone();
+    app.on_message(move |cx, _: &ChoiceFollowOpened| {
+        ready.set(true);
+        cx.app().request_redraw();
+    });
+    let mut gateway = ChoiceGateway {
+        proxy: app.proxy(),
+        journey,
+        reads: reads.clone(),
+        options: 0,
+    };
+    let (ui, relay) = UnixStream::pair().unwrap();
+    let server = std::thread::spawn(move || {
+        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut gateway));
+        gateway
+    });
+    let done = Rc::new(Cell::new(false));
+    let observed = done.clone();
+    let count = reads.clone();
+    run_with_stream(
+        app,
+        ui,
+        CliOptions {
+            session: None,
+            machine: None,
+            workspace: Some(WORKSPACE.parse().unwrap()),
+        },
+        clock.clone(),
+        None,
+        |tui| {
+            let weak = tui.weak();
+            let (slash, title, choice) = journey.picker();
+            let mut phase = 0;
+            tui.app.set_timeout(Duration::from_secs(5), |cx| {
+                eprintln!("{}", cx.app().capture().unwrap().text());
+                cx.quit();
+            });
+            tui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let raw = frame.text();
+                let footer = raw.lines().find(|row| row.contains("Antigravity · Code"));
+                let active = raw.contains("Native transcript") && ui.local.catalog_ready();
+                match phase {
+                    0 if raw.contains("Native test") => {
+                        phase = 1;
+                        cx.app().defer(|cx| {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
+                        });
+                    }
+                    1 if active && journey == ChoiceJourney::Unloaded && footer.is_some() => {
+                        assert!(footer.is_some_and(|row| row.contains("Default")), "{raw}");
+                        assert!(!raw.contains("default (unavailable)"), "{raw}");
+                        phase = 3;
+                        cx.app().defer(move |cx| submit_picker(cx.app(), slash));
+                    }
+                    // The listed Codex chat starts follow after the initial probe settles.
+                    // The transcript alone may render before that read has even started.
+                    1 if active && following.get() && journey != ChoiceJourney::Unloaded => {
+                        assert_eq!(count.load(Ordering::SeqCst), 1, "{raw}");
+                        phase = 2;
+                        if journey == ChoiceJourney::Scheduled {
+                            clock.advance(Duration::from_secs(1));
+                        } else {
+                            cx.app().defer(move |cx| submit_picker(cx.app(), slash));
+                        }
+                    }
+                    2 if active && raw.contains("Gemini Neon") && !ui.dialogs.is_open() => {
+                        assert_eq!(count.load(Ordering::SeqCst), 2, "{raw}");
+                        phase = 3;
+                        cx.app().defer(move |cx| {
+                            ui.toasts.dismiss();
+                            submit_picker(cx.app(), slash);
+                        });
+                    }
+                    3 if ui.dialogs.is_open() && raw.contains(title) => {
+                        assert!(raw.contains(choice), "{raw}");
+                        if journey == ChoiceJourney::Unloaded {
+                            for row in ["Default", "Gemini Neon", "Gemini Carbon"] {
+                                assert!(
+                                    raw.lines().any(|line| line.trim_end().ends_with(row)
+                                        && !line.contains("Antigravity ·")),
+                                    "missing {row}: {raw}"
+                                );
+                            }
+                        }
+                        observed.set(true);
+                        cx.quit();
+                    }
+                    _ => {}
+                }
+            });
+        },
+    )
+    .unwrap();
+    let gateway = server.join().unwrap();
+    assert!(
+        done.get(),
+        "{journey:?}: {} reads",
+        reads.load(Ordering::SeqCst)
+    );
+    if journey == ChoiceJourney::Unloaded {
+        assert!(gateway.options > 0);
+    }
+}
+
+#[test]
+fn choices_retry_models() {
+    exercise_choices(ChoiceJourney::Models);
+}
+
+#[test]
+fn choices_retry_agents() {
+    exercise_choices(ChoiceJourney::Agents);
+}
+
+#[test]
+fn choices_retry_variants() {
+    exercise_choices(ChoiceJourney::Variants);
+}
+
+#[test]
+fn choices_retry_on_injected_clock_without_picker() {
+    exercise_choices(ChoiceJourney::Scheduled);
+}
+
+#[test]
+fn unloaded_chat_shows_default_and_endpoint_models() {
+    exercise_choices(ChoiceJourney::Unloaded);
+}

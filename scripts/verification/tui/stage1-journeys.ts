@@ -348,7 +348,11 @@ export const refusedActions: Scenario = {
     await cases.check("V11.fork-refused", () =>
       refused("fork", async () => {
         await screen.command(commands.fork);
-        await screen.visible("fork-dialog", commands.fork, "Full session");
+        const dialog = await screen.visible("fork-dialog", commands.fork, "Create a new session", "Cancel");
+        const flatDialog = flatten(dialog);
+        adopted(/\bCancel\b.*\bFork\b/.test(flatDialog), "fork confirm dialog missing Cancel/Fork buttons");
+        adopted(!flatDialog.includes("Search"), "fork confirm dialog showed a Search input");
+        adopted(!flatDialog.includes("Full session"), "legacy fork select option still shown");
         screen.send("Enter");
       }).then(() => rig.capture(screen, "fork-refused")),
     );

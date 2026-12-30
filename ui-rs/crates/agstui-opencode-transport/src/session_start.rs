@@ -178,7 +178,13 @@ impl SwitchboardTransport {
             return Err(denied("Invalid session ID."));
         }
         let _guard = self.start_lock.lock().await;
-        self.lock().selection.provisional = Some(ProvisionalTab::Starting(input.id.clone()));
+        {
+            let mut state = self.lock();
+            if let Some(attempt) = &mut state.selection.attempt {
+                attempt.setup_echo = None;
+            }
+            state.selection.provisional = Some(ProvisionalTab::Starting(input.id.clone()));
+        }
         let mut result = self.begin_start(&input).await;
         let returned = {
             let mut state = self.lock();
@@ -210,6 +216,15 @@ impl SwitchboardTransport {
                     }),
                 Some(ProvisionalTab::Starting(id)) if result.is_err() => {
                     selection.provisional = Some(ProvisionalTab::Failed(id));
+                    None
+                }
+                Some(ProvisionalTab::Starting(_)) => {
+                    if let Some(target) = destination
+                        && let Some(attempt) = &mut selection.attempt
+                        && attempt.created.as_ref() == Some(&target)
+                    {
+                        attempt.setup_echo = Some(input);
+                    }
                     None
                 }
                 _ => None,
@@ -408,6 +423,7 @@ impl SwitchboardTransport {
         state.selection.attempt = Some(StartAttempt {
             request: args.clone(),
             created: None,
+            setup_echo: None,
         });
         Ok(args)
     }

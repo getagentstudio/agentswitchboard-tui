@@ -4,7 +4,7 @@ use crate::{
     client_catalog::denied,
     client_selection::{endpoint_program, mode_id, program},
     opencode_route_table::{json_response, switch_agent, switch_model},
-    opencode_transport::Reply,
+    opencode_transport::{Reply, Screen},
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
     ClientTool,
@@ -23,6 +23,45 @@ struct Mode {
 struct Selection {
     model: adapter_api::generated::ModelRef,
 }
+
+impl Screen {
+    // Creation already applied this selection. A subsequent catalog cannot
+    // revalidate it, but a new picker edit must still reach the settings path.
+    fn matches_start_echo(&self, id: &str, real: &str, body: &[u8], agent: bool) -> bool {
+        let selection = &self.selection;
+        let Some((alias, target)) = &selection.alias else {
+            return false;
+        };
+        let Some(input) = selection
+            .attempt
+            .as_ref()
+            .filter(|attempt| attempt.created.as_ref() == Some(target))
+            .and_then(|attempt| attempt.setup_echo.as_ref())
+        else {
+            return false;
+        };
+        if id != alias
+            || input.id != id
+            || target.session_id != real
+            || self.focused.as_ref() != Some(target)
+            || self.pending_focus.is_some()
+            || self.action_block(target).is_some()
+            || selection.mode.is_some()
+            || selection.model.has_pick()
+            || selection.effort.has_pick()
+            || selection.change.is_some()
+            || selection.confirmations.contains_key(target)
+        {
+            return false;
+        }
+        if agent {
+            serde_json::from_slice::<Mode>(body).is_ok_and(|m| m.agent == input.agent)
+        } else {
+            serde_json::from_slice::<Selection>(body).is_ok_and(|s| s.model == input.model)
+        }
+    }
+}
+
 impl SwitchboardTransport {
     /// Compare the list behind all three host reads with the one still
     /// serving Home when their completion reaches the UI thread.
@@ -211,14 +250,20 @@ impl SwitchboardTransport {
         }
     }
 
-    pub(crate) async fn set_selection(&self, id: &str, body: &[u8], agent: bool) -> Reply {
-        let result = self.apply_selection(id, body, agent).await;
+    pub(crate) async fn set_selection(
+        &self,
+        requested_id: &str,
+        body: &[u8],
+        agent: bool,
+    ) -> Reply {
+        let id = self.admission_id(requested_id);
+        let result = self.apply_selection(&id, requested_id, body, agent).await;
         if result.is_err() {
             let mut screen = self.lock();
             if screen
                 .focused
                 .as_ref()
-                .is_some_and(|t| t.session_id == screen.selection.resolve(id))
+                .is_some_and(|t| t.session_id == screen.selection.resolve(&id))
             {
                 screen.selection.restore_selection = screen.focused.clone();
                 screen.selection.mode = None;
@@ -233,7 +278,13 @@ impl SwitchboardTransport {
         }
         result
     }
-    async fn apply_selection(&self, id: &str, body: &[u8], agent: bool) -> Reply {
+    async fn apply_selection(
+        &self,
+        id: &str,
+        requested_id: &str,
+        body: &[u8],
+        agent: bool,
+    ) -> Reply {
         if !agent {
             self.await_confirmation(id)
                 .await
@@ -254,6 +305,9 @@ impl SwitchboardTransport {
                 .and_then(|t| screen.selection.send_block(t))
             {
                 return Err(denied(reason));
+            }
+            if screen.matches_start_echo(requested_id, &real, body, agent) {
+                return Ok(unchanged());
             }
             let Some((target, caps)) = screen
                 .selection
@@ -326,6 +380,15 @@ impl SwitchboardTransport {
                 if picked.is_some_and(|label| label != requested.agent) {
                     return Err(denied(&words::setting(SettingReason::NotOffered, "")));
                 }
+                // A restored footer has no live mode. Its display-only agent
+                // echo must not select a mode or block a real model pick.
+                if picked.is_none()
+                    && screen.selection.stale_report()
+                    && screen.selection.last_known.contains_key(&target)
+                    && requested.agent == program(caps.agent_program).1
+                {
+                    return Ok(unchanged());
+                }
                 if !unknown || picked.is_some() {
                     resolve(&requested.agent)?;
                 }
@@ -347,6 +410,14 @@ impl SwitchboardTransport {
                 .selection
                 .model
                 .take_change(&request.id, caps.current.model.as_deref());
+            if screen.selection.choices.state()
+                == agstui_driving_core::session_choices::SessionChoicesState::NotLoadedFallback
+                && model
+                    .as_ref()
+                    .is_some_and(|id| !caps.models.iter().any(|m| &m.id == id))
+            {
+                return Err(denied(&words::setting(SettingReason::NotOffered, "")));
+            }
             if model.is_none() && mode.is_none() && effort.is_none() {
                 return Ok(unchanged());
             }

@@ -10,7 +10,7 @@ use workspace_architecture_check::scan_workspace;
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui-rs")
 }
-use super::cargo_metadata_model::{CargoMetadata, DependencyKind};
+use super::cargo_metadata_model::{CargoMetadata, DependencyKind, read_metadata, workspace_root};
 use super::manifest_standards::valid_member_license;
 #[derive(Deserialize)]
 struct Manifest {
@@ -28,6 +28,30 @@ struct Lints {
 
 #[test]
 fn ui_rs_crate_layer_boundaries() {
+    let root = read_metadata(&workspace_root()).unwrap();
+    let driving_core = root
+        .members()
+        .find(|p| p.name == "agstui-driving-core")
+        .unwrap();
+    for dep in &driving_core.dependencies {
+        if dep.kind != Some(DependencyKind::Dev) {
+            assert!(
+                !matches!(
+                    dep.name.as_str(),
+                    "opentui"
+                        | "opencode-tui"
+                        | "opencode-tui-ui"
+                        | "opencode-plugin"
+                        | "opencode-plugin-abi"
+                        | "agstui-native-ui"
+                        | "agstui-switchboard-plugin"
+                        | "agstui-opencode-transport"
+                ),
+                "agstui-driving-core depends on {}",
+                dep.name
+            );
+        }
+    }
     let output = Command::new("cargo")
         .current_dir(workspace().parent().unwrap())
         .args([
@@ -108,6 +132,7 @@ fn ui_rs_crate_layer_boundaries() {
                     "opentui",
                     "opencode-plugin",
                     "opencode-tui",
+                    "opencode-tui-ui",
                     "local-peer-auth",
                 ] {
                     assert!(!deps.contains(forbidden), "{forbidden}");
@@ -136,6 +161,9 @@ fn ui_rs_crate_layer_boundaries() {
 fn check_source(path: &Path, native_src: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let source = fs::read_to_string(path)?;
     let syntax = syn::parse_file(&source)?;
+    if let Ok(relative) = path.strip_prefix(native_src) {
+        check_native_calls(relative, &syntax)?;
+    }
     let mut policy = Purity {
         env_allowed: ["main.rs", "process_hardening.rs", "cli_arguments.rs"]
             .iter()
@@ -149,6 +177,196 @@ fn check_source(path: &Path, native_src: &Path) -> Result<(), Box<dyn std::error
     }
     Ok(())
 }
+
+const LAYOUT_OWNERS: &[&str] = &[
+    "chat_recovery.rs",
+    "slash_commands.rs",
+    "notices/delivery_notices.rs",
+    "host_commands.rs",
+];
+const KEY_OWNERS: &[&str] = &[
+    "shell_assembly.rs",
+    "prompt_wait.rs",
+    "session_picker_view.rs",
+    "attachment_editor.rs",
+];
+
+#[derive(Default)]
+struct NativeCalls {
+    hooks: BTreeSet<String>,
+    sends_toast: bool,
+}
+
+impl NativeCalls {
+    fn record_call(&mut self, method: &syn::Ident, on_toasts: bool) {
+        match method.to_string().trim_start_matches("r#") {
+            name @ ("on_layout_changed" | "on_key_capture") => {
+                self.hooks.insert(name.to_owned());
+            }
+            "show" | "error" if on_toasts => self.sends_toast = true,
+            _ => {}
+        }
+    }
+
+    // Macro bodies can be arbitrary token trees, including nested calls in select! arms.
+    fn macro_calls(&mut self, tokens: proc_macro2::TokenStream) {
+        use proc_macro2::{Delimiter, TokenTree};
+        let mut previous = None;
+        let mut receiver = None;
+        let mut tokens = tokens.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            match &token {
+                TokenTree::Group(group) => self.macro_calls(group.stream()),
+                TokenTree::Ident(name)
+                    if matches!(&previous, Some(TokenTree::Punct(p)) if p.as_char() == '.')
+                        && matches!(tokens.peek(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis) =>
+                {
+                    self.record_call(
+                        name,
+                        matches!(&receiver, Some(TokenTree::Ident(id)) if id == "toasts"),
+                    );
+                }
+                _ => {}
+            }
+            receiver = previous;
+            previous = Some(token);
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for NativeCalls {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        let attrs = match item {
+            syn::Item::Mod(module) => &module.attrs,
+            syn::Item::Fn(function) => &function.attrs,
+            syn::Item::Impl(block) => &block.attrs,
+            _ => return syn::visit::visit_item(self, item),
+        };
+        if !attrs.iter().any(|attr| {
+            attr.path().is_ident("test")
+                || (attr.path().is_ident("cfg")
+                    && attr.parse_args::<syn::Ident>().is_ok_and(|id| id == "test"))
+        }) {
+            syn::visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let mut receiver = call.receiver.as_ref();
+        while let syn::Expr::Paren(paren) = receiver {
+            receiver = &paren.expr;
+        }
+        let on_toasts = matches!(receiver, syn::Expr::Field(field)
+            if matches!(&field.member, syn::Member::Named(name) if name == "toasts"));
+        self.record_call(&call.method, on_toasts);
+        syn::visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.macro_calls(mac.tokens.clone());
+    }
+}
+
+fn check_native_calls(relative: &Path, syntax: &syn::File) -> Result<(), String> {
+    let mut calls = NativeCalls::default();
+    syn::visit::Visit::visit_file(&mut calls, syntax);
+    if calls.sends_toast && relative != Path::new("notices/toast_notices.rs") {
+        return Err(format!(
+            "{}: send through toast_notices",
+            relative.display()
+        ));
+    }
+    for (hook, owners) in [
+        ("on_layout_changed", LAYOUT_OWNERS),
+        ("on_key_capture", KEY_OWNERS),
+    ] {
+        if calls.hooks.contains(hook) != owners.iter().any(|owner| relative == Path::new(owner)) {
+            return Err(format!(
+                "{}: {hook} owner mismatch (shrink only)",
+                relative.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_calls_reject_new_owners_and_stale_exceptions() {
+    for (owner, call) in [
+        ("notices/toast_notices.rs", "tui.toasts.show(options)"),
+        ("notices/toast_notices.rs", "(ui.toasts).error(err)"),
+        (
+            "notices/toast_notices.rs",
+            "outer!(inner!(ui.toasts.error(err)))",
+        ),
+        ("chat_recovery.rs", "app.on_layout_changed(callback)"),
+        (
+            "notices/delivery_notices.rs",
+            "app.on_layout_changed(callback)",
+        ),
+        ("prompt_wait.rs", "app.on_key_capture(callback)"),
+    ] {
+        let syntax = syn::parse_file(&format!("fn run() {{ {call}; }}")).unwrap();
+        check_native_calls(Path::new(owner), &syntax).unwrap();
+        if let Some(old_path) = owner.strip_prefix("notices/") {
+            assert!(check_native_calls(Path::new(old_path), &syntax).is_err());
+        }
+        assert!(
+            check_native_calls(&Path::new("nested").join(owner), &syntax).is_err(),
+            "{call}"
+        );
+    }
+    let clean = syn::parse_file("fn run() { ui.toasts.current(); } #[cfg(test)] mod tests { fn run() { ui.toasts.error(err); } }").unwrap();
+    check_native_calls(Path::new("new.rs"), &clean).unwrap();
+    assert!(check_native_calls(Path::new("prompt_wait.rs"), &clean).is_err());
+}
+
+fn forbidden_literal(tokens: proc_macro2::TokenStream, forbidden: &[&str]) -> Option<String> {
+    use proc_macro2::TokenTree;
+    tokens.into_iter().find_map(|token| match token {
+        TokenTree::Group(group) => forbidden_literal(group.stream(), forbidden),
+        TokenTree::Literal(literal) => {
+            let value = syn::parse_str::<syn::LitStr>(&literal.to_string())
+                .ok()?
+                .value();
+            forbidden
+                .iter()
+                .any(|needle| value.contains(needle))
+                .then_some(value)
+        }
+        _ => None,
+    })
+}
+
+fn check_literals(file: &str, needles: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
+    let source = fs::read_to_string(workspace().join("crates").join(file))?;
+    if let Some(value) = forbidden_literal(source.parse()?, needles) {
+        return Err(format!("{file}: forbidden literal {value:?}").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn folder_dialog_does_not_grab_choice_commands() {
+    let commands = ["model.list", "agent.list", "prompt.skills"];
+    for command in commands {
+        let regression = format!(r#"matches!(key, Some("{command}"))"#);
+        assert_eq!(
+            forbidden_literal(regression.parse().unwrap(), &commands).as_deref(),
+            Some(command)
+        );
+    }
+    check_literals("agstui-switchboard-plugin/src/folder_dialog.rs", &commands).unwrap();
+}
+
+#[test]
+fn page_steps_does_not_emit_debug_notices() {
+    let formats = ["{notice:?}", "{notice:#?}"];
+    let regression = r#"refusal(409, &format!("{notice:?}"))"#;
+    assert!(forbidden_literal(regression.parse().unwrap(), &formats).is_some());
+    check_literals("agstui-opencode-transport/src/page_steps.rs", &formats).unwrap();
+}
+
 struct Purity {
     env_allowed: bool,
     clock_allowed: bool,
@@ -250,6 +468,12 @@ fn check_tree(path: &Path, native_src: &Path) -> Result<usize, Box<dyn std::erro
 fn ui_rs_di_purity_and_no_direct_ring() {
     let crates = workspace().join("crates");
     let native_src = crates.join("agstui-native-ui/src");
+    for owner in LAYOUT_OWNERS.iter().chain(KEY_OWNERS) {
+        assert!(
+            native_src.join(owner).is_file(),
+            "remove stale hook owner {owner}"
+        );
+    }
     for package in fs::read_dir(crates).unwrap() {
         let package = package.unwrap();
         let kind = package.file_type().unwrap();
