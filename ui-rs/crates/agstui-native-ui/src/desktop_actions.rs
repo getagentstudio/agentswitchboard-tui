@@ -105,7 +105,9 @@ pub fn bind(
                             active.connection = connection;
                             active.live_revision = revision;
                             if let Some(chat) = chat {
-                                active.closed = chat.closed();
+                                // A command wake can precede the UI refresh. Publish the reopen
+                                // hint once clear_lost_activity retires the running turn.
+                                active.closed = chat.closed() && !chat.running();
                                 active.archived = chat.archived();
                                 if let Some(turn) = active.running_turn_id.as_deref()
                                     && chat.running_turn_id() != Some(turn)

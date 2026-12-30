@@ -215,3 +215,43 @@ fn exercise(refused: bool, removed: bool, running: bool) {
         },
     );
 }
+
+#[test]
+fn close_without_a_turn_end_removes_the_spinner_and_interrupt_hint() {
+    use opentui::input::{Event, KeyEvent};
+    super::dialog_input::shell_width(
+        TabCalls {
+            renewal: Script {
+                running: true,
+                ..Default::default()
+            },
+            no_approvals: true,
+            ..Default::default()
+        },
+        opencode_tui::Route::Session { id: FIRST.into() },
+        76,
+        |ui, source, calls, _| {
+            let weak = ui.weak();
+            let mut sent = false;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let text = frame.text();
+                if !sent && text.contains("esc interrupt") && ui.local.catalog_ready() {
+                    assert!(ui.tabs.status(&ui, FIRST).runs());
+                    sent = true;
+                    cx.app().defer(|cx| {
+                        type_text(cx.app(), "/close");
+                        cx.app()
+                            .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
+                    });
+                } else if sent && text.contains("Chat closed. Enter to reopen.") {
+                    assert!(calls.lock().unwrap().closed);
+                    assert!(source.chat_closed(FIRST));
+                    assert!(!ui.tabs.status(&ui, FIRST).runs(), "{text}");
+                    assert!(!text.contains("esc interrupt"), "{text}");
+                    cx.quit();
+                }
+            });
+        },
+    );
+}
