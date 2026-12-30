@@ -1,4 +1,6 @@
 use super::*;
+use agentstudio_link_core::{LinkClock, LinkInstant, LinkSleep};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 pub(super) fn home_journey(catalog: Catalog, order: Order) {
     exercise(catalog, order, None)
 }
@@ -211,6 +213,51 @@ fn shortcut_has_no_agent_notice() {
 enum FirstReport {
     NotLoaded,
     Unavailable,
+    Refused,
+    Loaded,
+}
+
+struct RetryReady(Duration);
+
+struct StartClock {
+    manual: ManualLinkClock,
+    proxy: AppProxy,
+    expected_wait: AtomicU64,
+    reported: AtomicBool,
+}
+
+impl LinkClock for StartClock {
+    fn now(&self) -> LinkInstant {
+        self.manual.now()
+    }
+
+    fn now_unix_ms(&self) -> u64 {
+        self.manual.now_unix_ms()
+    }
+
+    fn sleep_until(&self, deadline: LinkInstant) -> LinkSleep {
+        let mut wait = self.manual.sleep_until(deadline);
+        let delay = deadline.as_millis().saturating_sub(self.now_unix_ms());
+        if delay == 0
+            || self
+                .expected_wait
+                .compare_exchange(delay, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return wait;
+        }
+        // Advance only once the prompt retry is actually waiting on the shared clock.
+        let mut ready = Some(self.proxy.clone());
+        Box::pin(std::future::poll_fn(move |cx| {
+            let result = wait.as_mut().poll(cx);
+            if result.is_pending()
+                && let Some(proxy) = ready.take()
+            {
+                assert!(proxy.send(RetryReady(Duration::from_millis(delay))).is_ok());
+            }
+            result
+        }))
+    }
 }
 
 struct PlanStart {
@@ -218,6 +265,8 @@ struct PlanStart {
     created: bool,
     reports: usize,
     submitted: bool,
+    clock: Arc<StartClock>,
+    requests: Vec<String>,
 }
 
 impl relay_server::Script for PlanStart {
@@ -257,21 +306,28 @@ impl relay_server::Script for PlanStart {
                 assert!(self.created);
                 assert_eq!(args["target"], target);
                 self.reports += 1;
-                if !self.submitted && matches!(self.first_report, FirstReport::Unavailable) {
-                    return Some(
-                        json!({"mcpResult":"error","kind":"unavailable","message":"try again"}),
-                    );
+                if !self.submitted || self.clock.now_unix_ms() < 1000 {
+                    match self.first_report {
+                        FirstReport::Unavailable => {
+                            return Some(
+                                json!({"mcpResult":"error","kind":"unavailable","message":"try again"}),
+                            );
+                        }
+                        FirstReport::Refused => return Some(json!({"kind":"refused"})),
+                        _ => {}
+                    }
                 }
                 let mut caps = json!({"agentProgram":"antigravity","state":"notLoaded","workingDirectory":"/demo",
                     "current":{},"modes":[],"models":[],"skills":[],"commands":[],
                     "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
                     "can":{"changeSettings":{"yes":true},"attach":{"yes":true},"findFiles":{"yes":true},
                         "fork":{"yes":true},"compact":{"yes":true}}});
-                if self.submitted {
+                if self.submitted || matches!(self.first_report, FirstReport::Loaded) {
                     caps["state"] = json!("loaded");
                     caps["current"] = json!({"mode":"plan","model":"hydrogen"});
                     caps["modes"] = modes;
                     caps["models"] = models;
+                    self.clock.reported.store(true, Ordering::SeqCst);
                 }
                 caps
             }
@@ -286,6 +342,23 @@ impl relay_server::Script for PlanStart {
                     request["action"]["parts"],
                     json!([{"kind":"text","text":"check"}])
                 );
+                let id = request["requestId"].as_str().unwrap_or_default().to_owned();
+                assert!(!id.is_empty() && !self.requests.contains(&id));
+                self.requests.push(id);
+                if matches!(self.first_report, FirstReport::Loaded) {
+                    let (elapsed, next) = match self.requests.len() {
+                        1 => (0, 150),
+                        2 => (150, 300),
+                        3 => (450, 0),
+                        _ => panic!("prompt sent after acceptance"),
+                    };
+                    assert_eq!(self.clock.now_unix_ms(), elapsed);
+                    if next != 0 {
+                        self.clock.expected_wait.store(next, Ordering::SeqCst);
+                        return Some(json!({"commandId":request["requestId"],
+                            "outcome":{"kind":"refused","reason":"notAdmitted"}}));
+                    }
+                }
                 self.submitted = true;
                 json!({"commandId":request["requestId"],"outcome":{"kind":"onRecord","receipt":1}})
             }
@@ -304,6 +377,16 @@ fn home_plan_start_survives_transient_capability_failure() {
     start_with_plan(FirstReport::Unavailable);
 }
 
+#[test]
+fn home_plan_start_retries_refused_choices_after_submit() {
+    start_with_plan(FirstReport::Refused);
+}
+
+#[test]
+fn home_plan_start_retries_first_prompt_until_admitted() {
+    start_with_plan(FirstReport::Loaded);
+}
+
 fn start_with_plan(first_report: FirstReport) {
     use std::{cell::Cell, rc::Rc};
     crate::shell_schedule::one_worker!();
@@ -315,12 +398,26 @@ fn start_with_plan(first_report: FirstReport) {
     .unwrap();
     crate::shell_schedule::schedule_ui(&app);
     let (stream, relay) = UnixStream::pair().unwrap();
+    let clock = Arc::new(StartClock {
+        manual: ManualLinkClock::new(),
+        proxy: app.proxy(),
+        expected_wait: AtomicU64::new(0),
+        reported: AtomicBool::new(false),
+    });
+    let timer = clock.clone();
+    app.on_message(move |cx, ready: &RetryReady| {
+        timer.manual.advance(ready.0);
+        cx.app().request_redraw();
+    });
+    let peer_clock = clock.clone();
     let server = std::thread::spawn(move || {
         let mut peer = PlanStart {
             first_report,
             created: false,
             reports: 0,
             submitted: false,
+            clock: peer_clock,
+            requests: vec![],
         };
         relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
         peer
@@ -330,11 +427,12 @@ fn start_with_plan(first_report: FirstReport) {
     run_with_stream(
         app, stream,
         CliOptions { machine: None, session: None, workspace: Some(WORKSPACE.parse().unwrap()) },
-        Arc::new(ManualLinkClock::new()), None,
+        clock.clone(), None,
         |tui| {
             let weak = tui.weak();
             let mut phase = 0;
             let mut budget = 600;
+            let mut settled = 0;
             tui.app.on_headless_frame(move |cx, frame| {
                 let ui = weak.upgrade().unwrap();
                 let screen = frame.text();
@@ -370,6 +468,26 @@ fn start_with_plan(first_report: FirstReport) {
                     }
                     4 if matches!(&*ui.route(), opencode_tui::Route::Session{id} if id.as_str()=="ses_child")
                         && screen.contains("Native transcript") => {
+                        if matches!(first_report, FirstReport::Unavailable | FirstReport::Refused) {
+                            if clock.now_unix_ms() == 0 {
+                                clock.manual.advance(Duration::from_secs(1));
+                                return;
+                            }
+                            if !clock.reported.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            let correct = screen.lines().any(|line|
+                                line.contains("Antigravity · Plan") && line.contains("Gemini Hydrogen")
+                                && line.matches("Antigravity").count() == 1 && !line.contains("Last known"));
+                            if settled == 0 && !correct {
+                                return;
+                            }
+                            assert!(correct, "{screen}");
+                            settled += 1;
+                            if settled < 10 {
+                                return;
+                            }
+                        }
                         seen.set(true);
                         cx.quit();
                     }
@@ -380,6 +498,20 @@ fn start_with_plan(first_report: FirstReport) {
         }
     ).unwrap();
     let peer = server.join().unwrap();
+    assert_eq!(
+        peer.requests.len(),
+        if matches!(first_report, FirstReport::Loaded) {
+            3
+        } else {
+            1
+        }
+    );
+    if matches!(
+        first_report,
+        FirstReport::Unavailable | FirstReport::Refused
+    ) {
+        assert!(peer.reports >= 2 && peer.clock.reported.load(Ordering::SeqCst));
+    }
     assert!(
         done.get() && peer.submitted,
         "{first_report:?}, reports={}",

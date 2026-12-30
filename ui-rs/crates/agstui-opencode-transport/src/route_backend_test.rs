@@ -95,6 +95,7 @@ pub struct Backend {
     pub echo_rename: bool,
     pub status_reply: Mutex<Option<SessionCommandResult>>,
     pub command_reply: Option<(SessionCommandOutcome, Option<serde_json::Value>)>,
+    pub command_outcomes: Mutex<std::collections::VecDeque<SessionCommandOutcome>>,
     pub decision_reply: Option<ApprovalDecideReply>,
     pub answers: Mutex<Vec<ApprovalDecideArguments>>,
     pub commands: Mutex<Vec<SessionCommandArguments>>,
@@ -133,8 +134,12 @@ impl Backend {
             return Err(offline());
         }
         let (outcome, mut router_reply) = self
-            .command_reply
-            .clone()
+            .command_outcomes
+            .lock()
+            .map_err(|_| offline())?
+            .pop_front()
+            .map(|outcome| (outcome, None))
+            .or_else(|| self.command_reply.clone())
             .unwrap_or((SessionCommandOutcome::OnRecord { receipt: 1 }, None));
         if let Some(title) = echoed {
             router_reply =

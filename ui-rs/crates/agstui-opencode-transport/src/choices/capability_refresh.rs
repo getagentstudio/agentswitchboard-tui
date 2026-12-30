@@ -246,6 +246,23 @@ impl SwitchboardTransport {
                         screen.selection.current = None;
                         Failure::CodexDisconnected
                     }
+                    // The first accepted prompt retires the start attempt before
+                    // its scheduled read. Only this focus keeps the retry budget.
+                    Ok(Err(reason))
+                        if reason == "refused"
+                            && screen.selection.current.is_none()
+                            && (matches!(
+                                screen.selection.choices.state(),
+                                State::AdmissionPending(_)
+                            ) || screen
+                                .selection
+                                .attempt
+                                .as_ref()
+                                .and_then(|a| a.created.as_ref())
+                                == Some(target)) =>
+                    {
+                        Failure::AdmissionPending
+                    }
                     Ok(Err(reason)) if reason == "refused" => Failure::Refused,
                     _ => Failure::TransportFailed,
                 };

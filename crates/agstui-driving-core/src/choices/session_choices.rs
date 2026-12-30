@@ -9,6 +9,8 @@ pub enum SessionChoicesState {
     #[default]
     Idle,
     Loading,
+    /// Consecutive refused reads since this chat was created, before its first report.
+    AdmissionPending(u8),
     Loaded,
     NotLoadedFallback,
     StaleRetained,
@@ -36,6 +38,8 @@ pub struct ChoicesFacts {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChoicesFailureKind {
+    /// This focus belongs to a newly created session with no report yet.
+    AdmissionPending,
     OlderGateway,
     OlderRouter,
     Refused,
@@ -69,6 +73,7 @@ impl StateTag for SessionChoicesState {
         match self {
             Self::Idle => "idle",
             Self::Loading => "loading",
+            Self::AdmissionPending(_) => "admitting",
             Self::Loaded => "loaded",
             Self::NotLoadedFallback => "fallback",
             Self::StaleRetained => "stale",
@@ -111,7 +116,9 @@ use SessionChoicesEffect::{
     ClearNotice, FetchCapabilities, FetchEndpointFallback, PublishAuthoritative, PublishFallback,
     PublishNotice, PublishStale, ScheduleRetry,
 };
-use SessionChoicesState::{Idle, Loaded, Loading, NotLoadedFallback, StaleRetained, Unavailable};
+use SessionChoicesState::{
+    AdmissionPending, Idle, Loaded, Loading, NotLoadedFallback, StaleRetained, Unavailable,
+};
 
 impl SessionChoices {
     pub fn state(&self) -> SessionChoicesState {
@@ -156,7 +163,8 @@ impl StateMachine for SessionChoices {
                 // Keep the last answer (including any drive block) until replacement.
                 let next = match state {
                     Idle | Loading => Loading,
-                    Loaded | StaleRetained | NotLoadedFallback | Unavailable(_) => *state,
+                    AdmissionPending(_) | Loaded | StaleRetained | NotLoadedFallback
+                    | Unavailable(_) => *state,
                 };
                 (next, vec![FetchCapabilities])
             }
@@ -188,19 +196,24 @@ impl StateMachine for SessionChoices {
                 (StaleRetained, vec![PublishStale, ScheduleRetry])
             }
             Event::ReplyReceived(_) => unavailable(Reason::NoCatalogue),
-            Event::ReadFailed(kind) => unavailable(match kind {
-                Failure::OlderGateway => Reason::OlderGateway,
-                Failure::OlderRouter => Reason::OlderRouter,
-                Failure::Refused => Reason::Refused,
-                Failure::CodexDisconnected => Reason::CodexDisconnected,
-                Failure::TransportFailed => Reason::ReadFailed,
-            }),
+            Event::ReadFailed(Failure::AdmissionPending) => match *state {
+                Loading => (AdmissionPending(1), vec![ScheduleRetry]),
+                AdmissionPending(n) if n < 4 => (AdmissionPending(n + 1), vec![ScheduleRetry]),
+                Idle | Loaded | StaleRetained | NotLoadedFallback | Unavailable(_)
+                | AdmissionPending(_) => unavailable(Reason::Refused),
+            },
+            Event::ReadFailed(Failure::OlderGateway) => unavailable(Reason::OlderGateway),
+            Event::ReadFailed(Failure::OlderRouter) => unavailable(Reason::OlderRouter),
+            Event::ReadFailed(Failure::Refused) => unavailable(Reason::Refused),
+            Event::ReadFailed(Failure::CodexDisconnected) => unavailable(Reason::CodexDisconnected),
+            Event::ReadFailed(Failure::TransportFailed) => unavailable(Reason::ReadFailed),
         })
     }
     fn transitions() -> &'static [Transition] {
         edges! {
             "idle"=>{"focus"=>["idle"],"read"=>["loading"],"reconnect"=>["loading"],"loss"=>["unavailable"]},
-            "loading"=>{"focus"=>["idle"],"read"=>["loading"],"reconnect"=>["loading"],"loss"=>["unavailable"],"reply"=>["loaded","fallback","unavailable"],"failure"=>["unavailable"]},
+            "loading"=>{"focus"=>["idle"],"read"=>["loading"],"reconnect"=>["loading"],"loss"=>["unavailable"],"reply"=>["loaded","fallback","unavailable"],"failure"=>["admitting","unavailable"]},
+            "admitting"=>{"focus"=>["idle"],"read"=>["admitting"],"reconnect"=>["admitting"],"loss"=>["unavailable"],"reply"=>["loaded","fallback","unavailable"],"failure"=>["admitting","unavailable"]},
             "loaded"=>{"focus"=>["idle"],"read"=>["loaded"],"reconnect"=>["loaded"],"loss"=>["stale"],"reply"=>["loaded","fallback","unavailable","stale"],"failure"=>["unavailable","stale"]},
             "fallback"=>{"focus"=>["idle"],"read"=>["fallback"],"reconnect"=>["fallback"],"loss"=>["unavailable"],"reply"=>["loaded","fallback","unavailable"],"failure"=>["unavailable"],"catalog"=>["fallback"]},
             "stale"=>{"focus"=>["idle"],"read"=>["stale"],"reconnect"=>["stale"],"loss"=>["stale"],"reply"=>["loaded","fallback","unavailable","stale"],"failure"=>["unavailable","stale"]},

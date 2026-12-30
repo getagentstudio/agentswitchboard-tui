@@ -181,7 +181,7 @@ fn check_source(path: &Path, native_src: &Path) -> Result<(), Box<dyn std::error
 const LAYOUT_OWNERS: &[&str] = &[
     "chat_recovery.rs",
     "slash_commands.rs",
-    "delivery_notices.rs",
+    "notices/delivery_notices.rs",
     "host_commands.rs",
 ];
 const KEY_OWNERS: &[&str] = &[
@@ -270,7 +270,7 @@ impl<'ast> syn::visit::Visit<'ast> for NativeCalls {
 fn check_native_calls(relative: &Path, syntax: &syn::File) -> Result<(), String> {
     let mut calls = NativeCalls::default();
     syn::visit::Visit::visit_file(&mut calls, syntax);
-    if calls.sends_toast && relative != Path::new("toast_notices.rs") {
+    if calls.sends_toast && relative != Path::new("notices/toast_notices.rs") {
         return Err(format!(
             "{}: send through toast_notices",
             relative.display()
@@ -293,14 +293,24 @@ fn check_native_calls(relative: &Path, syntax: &syn::File) -> Result<(), String>
 #[test]
 fn native_calls_reject_new_owners_and_stale_exceptions() {
     for (owner, call) in [
-        ("toast_notices.rs", "tui.toasts.show(options)"),
-        ("toast_notices.rs", "(ui.toasts).error(err)"),
-        ("toast_notices.rs", "outer!(inner!(ui.toasts.error(err)))"),
+        ("notices/toast_notices.rs", "tui.toasts.show(options)"),
+        ("notices/toast_notices.rs", "(ui.toasts).error(err)"),
+        (
+            "notices/toast_notices.rs",
+            "outer!(inner!(ui.toasts.error(err)))",
+        ),
         ("chat_recovery.rs", "app.on_layout_changed(callback)"),
+        (
+            "notices/delivery_notices.rs",
+            "app.on_layout_changed(callback)",
+        ),
         ("prompt_wait.rs", "app.on_key_capture(callback)"),
     ] {
         let syntax = syn::parse_file(&format!("fn run() {{ {call}; }}")).unwrap();
         check_native_calls(Path::new(owner), &syntax).unwrap();
+        if let Some(old_path) = owner.strip_prefix("notices/") {
+            assert!(check_native_calls(Path::new(old_path), &syntax).is_err());
+        }
         assert!(
             check_native_calls(&Path::new("nested").join(owner), &syntax).is_err(),
             "{call}"

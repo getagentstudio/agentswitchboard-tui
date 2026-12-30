@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "submission/first_prompt_test.rs"]
+mod first_prompt;
+
 #[tokio::test]
 async fn starting_codex_is_distinct_from_opening_an_existing_chat() {
     let (transport, backend) = crate::opencode_transport::tests::setup();
@@ -482,3 +485,7 @@ async fn home_start_reselecting_the_original_model_checks_the_new_catalog() {
         [ClientTool::SessionStartOptions { .. }]
     ));
 }
+
+#[cfg(test)]
+#[path = "choices/admission_choices_test.rs"]
+mod admission_choices;

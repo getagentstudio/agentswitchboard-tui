@@ -28,7 +28,7 @@ struct HomeSend {
 }
 type Hold = Rc<HomeSend>;
 
-#[path = "delivery_notices.rs"]
+#[path = "notices/delivery_notices.rs"]
 mod delivery_notices;
 #[path = "home_program.rs"]
 mod home_program;

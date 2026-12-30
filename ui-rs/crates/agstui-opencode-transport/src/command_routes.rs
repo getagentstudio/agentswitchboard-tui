@@ -15,6 +15,9 @@ use agstui_projection::router_reason_words as words;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[path = "submission/first_prompt.rs"]
+mod first_prompt;
+
 #[derive(Deserialize)]
 struct Prompt {
     text: String,
@@ -152,7 +155,7 @@ impl SwitchboardTransport {
             &str,
         )>,
     ) -> Reply {
-        let command_id = self.fresh_id()?;
+        let mut command_id = self.fresh_id()?;
         let mut input = body
             .map(serde_json::from_slice::<Prompt>)
             .transpose()
@@ -208,7 +211,7 @@ impl SwitchboardTransport {
         let now = self.clock.now_unix_ms();
         let expires = now.saturating_add(60_000);
         let mut client_prompt = None;
-        let (target, effect, success) = {
+        let (target, mut effect, success, mut first_prompt) = {
             let mut state = self.lock();
             let target = state
                 .focused
@@ -352,17 +355,28 @@ impl SwitchboardTransport {
                     json!({"interrupted":true}),
                 )
             };
-            (target, state.core.apply(event).pop(), success)
+            let first_prompt = first_prompt::FirstPrompt::capture(&state, &event);
+            (target, state.core.apply(event).pop(), success, first_prompt)
         };
         let mac = self.session_mac(&target);
-        let response = self
-            .submit_effect(target.clone(), command_id.clone(), effect)
-            .await;
-        if body.is_some() {
-            self.reconcile_writing(&target, &command_id, false);
-            self.schedule_status(target, command_id);
-        }
-        let result = response?;
+        let result = loop {
+            let response = self
+                .submit_effect(target.clone(), command_id.clone(), effect)
+                .await;
+            if body.is_some() {
+                self.reconcile_writing(&target, &command_id, false);
+                self.schedule_status(target.clone(), command_id);
+            }
+            let result = response?;
+            let Some(start) = &mut first_prompt else {
+                break result;
+            };
+            let Some((id, next)) = start.retry(self, &result.outcome).await? else {
+                break result;
+            };
+            command_id = id;
+            effect = Some(next);
+        };
         let accepted = recorded(&result);
         if !accepted {
             let reason = match result.outcome {

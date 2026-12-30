@@ -5,9 +5,13 @@ use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::generators as gs;
 use state_machine_core::check_state_machine_transitions;
 
-const STATES: [SessionChoicesState; 11] = [
+const STATES: [SessionChoicesState; 15] = [
     Idle,
     Loading,
+    AdmissionPending(1),
+    AdmissionPending(2),
+    AdmissionPending(3),
+    AdmissionPending(4),
     Loaded,
     NotLoadedFallback,
     StaleRetained,
@@ -30,6 +34,7 @@ fn events() -> Vec<Event> {
     events.extend(
         [
             Failure::OlderGateway,
+            Failure::AdmissionPending,
             Failure::OlderRouter,
             Failure::Refused,
             Failure::CodexDisconnected,
@@ -96,6 +101,14 @@ fn expected(
         Event::ReadFailed(kind) => match kind {
             Failure::OlderGateway => unavailable(Reason::OlderGateway),
             Failure::OlderRouter => unavailable(Reason::OlderRouter),
+            Failure::AdmissionPending => match before {
+                Loading => (AdmissionPending(1), vec![ScheduleRetry]),
+                AdmissionPending(1) => (AdmissionPending(2), vec![ScheduleRetry]),
+                AdmissionPending(2) => (AdmissionPending(3), vec![ScheduleRetry]),
+                AdmissionPending(3) => (AdmissionPending(4), vec![ScheduleRetry]),
+                Idle | AdmissionPending(_) | Loaded | NotLoadedFallback | StaleRetained
+                | Unavailable(_) => unavailable(Reason::Refused),
+            },
             Failure::Refused => unavailable(Reason::Refused),
             Failure::CodexDisconnected => unavailable(Reason::CodexDisconnected),
             Failure::TransportFailed => {
@@ -141,6 +154,7 @@ fn focused_picker_matches_contract_through_refresh_histories() {
     let mut reach = ReachTracker::new(&[
         "idle",
         "loading",
+        "admitting",
         "loaded",
         "fallback",
         "stale",
@@ -262,4 +276,106 @@ fn refresh_failure_and_empty_retry_preserve_the_report_until_recovery() {
         }
     }
     assert_eq!(machine.state(), Loaded);
+}
+
+#[test]
+fn initial_admission_refusal_has_four_retries_then_reports_refused() {
+    let mut picker = SessionChoices::default();
+    for _ in 0..4 {
+        assert_eq!(picker.apply(Event::ReadStarted), [FetchCapabilities]);
+        assert_eq!(
+            picker.apply(Event::ReadFailed(Failure::AdmissionPending)),
+            [ScheduleRetry]
+        );
+    }
+    assert_eq!(picker.apply(Event::ReadStarted), [FetchCapabilities]);
+    assert_eq!(
+        picker.apply(Event::ReadFailed(Failure::AdmissionPending)),
+        [PublishNotice(Reason::Refused)]
+    );
+    assert_eq!(picker.state(), Unavailable(Reason::Refused));
+}
+
+#[test]
+fn admission_retry_budget_belongs_to_the_initial_read_of_one_focus() {
+    let mut reach = ReachTracker::new(&[
+        "pending",
+        "loaded after refusal",
+        "last retry",
+        "recovered after exhaustion",
+        "exhausted",
+        "new focus",
+        "ordinary refusal",
+    ]);
+    hegel::Hegel::new(|case| {
+        let mut picker = SessionChoices::default();
+        let failures = case.draw(gs::integers::<u8>().max_value(7));
+        for attempt in 1..=failures {
+            let read = if case.draw(gs::booleans()) {
+                Event::ReadStarted
+            } else {
+                Event::Reconnected
+            };
+            assert_eq!(picker.apply(read), [FetchCapabilities]);
+            let effects = picker.apply(Event::ReadFailed(Failure::AdmissionPending));
+            if attempt < 5 {
+                assert_eq!(effects, [ScheduleRetry]);
+                assert_eq!(picker.state(), AdmissionPending(attempt));
+                reach.mark("pending");
+                if attempt == 4 {
+                    reach.mark("last retry");
+                }
+            } else {
+                assert_eq!(effects, [PublishNotice(Reason::Refused)]);
+                assert_eq!(picker.state(), Unavailable(Reason::Refused));
+                reach.mark("exhausted");
+            }
+        }
+        if case.draw(gs::booleans()) {
+            assert_eq!(picker.apply(Event::FocusChanged), [ClearNotice]);
+            assert_eq!(picker.state(), Idle);
+            assert!(
+                picker
+                    .apply(Event::ReadFailed(Failure::AdmissionPending))
+                    .is_empty()
+            );
+            reach.mark("new focus");
+            assert_eq!(picker.apply(Event::ReadStarted), [FetchCapabilities]);
+            assert_eq!(
+                picker.apply(Event::ReadFailed(Failure::AdmissionPending)),
+                [ScheduleRetry]
+            );
+            assert_eq!(picker.state(), AdmissionPending(1));
+        } else {
+            assert_eq!(picker.apply(Event::ReadStarted), [FetchCapabilities]);
+            let report = ChoicesFacts {
+                loaded: case.draw(gs::booleans()),
+                has_choices: true,
+                codex_disconnected: false,
+                can_change_settings: case.draw(gs::booleans()),
+                has_fallback_catalog: case.draw(gs::booleans()),
+            };
+            assert_eq!(
+                picker.apply(Event::ReplyReceived(report)),
+                [PublishAuthoritative, ClearNotice]
+            );
+            assert_eq!(picker.state(), Loaded);
+            if (1..5).contains(&failures) {
+                reach.mark("loaded after refusal");
+            } else if failures >= 5 {
+                reach.mark("recovered after exhaustion");
+            }
+        }
+        assert_eq!(picker.apply(Event::ReadStarted), [FetchCapabilities]);
+        assert_eq!(
+            picker.apply(Event::ReadFailed(Failure::Refused)),
+            [PublishNotice(Reason::Refused)]
+        );
+        assert_eq!(picker.state(), Unavailable(Reason::Refused));
+        reach.mark("ordinary refusal");
+    })
+    .settings(campaign_settings("admission_choices", 1024))
+    .run();
+    eprintln!("{reach:?}");
+    reach.assert_all_reached();
 }
