@@ -1,4 +1,15 @@
 use super::*;
+
+#[test]
+fn login_required_gives_the_local_sign_in_command() {
+    for reason in ["login-required", "backend transport error: login-required"] {
+        assert_eq!(
+            request_reason(reason),
+            "You are signed out on this Mac. Run: codex-router central login"
+        );
+    }
+}
+
 #[test]
 fn reasons_use_the_approved_sentence_at_the_wire_boundary() {
     for (code, expected) in [

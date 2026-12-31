@@ -5,7 +5,7 @@ use super::{
 use crate::{ActiveSession, ScreenSnapshot, SwitchboardPluginState};
 use agentstudio_gateway_contract::local_approval_wire::GatewayWaitingApproval as Offer;
 use agstui_driving_core::{ChatConnection, LossCause};
-use agstui_projection::SanitizedText;
+use agstui_projection::{SanitizedText, router_reason_words::LOGIN_REQUIRED};
 use opencode_plugin_abi::{Click, Node, Placement, Read, Render, Setup, Span};
 use std::cell::RefCell;
 
@@ -310,6 +310,22 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             .or_else(|| state.prompt_reason(read, None))
         {
             return line(read, width, &message, None);
+        }
+        if let agstui_driving_core::SessionListViewState::Error { message, .. } = &screen.sessions
+            && message == LOGIN_REQUIRED
+        {
+            // Home mounts a full-width footer before the slot reports its size.
+            let width = if width == 0 {
+                read.info().size.0
+            } else {
+                width
+            };
+            let notice = if usize::from(width) >= LOGIN_REQUIRED.len() {
+                LOGIN_REQUIRED
+            } else {
+                "Signed out · Run: codex-router central login"
+            };
+            return line(read, width, notice, None);
         }
         screen.start_location.map_or(Render::Hide, |label| {
             line(read, width, &label, Some(Click::command("open.menu")))

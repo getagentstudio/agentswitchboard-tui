@@ -55,6 +55,30 @@ fn paint_with(fixture: &Fixture, width: u16, path: &str, read: &TestRead) -> Str
 }
 
 #[test]
+fn home_footer_shows_the_sign_in_command_until_sessions_load() {
+    use agstui_driving_core::SessionListViewState;
+    let signed_out = "You are signed out on this Mac. Run: codex-router central login";
+    let fixture = Fixture::new(ScreenSnapshot {
+        sessions: SessionListViewState::Error {
+            generation: 1,
+            message: signed_out.into(),
+        },
+        start_location: Some("Choose a folder with /projects".into()),
+        ..Default::default()
+    });
+    let footer = |width| paint(&fixture, width, "home.footer");
+    assert_eq!(footer(120), signed_out);
+    assert_eq!(footer(48), "Signed out · Run: codex-router central login");
+    fixture.screen.lock().unwrap().sessions = SessionListViewState::Loaded {
+        generation: 2,
+        sessions: vec![],
+        partial: false,
+        workspace_filter_applied: None,
+    };
+    assert_eq!(footer(48), "Choose a folder with /projects");
+}
+
+#[test]
 fn delayed_notices_start_at_two_seconds_and_reset_when_idle() {
     for width in [48, 120] {
         for label in [
