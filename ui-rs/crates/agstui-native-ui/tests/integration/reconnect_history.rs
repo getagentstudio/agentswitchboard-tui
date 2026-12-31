@@ -19,8 +19,8 @@ use std::{
 const REPLACEMENT: &str = "Fixture history from replacement snapshot";
 const BANNER: &str = "Connection lost.";
 
-#[derive(Default)]
 struct ReplacedOnScroll {
+    older_reply: super::list_order::ListGate,
     replaced: bool,
     fresh_reads: usize,
 }
@@ -40,6 +40,7 @@ impl relay_server::Script for ReplacedOnScroll {
         if selector["kind"] == "olderThan" {
             assert!(!self.replaced);
             assert_eq!(selector["before"], "41");
+            self.older_reply.hold_next("session_read_page");
             self.replaced = true;
             return Some(
                 json!({"kind":"startAgain","target":args["target"],"reason":"historyReplaced"}),
@@ -69,9 +70,25 @@ fn scrolling_into_replaced_history_reloads_without_splicing_or_toasting() {
     crate::shell_schedule::one_worker!();
     let app = crate::shell_schedule::default_app();
     let (stream, relay) = UnixStream::pair().unwrap();
+    // The host may prefetch at a turn boundary before its first paint.
+    // Only let the replacement arrive after the user has seen and scrolled h1.
+    let gate = super::list_order::ListGate::page_after_follow(&app);
+    gate.allow_reply();
+    let older_reply = gate.clone();
     let server = std::thread::spawn(move || {
-        let mut peer = ReplacedOnScroll::default();
-        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+        let mut peer = ReplacedOnScroll {
+            older_reply: older_reply.clone(),
+            replaced: false,
+            fresh_reads: 0,
+        };
+        relay_server::serve_ordered(
+            relay,
+            Arc::default(),
+            false,
+            None,
+            Some(&mut peer),
+            Some(older_reply),
+        );
         peer
     });
     let done = Rc::new(Cell::new(false));
@@ -129,8 +146,10 @@ fn scrolling_into_replaced_history_reloads_without_splicing_or_toasting() {
                     .any(|row| row["id"].as_str().unwrap().starts_with("saved:h2:"));
                 if !replaced && settled == 0 {
                     if more && budget % 3 == 0 {
+                        let release = gate.clone();
                         cx.app().defer(move |_| {
                             ui.keymap.dispatch("session.page.up", None);
+                            release.allow_reply();
                         });
                     }
                     return;

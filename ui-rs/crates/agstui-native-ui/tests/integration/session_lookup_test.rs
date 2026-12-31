@@ -86,7 +86,7 @@ fn named_session_launch_uses_the_directory_and_does_not_guess() {
 
 #[derive(Default)]
 struct LoadingDirectory {
-    reads: Vec<String>,
+    reads: Vec<Value>,
     focused: bool,
 }
 
@@ -98,8 +98,7 @@ impl relay_server::Script for LoadingDirectory {
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
         match name {
             "session_list" if !self.focused => {
-                self.reads
-                    .push(args["directoryRead"].as_str().unwrap().to_owned());
+                self.reads.push(args["directoryRead"].clone());
                 if self.reads.len() == 1 {
                     return Some(json!({"sessions":[],"partial":true}));
                 }
