@@ -255,6 +255,7 @@ fn directory_state_machine_hegel_properties() {
         "partial",
         "complete",
         "stale",
+        "stale partial",
         "failed",
         "superseded",
         "race",
@@ -354,8 +355,11 @@ fn directory_state_machine_hegel_properties() {
             }
             let saved = core.session_list().clone();
             // This is the gateway's merged directory, including any unseen tail.
-            let preserves_complete =
-                mode == Some(DirectoryRead::Catchup) && previous == State::Complete;
+            let was_complete = matches!(
+                previous,
+                State::Complete | State::Stale { was_complete: true }
+            );
+            let preserves_complete = mode == Some(DirectoryRead::Catchup) && was_complete;
             let partial = !preserves_complete && tc.draw(gs::booleans());
             let reply = SessionListReply {
                 machines: None,
@@ -400,7 +404,7 @@ fn directory_state_machine_hegel_properties() {
                 };
                 core.apply(failure);
                 if (mode.is_some() || changed.is_some()) && !rows.is_empty() {
-                    expected = State::Stale;
+                    expected = State::Stale { was_complete };
                 } else {
                     expected = State::Failed;
                     rows.clear();
@@ -445,8 +449,14 @@ fn directory_state_machine_hegel_properties() {
             match (previous, expected) {
                 (State::Loading, State::Partial) => reached.mark("partial"),
                 (State::Partial, State::Complete) => reached.mark("complete"),
-                (State::Complete, State::Stale) => reached.mark("stale"),
-                (State::Stale, State::Failed) => reached.mark("failed"),
+                (State::Complete, State::Stale { was_complete: true }) => reached.mark("stale"),
+                (
+                    State::Partial,
+                    State::Stale {
+                        was_complete: false,
+                    },
+                ) => reached.mark("stale partial"),
+                (State::Stale { .. }, State::Failed) => reached.mark("failed"),
                 (State::Failed, State::Complete) => reached.mark("recovered"),
                 _ => {}
             }

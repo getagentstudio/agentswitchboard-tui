@@ -35,15 +35,20 @@ fn arguments() -> SessionCreateArguments {
 #[cfg(feature = "staged-authority")]
 #[tokio::test]
 async fn person_link_preserves_the_created_endpoint() {
-    check_created_endpoint(false).await;
+    check_created_endpoint(false, MACHINE).await;
 }
 #[cfg(feature = "staged-authority")]
 #[tokio::test]
 async fn create_session_zero_list_calls_and_immediate_focus() {
-    check_created_endpoint(true).await;
+    check_created_endpoint(true, MACHINE).await;
 }
 #[cfg(feature = "staged-authority")]
-async fn check_created_endpoint(matches_request: bool) {
+#[tokio::test]
+async fn create_reply_for_another_machine_grants_no_read_address() {
+    check_created_endpoint(true, "01938a3e-7c2d-7a11-8b22-334455667749").await;
+}
+#[cfg(feature = "staged-authority")]
+async fn check_created_endpoint(matches_request: bool, reply_machine: &'static str) {
     use crate::remote::central_person_link::{
         LINK_SUBPROTOCOL,
         tests::{AfterReply, FakePersonCentral, bounded},
@@ -51,7 +56,7 @@ async fn check_created_endpoint(matches_request: bool) {
     use crate::remote::person_link_approvals::tests::person_client;
     use central_link_protocol::{CentralCall, TypedCallResult};
     let central = FakePersonCentral::start(
-        Arc::new(|call| {
+        Arc::new(move |call| {
             let CentralCall::CreateSession(req) = call else {
                 panic!("wrong RPC")
             };
@@ -59,7 +64,7 @@ async fn check_created_endpoint(matches_request: bool) {
             assert_eq!(req.body.operation_id, arguments().operation_id);
             let body = serde_json::from_value(serde_json::json!({
                 "result": "created",
-                "target": {"machineId": MACHINE, "sessionId": "new-session"},
+                "target": {"machineId": reply_machine, "sessionId": "new-session"},
                 "centralSessionId": MACHINE,
                 "providerEndpoint": {"serviceId": MACHINE, "endpointId": "actual"}
             }))
@@ -89,6 +94,16 @@ async fn check_created_endpoint(matches_request: bool) {
         source.create_session(args, CancellationToken::new()),
     )
     .await;
+    if reply_machine != MACHINE {
+        use crate::remote::link_session_addresses::LinkSessionAddresses;
+        assert!(matches!(
+            central.calls().as_slice(),
+            [CentralCall::CreateSession(_)]
+        ));
+        assert_eq!(result, Reply::NotKnown);
+        assert!(source.2.readable_sessions().is_empty());
+        return;
+    }
     let Reply::Created {
         provider_endpoint,
         target,

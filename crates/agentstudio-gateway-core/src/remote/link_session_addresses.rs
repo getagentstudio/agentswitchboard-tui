@@ -15,13 +15,21 @@ use central_link_protocol::person_link_rpc::PersonSessionSummary;
 use workspace_ids::MachineId;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DirectoryLoadState {
+pub(super) enum DirectoryLoadState {
     Loading,
     Partial,
     #[default]
     Complete,
-    Stale,
+    Stale {
+        was_complete: bool,
+    },
     Failed,
+}
+
+impl DirectoryLoadState {
+    fn has_complete_walk(self) -> bool {
+        matches!(self, Self::Complete | Self::Stale { was_complete: true })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -346,10 +354,11 @@ impl ReplaceableLinkSessions {
             .directory
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        directory.state = if directory.rows.is_empty() {
-            DirectoryLoadState::Failed
+        let was_complete = directory.state.has_complete_walk();
+        directory.state = if was_complete || !directory.rows.is_empty() {
+            DirectoryLoadState::Stale { was_complete }
         } else {
-            DirectoryLoadState::Stale
+            DirectoryLoadState::Failed
         };
         directory.published.send_replace(());
     }
@@ -396,7 +405,7 @@ impl Directory {
         self.rows = rows;
         // A one-page merge changes the rows it saw, not the coverage already
         // established by the initial walk. Only the walk above may evict unseen rows.
-        self.state = if complete || self.state == DirectoryLoadState::Complete {
+        self.state = if complete || self.state.has_complete_walk() {
             DirectoryLoadState::Complete
         } else {
             DirectoryLoadState::Partial

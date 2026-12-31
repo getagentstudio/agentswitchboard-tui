@@ -1,9 +1,13 @@
 use super::*;
+use agentstudio_gateway_contract::session_list_wire::DirectoryRead;
+use agentstudio_gateway_core::remote::central_session_list::{
+    CentralListError, CentralSessionListSource,
+};
+use central_link_protocol::LinkCallRefusal;
+use tokio_util::sync::CancellationToken;
+
 #[tokio::test]
 async fn reconnect_and_picker_open_at_most_one_catchup_page() {
-    use agentstudio_gateway_contract::session_list_wire::DirectoryRead;
-    use agentstudio_gateway_core::remote::central_session_list::CentralSessionListSource;
-    use tokio_util::sync::CancellationToken;
     let central = central_listing(vec![
         page(vec![summary(1, MACHINE, "first")], true),
         page(vec![summary(2, MACHINE, "tail")], false),
@@ -66,24 +70,10 @@ async fn reconnect_and_picker_open_at_most_one_catchup_page() {
     );
 }
 
-#[tokio::test]
-async fn failed_startup_retries_once_for_concurrent_readers_and_finds_the_tail() {
-    use agentstudio_gateway_contract::session_list_wire::DirectoryRead;
-    use agentstudio_gateway_core::remote::central_session_list::{
-        CentralListError, CentralSessionListSource,
-    };
-    use central_link_protocol::LinkCallRefusal;
-    use tokio_util::sync::CancellationToken;
-    let replies = Mutex::new(
-        [
-            Err(LinkCallRefusal::CentralFault),
-            Err(LinkCallRefusal::NotPermitted),
-            Ok(page(vec![summary(1, MACHINE, "first")], true)),
-            Ok(page(vec![summary(1, MACHINE, "first")], true)),
-            Ok(page(vec![summary(2, MACHINE, "tail")], false)),
-        ]
-        .into_iter(),
-    );
+type PageResult = Result<PersonSessionPage, LinkCallRefusal>;
+
+async fn scripted_directory(script: Vec<PageResult>) -> (FakePersonCentral, PersonLinkSessionList) {
+    let replies = Mutex::new(script.into_iter());
     let central = FakePersonCentral::start(
         Arc::new(move |call| {
             let CentralCall::ListPersonSessions(request) = call else {
@@ -115,6 +105,116 @@ async fn failed_startup_retries_once_for_concurrent_readers_and_finds_the_tail()
         MACHINE.parse().unwrap(),
         clock,
     );
+
+    (central, list)
+}
+
+fn first_page() -> PageResult {
+    Ok(page(vec![summary(1, MACHINE, "first")], true))
+}
+
+fn last_page() -> PageResult {
+    Ok(page(vec![summary(2, MACHINE, "tail")], false))
+}
+
+#[tokio::test]
+async fn healthy_catchup_restores_complete_coverage_after_an_outage() {
+    use DirectoryRead::*;
+    let (central, list) = scripted_directory(vec![
+        first_page(),
+        last_page(),
+        Err(LinkCallRefusal::CentralFault),
+        first_page(),
+    ])
+    .await;
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    let original = read(AwaitInitial).await.unwrap();
+    assert!(!original.partial);
+    assert!(read(Catchup).await.is_err());
+    assert!(read(Cached).await.unwrap().partial);
+    assert_eq!(central.calls().len(), 3);
+    let recovered = read(Catchup).await.unwrap();
+    assert!(!recovered.partial);
+    assert_eq!(recovered, original);
+    assert_eq!(read(Cached).await.unwrap(), original);
+    assert_eq!(central.calls().len(), 4);
+}
+
+#[tokio::test]
+async fn truncated_startup_publishes_rows_and_retries_until_the_tail() {
+    use DirectoryRead::*;
+    let (central, list) =
+        scripted_directory(vec![first_page(), first_page(), first_page(), last_page()]).await;
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    let truncated = read(AwaitInitial).await.unwrap();
+    assert!(truncated.partial);
+    assert_eq!(truncated.sessions.len(), 1);
+    assert_eq!(read(Cached).await.unwrap(), truncated);
+    assert_eq!(central.calls().len(), 2);
+    let full = read(AwaitInitial).await.unwrap();
+    assert!(!full.partial);
+    assert_eq!(full.sessions[1].session_id, "tail");
+    assert_eq!(read(AwaitInitial).await.unwrap(), full);
+    assert_eq!(central.calls().len(), 4);
+}
+
+#[tokio::test]
+async fn membership_after_an_outage_evicts_only_when_the_walk_finishes() {
+    use DirectoryRead::*;
+    let (central, list) = scripted_directory(vec![
+        first_page(),
+        last_page(),
+        Err(LinkCallRefusal::CentralFault),
+        first_page(),
+        Ok(page(vec![summary(1, MACHINE, "first")], false)),
+    ])
+    .await;
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    assert_eq!(read(AwaitInitial).await.unwrap().sessions.len(), 2);
+    assert!(read(Catchup).await.is_err());
+    assert_eq!(read(Catchup).await.unwrap().sessions[1].session_id, "tail");
+    let verified = read(Membership).await.unwrap();
+    assert!(!verified.partial);
+    assert_eq!(verified.sessions.len(), 1);
+    assert_eq!(verified.sessions[0].session_id, "first");
+    assert_eq!(read(Cached).await.unwrap(), verified);
+    assert_eq!(central.calls().len(), 5);
+}
+
+#[tokio::test]
+async fn queued_picker_page_after_failed_startup_leaves_the_tail_retryable() {
+    use DirectoryRead::*;
+    let (central, list) = scripted_directory(vec![
+        Err(LinkCallRefusal::CentralFault),
+        first_page(),
+        first_page(),
+        last_page(),
+    ])
+    .await;
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    let (startup, picker) = tokio::join!(biased; read(AwaitInitial), read(Catchup));
+    assert_eq!(startup, Err(CentralListError::Refused("central-fault")));
+    let head = picker.unwrap();
+    assert!(head.partial);
+    assert_eq!(head.sessions.len(), 1);
+    assert_eq!(read(Cached).await.unwrap(), head);
+    assert_eq!(central.calls().len(), 2);
+    let full = read(AwaitInitial).await.unwrap();
+    assert!(!full.partial);
+    assert_eq!(full.sessions[1].session_id, "tail");
+    assert_eq!(central.calls().len(), 4);
+}
+
+#[tokio::test]
+async fn failed_startup_retries_once_for_concurrent_readers_and_finds_the_tail() {
+    let (central, list) = scripted_directory(vec![
+        Err(LinkCallRefusal::CentralFault),
+        Err(LinkCallRefusal::NotPermitted),
+        first_page(),
+        first_page(),
+        last_page(),
+    ])
+    .await;
     let read = |mode| list.directory(mode, CancellationToken::new());
     assert_eq!(
         list.initial_refresh().await,

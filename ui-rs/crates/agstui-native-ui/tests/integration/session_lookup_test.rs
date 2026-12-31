@@ -156,3 +156,126 @@ fn direct_open_awaits_the_initial_directory_before_deciding_an_absent_id() {
     assert!(server.join().unwrap().focused);
     assert!(observed.get());
 }
+
+#[derive(Default)]
+struct RecoveringDirectory {
+    reads: Vec<Value>,
+}
+
+impl relay_server::Script for RecoveringDirectory {
+    fn take_hold(&mut self) -> bool {
+        false
+    }
+
+    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+        if name != "session_list" {
+            return None;
+        }
+        self.reads.push(args["directoryRead"].clone());
+        match self.reads.len() {
+            1 | 3 => {
+                let mut page = Directory.reply(name, args)?;
+                page["sessions"].as_array_mut()?.truncate(1);
+                page["partial"] = json!(true);
+                Some(page)
+            }
+            4 | 6 => Some(
+                json!({"mcpResult":"error","kind":"unavailable","message":"Directory unavailable"}),
+            ),
+            _ => Directory.reply(name, args),
+        }
+    }
+}
+
+fn check_directory_recovery(picker: bool) {
+    use agstui_driving_core::{DirectoryState, SessionListViewState};
+    use agstui_opencode_transport::{
+        Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient, SwitchboardTransport,
+    };
+    crate::shell_schedule::one_worker!();
+    let runtime = tokio::runtime::Handle::current();
+    let (ui, relay) = UnixStream::pair().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut directory = RecoveringDirectory::default();
+        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut directory));
+        directory.reads
+    });
+    ui.set_nonblocking(true).unwrap();
+    let (mux, driver) = Fd3MuxClient::new(tokio::net::UnixStream::from_std(ui).unwrap());
+    let driver = runtime.spawn(driver);
+    runtime.block_on(async {
+        let backend = Fd3GatewayBackend::new(Arc::new(Fd3HttpClient::new(mux)));
+        let transport = SwitchboardTransport::new(
+            Arc::new(backend),
+            Arc::new(ManualLinkClock::new()),
+            Arc::new(|| SESSION.into()),
+            Default::default(),
+        )
+        .unwrap();
+        let read = || async {
+            if picker {
+                transport.catchup_sessions().await
+            } else {
+                transport.refresh_sessions().await
+            }
+        };
+        let state = || transport.with_driving_core(|core| core.directory_state());
+        let assert_complete = || {
+            transport.with_driving_core(|core| {
+                assert_eq!(core.directory_state(), DirectoryState::Complete);
+                let SessionListViewState::Loaded {
+                    partial, sessions, ..
+                } = core.session_list()
+                else {
+                    panic!("missing directory")
+                };
+                assert!(!partial);
+                assert_eq!(sessions.len(), 3);
+            })
+        };
+        assert!(transport.refresh_sessions().await);
+        assert_eq!(state(), DirectoryState::Partial);
+        assert!(read().await);
+        assert_complete();
+
+        assert!(transport.refresh_sessions().await);
+        assert_eq!(state(), DirectoryState::Partial);
+        assert!(!read().await);
+        assert_eq!(
+            state(),
+            DirectoryState::Stale {
+                was_complete: false
+            }
+        );
+        assert!(read().await);
+        assert_complete();
+
+        assert!(!transport.catchup_sessions().await);
+        assert_eq!(state(), DirectoryState::Stale { was_complete: true });
+        assert!(read().await);
+        assert_complete();
+    });
+    driver.abort();
+    assert_eq!(
+        server.join().unwrap(),
+        [
+            "cached",
+            "awaitInitial",
+            "cached",
+            "awaitInitial",
+            "awaitInitial",
+            "catchup",
+            "catchup"
+        ]
+    );
+}
+
+#[test]
+fn home_retries_partial_directory_and_catches_up_complete_rows() {
+    check_directory_recovery(false);
+}
+
+#[test]
+fn picker_retries_partial_directory_and_catches_up_complete_rows() {
+    check_directory_recovery(true);
+}

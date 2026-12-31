@@ -21,7 +21,7 @@ pub enum DirectoryState {
     Loading,
     Partial,
     Complete,
-    Stale,
+    Stale { was_complete: bool },
     Failed,
 }
 
@@ -144,7 +144,9 @@ impl Sessions {
                 DirectoryState::Loading
             }
             SessionListViewState::Error { .. } => DirectoryState::Failed,
-            SessionListViewState::Loaded { .. } if self.stale => DirectoryState::Stale,
+            SessionListViewState::Loaded { partial, .. } if self.stale => DirectoryState::Stale {
+                was_complete: !partial,
+            },
             SessionListViewState::Loaded { partial: true, .. } => DirectoryState::Partial,
             SessionListViewState::Loaded { .. } => DirectoryState::Complete,
         }

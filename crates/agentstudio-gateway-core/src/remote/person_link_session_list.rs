@@ -63,6 +63,11 @@ pub struct PersonLinkSessionList<T: CentralEndpointTarget = PersonLinkUrl> {
     initial_error: Mutex<Option<CentralListError>>,
 }
 
+enum InitialWalkStop {
+    Truncated,
+    Failed(CentralListError),
+}
+
 /// Which machines' sessions the list keeps. Any other machine's are dropped unread.
 #[derive(Clone, Copy)]
 enum ListedMachines {
@@ -162,17 +167,26 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
     }
 
     pub async fn initial_refresh(&self) -> Result<(), CentralListError> {
-        self.initial
+        let walk = self
+            .initial
             .get_or_try_init(|| async {
-                let result = self.refresh(None).await.map(|_| ());
+                let result = self.refresh(None).await;
                 *self
                     .initial_error
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner) = result.as_ref().err().cloned();
-                result
+                match result {
+                    Ok(reply) if reply.partial => Err(InitialWalkStop::Truncated),
+                    Ok(_) => Ok(()),
+                    Err(error) => Err(InitialWalkStop::Failed(error)),
+                }
             })
-            .await
-            .copied()
+            .await;
+        // A truncated walk published usable rows, but the next reader must retry it.
+        match walk {
+            Ok(_) | Err(InitialWalkStop::Truncated) => Ok(()),
+            Err(InitialWalkStop::Failed(error)) => Err(error),
+        }
     }
 
     pub async fn refresh_catchup_page(&self) -> Result<SessionListReply, CentralListError> {

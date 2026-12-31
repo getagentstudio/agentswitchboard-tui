@@ -196,6 +196,8 @@ fn directory_coverage_and_confirmations_survive_one_page_merges() {
     let mut reached = ReachTracker::new(&[
         "cold catchup",
         "complete catchup",
+        "stale_complete_catchup_restores_complete",
+        "stale_partial_catchup_stays_partial",
         "full",
         "failed",
         "stale",
@@ -263,15 +265,20 @@ fn directory_coverage_and_confirmations_survive_one_page_merges() {
             // both local sessions. Only a complete walk can prove eviction.
             if fail {
                 table.fail_walk();
-                coverage = if present.contains(&true) {
-                    DirectoryLoadState::Stale
-                } else {
-                    DirectoryLoadState::Failed
+                coverage = match prior {
+                    DirectoryLoadState::Complete => {
+                        DirectoryLoadState::Stale { was_complete: true }
+                    }
+                    DirectoryLoadState::Stale { .. } => prior,
+                    _ if present.contains(&true) => DirectoryLoadState::Stale {
+                        was_complete: false,
+                    },
+                    _ => DirectoryLoadState::Failed,
                 };
-                marks.push(if present.contains(&true) {
-                    "stale"
-                } else {
+                marks.push(if coverage == DirectoryLoadState::Failed {
                     "failed"
+                } else {
+                    "stale"
                 });
             } else {
                 table.replace_from_machines(&routes(), |_| true, &[], complete, Some(vec![]));
@@ -289,11 +296,29 @@ fn directory_coverage_and_confirmations_survive_one_page_merges() {
                     if protected.contains(&true) {
                         marks.push("late walk");
                     }
-                } else if prior == DirectoryLoadState::Complete {
-                    marks.push("complete catchup");
                 } else {
-                    coverage = DirectoryLoadState::Partial;
-                    marks.push("cold catchup");
+                    coverage = match prior {
+                        DirectoryLoadState::Stale { was_complete: true } => {
+                            marks.push("stale_complete_catchup_restores_complete");
+                            DirectoryLoadState::Complete
+                        }
+                        DirectoryLoadState::Stale {
+                            was_complete: false,
+                        } => {
+                            marks.push("stale_partial_catchup_stays_partial");
+                            DirectoryLoadState::Partial
+                        }
+                        DirectoryLoadState::Complete => {
+                            marks.push("complete catchup");
+                            DirectoryLoadState::Complete
+                        }
+                        DirectoryLoadState::Loading
+                        | DirectoryLoadState::Failed
+                        | DirectoryLoadState::Partial => {
+                            marks.push("cold catchup");
+                            DirectoryLoadState::Partial
+                        }
+                    };
                 }
             }
             let (rows, state) = table.cached();

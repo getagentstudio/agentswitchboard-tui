@@ -16,18 +16,23 @@ enum DirectoryRead {
 }
 
 impl SwitchboardTransport {
-    pub(crate) async fn sessions(&self) -> Reply {
+    fn directory_mode(&self, ready: Mode) -> Mode {
         use agstui_driving_core::DirectoryState;
-        let mode = match self.lock().core.directory_state() {
-            // After a failed cold start there is no full directory to catch up.
-            DirectoryState::Failed => Mode::AwaitInitial,
-            DirectoryState::Stale => Mode::Catchup,
-            DirectoryState::Loading | DirectoryState::Partial | DirectoryState::Complete => {
-                Mode::Cached
-            }
-        };
-        self.read_directory(mode).await
+        match self.lock().core.directory_state() {
+            DirectoryState::Failed
+            | DirectoryState::Partial
+            | DirectoryState::Stale {
+                was_complete: false,
+            } => Mode::AwaitInitial,
+            DirectoryState::Stale { was_complete: true } => Mode::Catchup,
+            DirectoryState::Loading | DirectoryState::Complete => ready,
+        }
     }
+
+    pub(crate) async fn sessions(&self) -> Reply {
+        self.read_directory(self.directory_mode(Mode::Cached)).await
+    }
+
     pub fn directory_partial(&self) -> bool {
         matches!(
             self.lock().core.directory_state(),
@@ -39,7 +44,9 @@ impl SwitchboardTransport {
         self.read_directory(Mode::AwaitInitial).await.is_ok()
     }
     pub async fn catchup_sessions(&self) -> bool {
-        self.read_directory(Mode::Catchup).await.is_ok()
+        self.read_directory(self.directory_mode(Mode::Catchup))
+            .await
+            .is_ok()
     }
     pub(crate) async fn verify_membership(&self) -> bool {
         self.read_directory(Mode::Membership).await.is_ok()
