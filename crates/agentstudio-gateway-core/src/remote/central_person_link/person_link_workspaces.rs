@@ -41,7 +41,7 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         &self,
         grants: &BTreeSet<(String, String)>,
         deadline: LinkInstant,
-    ) -> BTreeMap<String, String> {
+    ) -> BTreeMap<String, Option<String>> {
         let wanted: BTreeSet<_> = grants.iter().map(|(_, id)| id.as_str()).collect();
         let mut names = {
             let cache = self
@@ -67,8 +67,15 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             for entry in page.workspaces {
                 let id = entry.workspace.workspace_id.to_string();
                 if wanted.contains(id.as_str()) {
-                    names.insert(id, entry.workspace.name.as_str().to_owned());
+                    names.insert(id, Some(entry.workspace.name.as_str().to_owned()));
                 }
+            }
+            // A timeout, invalid cursor or page cap leaves unknown IDs retryable.
+            if page.next.is_none() {
+                for id in &wanted {
+                    names.entry((*id).to_owned()).or_insert(None);
+                }
+                break;
             }
             if names.len() == wanted.len() || page.next <= after {
                 break;

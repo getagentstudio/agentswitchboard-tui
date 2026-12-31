@@ -20,11 +20,15 @@ const SECOND: &str = "01938a3e-7c2d-7a11-8b22-334455666a04";
 const LAUNCH: &str = "/projects/launch";
 const ACTIVE: &str = "claude-haiku-5-5";
 
+const OPUS: &str = "claude-opus-5-6";
+const LEVELS: [&str; 4] = ["low", "medium", "high", "max"];
+
 #[derive(Default)]
 struct Peer {
     created: bool,
     submitted: Arc<AtomicBool>,
     switched: bool,
+    effort_case: Option<EffortCase>,
 }
 
 impl relay_server::Script for Peer {
@@ -34,8 +38,19 @@ impl relay_server::Script for Peer {
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
         let endpoint =
             json!({"endpointId":"claude-local","serviceId":"00000000-0000-0000-0000-000000000001"});
-        let models = json!([{"id":"default","name":"Default (recommended)","efforts":[]},
-            {"id":"haiku","name":"Haiku","efforts":[]}]);
+        let models = if let Some(case) = &self.effort_case {
+            let mut offered = vec![
+                json!({"id":"default","name":"Default (recommended)","efforts":case.levels}),
+                json!({"id":"opus","name":"Opus","efforts":case.levels}),
+            ];
+            if case.levels.contains(&"default") {
+                offered.push(json!({"id":"haiku","name":"Haiku","efforts":[]}));
+            }
+            Value::Array(offered)
+        } else {
+            json!([{"id":"default","name":"Default (recommended)","efforts":[]},
+            {"id":"haiku","name":"Haiku","efforts":[]}])
+        };
         let target = json!({"sessionId":"ses_child","endpoint":endpoint});
         Some(match name {
             "session_list" => {
@@ -58,21 +73,41 @@ impl relay_server::Script for Peer {
             }
             "session_approvals_list" => json!({"status":"ready","items":[]}),
             "session_capabilities" => {
-                let active = if self.switched { "haiku" } else { ACTIVE };
+                let active = if self.effort_case.is_some() {
+                    OPUS
+                } else if self.switched {
+                    "haiku"
+                } else {
+                    ACTIVE
+                };
+                let effort = self.effort_case.as_ref().and_then(|case| case.reported);
                 json!({"agentProgram":"claude","state":"loaded","workingDirectory":LAUNCH,
-                    "current":{"model":active,"mode":"auto"},"models":models,
+                    "current":{"model":active,"mode":"auto","effort":effort},"models":models,
                     "modes":[{"id":"auto","name":"Auto"}],"skills":[],"commands":[],
                     "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
                     "can":{"changeSettings":{"yes":true},"attach":{"yes":true},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}})
             }
             "session_settings_change" => {
-                assert!(!self.switched);
-                assert_eq!(args["model"], "haiku");
-                self.switched = true;
-                json!({"current":{"model":"haiku","mode":"auto"},"applied":{"model":"haiku"}})
+                if let Some(case) = &mut self.effort_case {
+                    assert!(!case.changed);
+                    assert_eq!(args["effort"], "low");
+                    assert!(args["model"].is_null() && args["mode"].is_null());
+                    case.changed = true;
+                    case.reported = Some("low");
+                    json!({"current":{"model":OPUS,"mode":"auto","effort":"low"},"applied":{"effort":"low"}})
+                } else {
+                    assert!(!self.switched);
+                    assert_eq!(args["model"], "haiku");
+                    self.switched = true;
+                    json!({"current":{"model":"haiku","mode":"auto"},"applied":{"model":"haiku"}})
+                }
             }
             "session_command_submit" => {
-                assert!(self.created || self.switched);
+                assert!(
+                    self.created
+                        || self.switched
+                        || self.effort_case.as_ref().is_some_and(|case| case.changed)
+                );
                 assert_eq!(
                     args["request"]["action"]["parts"][0]["text"],
                     if self.created { "hi" } else { "h" }
@@ -85,7 +120,17 @@ impl relay_server::Script for Peer {
     }
 }
 
-fn drive(focus: bool, mut step: impl FnMut(&Rc<Tui>, &str, bool) -> bool + 'static) -> Peer {
+struct EffortCase {
+    levels: [&'static str; 4],
+    reported: Option<&'static str>,
+    changed: bool,
+}
+
+fn drive(
+    focus: bool,
+    effort_case: Option<EffortCase>,
+    mut step: impl FnMut(&Rc<Tui>, &str, bool) -> bool + 'static,
+) -> Peer {
     crate::shell_schedule::one_worker!();
     let app = App::headless(HeadlessOptions {
         width: 120,
@@ -95,7 +140,10 @@ fn drive(focus: bool, mut step: impl FnMut(&Rc<Tui>, &str, bool) -> bool + 'stat
     .unwrap();
     crate::shell_schedule::schedule_ui(&app);
     let (stream, relay) = UnixStream::pair().unwrap();
-    let mut peer = Peer::default();
+    let mut peer = Peer {
+        effort_case,
+        ..Default::default()
+    };
     let submitted = peer.submitted.clone();
     let server = std::thread::spawn(move || {
         relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
@@ -147,7 +195,7 @@ fn dispatch(ui: &Rc<Tui>, command: &'static str) {
 fn first_message_keeps_launch_folder_but_explicit_folder_always_asks() {
     for explicit in [false, true] {
         let mut phase = 0;
-        let peer = drive(false, move |ui, screen, submitted| {
+        let peer = drive(false, None, move |ui, screen, submitted| {
             match phase {
                 0 if screen.contains("Example") => press_key(&ui.app, "escape"),
                 1 if !ui.dialogs.is_open()
@@ -189,7 +237,7 @@ fn first_message_keeps_launch_folder_but_explicit_folder_always_asks() {
 #[test]
 fn versioned_claude_model_is_visible_but_only_aliases_are_selectable() {
     let mut phase = 0;
-    let peer = drive(true, move |ui, screen, submitted| {
+    let peer = drive(true, None, move |ui, screen, submitted| {
         match phase {
             0 if ui.local.catalog_ready() && screen.contains("Claude · Auto ·") => {
                 assert!(
@@ -231,4 +279,51 @@ fn versioned_claude_model_is_visible_but_only_aliases_are_selectable() {
         false
     });
     assert!(peer.switched);
+}
+
+#[test]
+fn versioned_claude_effort_cycles_to_low_before_submit() {
+    for levels in [LEVELS, ["default", "low", "medium", "high"]] {
+        for reported in [Some("high"), None] {
+            let mut cycles = 0;
+            let mut sent = false;
+            let peer = drive(
+                true,
+                Some(EffortCase {
+                    levels,
+                    reported,
+                    changed: false,
+                }),
+                move |ui, screen, submitted| {
+                    if submitted {
+                        return true;
+                    }
+                    if sent || !ui.local.catalog_ready() || !screen.contains(OPUS) {
+                        return false;
+                    }
+                    if cycles == 0 {
+                        assert_eq!(ui.local.variants(), levels);
+                        assert_eq!(ui.local.variant().as_deref(), reported);
+                    }
+                    if ui.local.variant().as_deref() == Some("low") {
+                        if screen
+                            .lines()
+                            .any(|line| line.contains(OPUS) && line.contains("low"))
+                        {
+                            sent = true;
+                            press_key(&ui.app, "h");
+                            press_key(&ui.app, "enter");
+                        }
+                    } else {
+                        assert!(cycles < 5, "{screen}");
+                        cycles += 1;
+                        dispatch(ui, "variant.cycle");
+                    }
+                    false
+                },
+            );
+            assert!(peer.effort_case.unwrap().changed);
+            assert!(peer.submitted.load(SeqCst));
+        }
+    }
 }

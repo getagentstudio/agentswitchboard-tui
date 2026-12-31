@@ -32,12 +32,14 @@ impl EffortDraft {
     ) -> Option<String> {
         let picked = self.picked.as_ref()?;
         let variant = (picked != "default").then_some(picked);
-        if variant != request.variant.as_ref()
-            || !caps
-                .models
-                .iter()
-                .any(|m| m.id == request.id && m.efforts.contains(picked))
-        {
+        let offered = caps
+            .models
+            .iter()
+            .any(|model| model.id == request.id && model.efforts.contains(picked))
+            || (caps.current.model.as_deref() == Some(request.id.as_str())
+                && crate::client_selection::reported_model_offered_efforts(&caps.models)
+                    .contains(picked));
+        if variant != request.variant.as_ref() || !offered {
             return None;
         }
         self.picked

@@ -18,6 +18,8 @@ const SECOND: &str = "01938a3e-7c2d-7a11-8b22-334455666a04";
 #[derive(Clone, Copy)]
 enum Directory {
     Pages,
+    Missing,
+    RepeatedCursor,
     Refused,
     Stalled,
 }
@@ -59,6 +61,19 @@ impl CentralTextSocket for DirectorySocket {
                         Directory::Refused => TypedCallResult::Refused {
                             reason: LinkCallRefusal::CentralFault,
                         },
+                        Directory::Missing | Directory::RepeatedCursor => {
+                            let next = matches!(self.directory, Directory::RepeatedCursor)
+                                .then_some(FIRST);
+                            let body =
+                                serde_json::from_value(json!({"workspaces":[], "next":next}))
+                                    .unwrap();
+                            TypedCallResult::Answered {
+                                reply: ListOrganizationWorkspacesRpc::reply(Envelope {
+                                    target: call.target,
+                                    body,
+                                }),
+                            }
+                        }
                         Directory::Pages => {
                             let (id, name, next) = match page {
                                 0 => (FIRST, "Switchboard", Some(FIRST)),
@@ -107,7 +122,13 @@ impl CentralTextSocket for DirectorySocket {
 
 #[tokio::test]
 async fn granted_workspace_names_are_paged_cached_and_optional() {
-    for directory in [Directory::Pages, Directory::Refused, Directory::Stalled] {
+    for directory in [
+        Directory::Missing,
+        Directory::Pages,
+        Directory::Refused,
+        Directory::RepeatedCursor,
+        Directory::Stalled,
+    ] {
         let mut client = History::with_approval_pages(Default::default()).client;
         let clock = Arc::new(ManualLinkClock::at_unix_ms(client.clock.now_unix_ms()));
         Arc::get_mut(&mut client).unwrap().clock = clock.clone();
@@ -134,7 +155,7 @@ async fn granted_workspace_names_are_paged_cached_and_optional() {
             .unwrap(),
         };
         let list = PersonLinkSessionList::new(
-            client,
+            client.clone(),
             ReplaceableLinkSessions::default(),
             routes,
             machine,
@@ -157,11 +178,25 @@ async fn granted_workspace_names_are_paged_cached_and_optional() {
         if matches!(directory, Directory::Pages) {
             assert_eq!(rows[0].name.as_deref(), Some("Switchboard"));
             assert_eq!(rows[1].name.as_deref(), Some("Sunstack Workflows"));
-            assert_eq!(list.refresh(None).await.unwrap().workspaces.unwrap(), rows);
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
         } else {
             assert!(rows.iter().all(|r| r.name.is_none()));
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
+        if matches!(directory, Directory::Stalled) {
+            client.dial.lock().await.socket = Some((
+                Box::new(DirectorySocket {
+                    response: None,
+                    directory: Directory::Refused,
+                    calls: calls.clone(),
+                }),
+                client.clock.now(),
+            ));
+        }
+        assert_eq!(list.refresh(None).await.unwrap().workspaces.unwrap(), rows);
+        let expected = match directory {
+            Directory::Missing => 1,
+            Directory::RepeatedCursor => 4,
+            Directory::Pages | Directory::Refused | Directory::Stalled => 2,
+        };
+        assert_eq!(calls.load(Ordering::SeqCst), expected);
     }
 }

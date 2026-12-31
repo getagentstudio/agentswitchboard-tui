@@ -1,6 +1,6 @@
 //! Build the OpenCode rows for session and Home catalogs.
 use crate::{
-    client_selection::{agent_label, default_model, program},
+    client_selection::{agent_label, default_model, offered_efforts_for_reported_model, program},
     opencode_route_table::json_response,
 };
 use adapter_api::transport::Response;
@@ -123,7 +123,7 @@ impl Lists {
                 id,
                 active,
                 name.as_str(),
-                current.effort.as_slice(),
+                &offered_efforts_for_reported_model(models, current),
             ));
         }
         let model = current_model.or_else(|| models.first().map(|m| m.id.as_str()));

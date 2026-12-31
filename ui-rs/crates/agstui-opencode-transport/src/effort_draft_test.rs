@@ -187,3 +187,57 @@ fn only_the_last_pick_changes_effort_on_send() {
     reach.assert_all_reached();
     assert!(counts.iter().all(|count| *count >= 10), "{counts:?}");
 }
+
+#[tokio::test]
+async fn versioned_model_accepts_only_shared_effort_changes() {
+    let mut fixture = driver();
+    let caps = fixture.catalog.as_mut().unwrap();
+    let version = "claude-opus-5-6";
+    caps.current.model = Some(version.into());
+    caps.current.effort = Some("high".into());
+    caps.models = serde_json::from_value(json!([
+        {"id":"sonnet","name":"Sonnet","efforts":["low","medium","high"]},
+        {"id":"opus","name":"Opus","efforts":["low","max"]}
+    ]))
+    .unwrap();
+    let (transport, backend) = setup_with_backend(fixture);
+    open(&transport).await;
+    let offered = ["low".to_owned(), "high".to_owned()];
+    let display = || {
+        transport.draft_variant(
+            "ses_demo",
+            "claude",
+            version,
+            "Claude · Code",
+            &offered,
+            None,
+        )
+    };
+    assert_eq!(display().as_deref(), Some("high"));
+    for (model, effort) in [
+        ("unknown", "low"),
+        (version, "medium"),
+        (version, "max"),
+        (version, "low"),
+    ] {
+        transport.pick_effort(Some("ses_demo"), "claude", Some(effort));
+        if model == version && effort == "low" {
+            assert_eq!(display().as_deref(), Some("low"));
+        }
+        let body = json!({"model":{"providerID":"claude","id":model,"variant":effort}});
+        assert_eq!(
+            send(&transport, "session/ses_demo/model", Some(body))
+                .await
+                .status,
+            204
+        );
+        let calls = backend.tools.lock().unwrap();
+        if model == version && effort == "low" {
+            assert!(
+                matches!(calls.as_slice(),[ClientTool::SessionSettingsChange{model:None,effort:Some(value),..}] if value=="low")
+            );
+        } else {
+            assert!(calls.is_empty(), "{model} {effort}");
+        }
+    }
+}

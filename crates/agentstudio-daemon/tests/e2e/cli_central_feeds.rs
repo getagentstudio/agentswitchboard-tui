@@ -90,7 +90,45 @@ async fn cli_central_live_feeds_bootstrap_cut_a_pushed_revocation_refresh_and_le
     live_revocation(CentralFeedsScene::serving().await).await;
 }
 
+// The ordinary tool client omits the directory header, so request the same
+// extended session list as the native picker on the real gateway socket.
+async fn assert_workspace_name(scene: &CentralFeedsScene) {
+    use http_body_util::{BodyExt, Full};
+    let stream = tokio::net::UnixStream::connect(&scene.socket)
+        .await
+        .unwrap();
+    let (mut sender, connection) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .unwrap();
+    let body = json!({"jsonrpc":"2.0","id":"directory","method":"tools/call",
+        "params":{"name":"session_list","arguments":{}}});
+    let request = hyper::Request::post("/mcp")
+        .header("Host", "gateway")
+        .header("AgentStudio-Wire-Version", "1")
+        .header(
+            agentstudio_gateway_contract::session_list_wire::DIRECTORY_HEADER,
+            "1",
+        )
+        .body(Full::new(bytes::Bytes::from(body.to_string())))
+        .unwrap();
+    let read = async move {
+        let response = sender.send_request(request).await.unwrap();
+        assert_eq!(response.status(), hyper::StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let (reply, closed) = tokio::join!(read, connection);
+    closed.unwrap();
+    let rows = &reply["result"]["structuredContent"]["workspaces"];
+    assert_eq!(rows[0]["workspaceId"], workspace(0).to_string());
+    assert_eq!(rows[0]["name"], "Switchboard");
+}
+
 async fn live_revocation(mut scene: CentralFeedsScene) {
+    scene
+        .bounded("workspace directory", assert_workspace_name(&scene))
+        .await;
     let listed = scene
         .call("session_list", json!({ "titleFilter": "parser" }))
         .await;

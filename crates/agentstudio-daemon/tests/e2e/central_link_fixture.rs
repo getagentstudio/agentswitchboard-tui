@@ -9,8 +9,8 @@
 //! - `/v1/organizations/{org}/ws/cli`, the gateway's Person-Link: the upgrade must carry
 //!   `Sec-WebSocket-Protocol: switchboard.v1, bearer.<jwt>` and no `Authorization` or
 //!   `Origin`; the 101 names `switchboard.v1`. It answers `listPersonSessions` from the fake
-//!   Router's sessions and `issueMachineCapabilityTicket` with a real ML-DSA-65 ticket signed
-//!   by `Central`.
+//!   Router's sessions, lists the granted workspace, and answers `issueMachineCapabilityTicket`
+//!   with a real ML-DSA-65 ticket signed by `Central`.
 //!
 //! An upgrade that breaks its route's rule is refused with 401 and counted.
 
@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 
 use central_link_protocol::person_link_rpc::{
     IssueMachineCapabilityTicketResult, IssueMachineCapabilityTicketRpc,
-    IssuedMachineCapabilityTicket, ListPersonSessionsRpc, PersonSessionCursor, PersonSessionPage,
+    IssuedMachineCapabilityTicket, ListOrganizationWorkspacesRpc, ListPersonSessionsRpc,
+    OrganizationWorkspacePage, PersonSessionCursor, PersonSessionPage,
 };
 use central_link_protocol::ticket_authority_feed::{
     AuthorityDelta, RevocationPush, RevocationSyncChunk, RevocationSyncReady,
@@ -498,6 +499,26 @@ impl Served {
                     });
                 }
                 ListPersonSessionsRpc::reply(fleet_rpc_envelope(envelope.target.clone(), page))
+            }
+            CentralCall::ListOrganizationWorkspaces(envelope) => {
+                assert!(envelope.body.after.is_none());
+                let page: OrganizationWorkspacePage = serde_json::from_value(json!({
+                    "workspaces": [{
+                        "workspace": {
+                            "workspaceId": workspace(0).to_string(),
+                            "name": "Switchboard",
+                            "description": "Fixture workspace",
+                            "state": "active"
+                        },
+                        "callerMembership": "activeOperator"
+                    }],
+                    "next": null
+                }))
+                .unwrap();
+                ListOrganizationWorkspacesRpc::reply(fleet_rpc_envelope(
+                    envelope.target.clone(),
+                    page,
+                ))
             }
             CentralCall::IssueMachineCapabilityTicket(envelope) => {
                 assert_eq!(

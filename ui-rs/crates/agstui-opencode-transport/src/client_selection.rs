@@ -101,6 +101,32 @@ pub(crate) fn default_model(models: &[AgentModel]) -> AgentModel {
     }
 }
 
+// A versioned report need not be a selectable alias. Preserve the provider's
+// explicit default, or use the same shared efforts as a synthetic default.
+pub(crate) fn reported_model_offered_efforts(models: &[AgentModel]) -> Vec<String> {
+    models
+        .iter()
+        .find(|model| model.id == "default")
+        .map_or_else(
+            || default_model(models).efforts,
+            |model| model.efforts.clone(),
+        )
+}
+
+pub(crate) fn offered_efforts_for_reported_model(
+    models: &[AgentModel],
+    current: &agentstudio_gateway_contract::session_commands_ext_wire::client::SessionChoices,
+) -> Vec<String> {
+    let mut efforts = reported_model_offered_efforts(models);
+    if let Some(active) = &current.effort
+        && !active.is_empty()
+        && !efforts.contains(active)
+    {
+        efforts.push(active.clone());
+    }
+    efforts
+}
+
 impl ChoiceCatalog {
     pub(crate) fn install(self, caps: &mut SessionCapabilities) {
         caps.models = self.models;

@@ -244,7 +244,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             .into_iter()
             .map(|(machine_id, workspace_id)| ListedWorkspace {
                 machine_id: Some(machine_id),
-                name: names.get(&workspace_id).cloned(),
+                name: names.get(&workspace_id).cloned().flatten(),
                 workspace_id,
             })
             .collect();

@@ -234,8 +234,8 @@ async fn reported_version_is_display_only_and_survives_as_last_known() {
     caps.current.model = Some("claude-haiku-5-5".into());
     caps.current.effort = Some("high".into());
     caps.models = serde_json::from_value(json!([
-        {"id":"default","name":"Default (recommended)","efforts":[]},
-        {"id":"haiku","name":"Haiku","efforts":["high"]}
+        {"id":"default","name":"Default (recommended)","efforts":["low","medium","high","max"]},
+        {"id":"haiku","name":"Haiku","efforts":["low","medium","high","max"]}
     ]))
     .unwrap();
     let (t, _) = setup_with_backend(backend);
@@ -250,7 +250,10 @@ async fn reported_version_is_display_only_and_survives_as_last_known() {
     assert_eq!(row["name"], "claude-haiku-5-5");
     assert_eq!(row["enabled"], false);
     assert_eq!(row["status"], "deprecated");
-    assert_eq!(row["variants"], json!([{"id":"high"}]));
+    assert_eq!(
+        row["variants"],
+        json!([{"id":"low"},{"id":"medium"},{"id":"high"},{"id":"max"}])
+    );
     assert_eq!(
         get(&t, "agent").await["data"][0]["model"]["id"],
         "claude-haiku-5-5"

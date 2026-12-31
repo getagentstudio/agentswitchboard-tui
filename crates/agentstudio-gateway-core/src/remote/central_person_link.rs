@@ -226,7 +226,7 @@ pub struct CentralPersonLinkClient<T: CentralEndpointTarget = PersonLinkUrl> {
     url: T,
     clock: Arc<dyn LinkClock>,
     grants: std::sync::Mutex<std::collections::BTreeMap<workspace_ids::MachineId, WorkspaceGrant>>,
-    workspace_names: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    workspace_names: std::sync::Mutex<std::collections::BTreeMap<String, Option<String>>>,
     dial: Mutex<DialOwner<T>>,
     recovered: tokio::sync::watch::Sender<()>,
 }

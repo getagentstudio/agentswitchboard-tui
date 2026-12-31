@@ -201,10 +201,15 @@ impl SwitchboardTransport {
             target.session_id == real
                 && Some(target) == focused.as_ref()
                 && program(caps.agent_program).0 == provider
-                && caps
+                && (caps
                     .models
                     .iter()
                     .any(|m| m.id == model && m.efforts == offered)
+                    || (caps.current.model.as_deref() == Some(model)
+                        && crate::client_selection::offered_efforts_for_reported_model(
+                            &caps.models,
+                            &caps.current,
+                        ) == offered))
         }) else {
             return variant.map(str::to_owned);
         };
