@@ -1,4 +1,25 @@
-use super::{Hold, HomeSend, Route, SwitchboardTransport, Tui};
+use super::{Hold, HomeSend, HomeTarget, Route, SwitchboardTransport, Tui};
+
+pub(super) struct CarriedAgent {
+    pub(super) provider: String,
+    pub(super) target: Option<HomeTarget>,
+}
+
+impl CarriedAgent {
+    pub(super) fn capture(ui: &Tui, source: &SwitchboardTransport) -> Option<Self> {
+        Some(Self {
+            provider: ui.local.agent()?.model?.provider_id.0,
+            target: source.home_target(),
+        })
+    }
+}
+
+impl HomeSend {
+    pub(super) fn clear_carried_agent(&self) {
+        self.agent.take();
+        self.started.take();
+    }
+}
 
 pub(super) fn reset_start_mode(ui: &Tui, hold: &HomeSend) {
     // Both the route change and the failure notice can run before the list arrives.
@@ -6,7 +27,7 @@ pub(super) fn reset_start_mode(ui: &Tui, hold: &HomeSend) {
         .started
         .take()
         .or_else(|| hold.agent.take())
-        .or_else(|| super::CarriedAgent::capture(ui, &hold.source));
+        .or_else(|| CarriedAgent::capture(ui, &hold.source));
     hold.agent.replace(agent);
     apply_home_agent(ui, &hold.source, hold);
 }

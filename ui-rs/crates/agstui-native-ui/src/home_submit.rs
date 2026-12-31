@@ -13,19 +13,6 @@ struct Pending {
     wait: Rc<crate::prompt_wait::PromptWait>,
     target: Option<HomeTarget>,
 }
-struct CarriedAgent {
-    provider: String,
-    target: Option<HomeTarget>,
-}
-
-impl CarriedAgent {
-    fn capture(ui: &Tui, source: &SwitchboardTransport) -> Option<Self> {
-        Some(Self {
-            provider: ui.local.agent()?.model?.provider_id.0,
-            target: source.home_target(),
-        })
-    }
-}
 
 struct HomeSend {
     agent: RefCell<Option<CarriedAgent>>,
@@ -43,7 +30,7 @@ type Hold = Rc<HomeSend>;
 mod delivery_notices;
 #[path = "home_program.rs"]
 mod home_program;
-use home_program::{RejectedChoice, apply_home_agent, guard_program};
+use home_program::{CarriedAgent, RejectedChoice, apply_home_agent, guard_program};
 
 struct ShownChoice {
     agent: String,
@@ -381,11 +368,13 @@ fn submit_ready(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &HomeSend, p
     outcome.report(Some(ui));
 }
 
+type Bindings = (Disposer, Disposer, [Disposer; 2], Disposer);
+
 pub(super) fn install(
     tui: &Tui,
     transport: Arc<SwitchboardTransport>,
     handle: agstui_switchboard_plugin::PluginHandle,
-) -> (Disposer, Disposer, [Disposer; 2], Disposer) {
+) -> (Bindings, Rc<dyn Fn()>) {
     let hold = Rc::new(HomeSend {
         handle,
         agent: Default::default(),
@@ -519,8 +508,7 @@ pub(super) fn install(
         let catalog = destination.clone();
         let action = Command::new(name, move |_| {
             preference.handle.state().clear_prompt_reason();
-            preference.agent.take();
-            preference.started.take();
+            preference.clear_carried_agent();
             let Some(ui) = window.upgrade() else {
                 return false;
             };
@@ -572,8 +560,7 @@ pub(super) fn install(
         let home = destination.clone();
         let action = Command::new(command, move |_| {
             if let Some(ui) = window.upgrade() {
-                carry.agent.take();
-                carry.started.take();
+                carry.clear_carried_agent();
                 if let Some(provider) = crate::host_commands::new_session(&ui, close, &home) {
                     carry.agent.replace(Some(CarriedAgent {
                         provider,
@@ -585,10 +572,11 @@ pub(super) fn install(
         });
         commands = commands.command(crate::host_commands::replace(tui, action));
     }
-    (
+    let bindings = (
         leave,
         catalog,
         gate,
         tui.keymap.keymap().register_layer(commands),
-    )
+    );
+    (bindings, Rc::new(move || choice.clear_carried_agent()))
 }

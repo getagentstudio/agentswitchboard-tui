@@ -1,4 +1,4 @@
-//! Drive a new Claude chat after visiting Antigravity, through the actual shell and FD 3.
+//! Drive Home after visiting Antigravity, through the actual shell and FD 3.
 use super::*;
 use std::{cell::Cell, rc::Rc};
 
@@ -9,6 +9,9 @@ enum Start {
     ImmediateRetry,
     Accept,
     CancelPicture(&'static str),
+    PickAfterNew,
+    PickAfterRefusal,
+    EscapeAfterRefusal,
 }
 
 struct StartPeer {
@@ -17,6 +20,7 @@ struct StartPeer {
     creates: Vec<Value>,
     refusals: usize,
     prompts: usize,
+    gate: ListGate,
 }
 
 impl relay_server::Script for StartPeer {
@@ -52,7 +56,7 @@ impl relay_server::Script for StartPeer {
             ],"folders":["/demo"],"foldersTruncated":false}),
             "session_create" => {
                 self.creates.push(args.clone());
-                if self.creates.len() == 2 {
+                if self.creates.len() == 2 || matches!(self.case, Start::PickAfterNew) {
                     self.clock.reported.store(true, Ordering::SeqCst);
                     return Some(
                         json!({"status":"refused","reason":"creatorNotAllowed","detail":"Refused"}),
@@ -84,6 +88,14 @@ impl relay_server::Script for StartPeer {
             "session_approvals_list" => json!({"status":"ready","items":[]}),
             "session_command_submit" => {
                 self.prompts += 1;
+                if self.prompts == 6
+                    && matches!(
+                        self.case,
+                        Start::PickAfterRefusal | Start::EscapeAfterRefusal
+                    )
+                {
+                    self.gate.hold_next("session_start_options");
+                }
                 assert_eq!(args["target"]["endpoint"], claude);
                 assert_eq!(args["request"]["action"]["parts"][0]["text"], "check");
                 let outcome = if matches!(self.case, Start::Accept) || self.prompts == 7 {
@@ -156,6 +168,9 @@ fn exercise_start(case: Start) {
     });
     let (stream, relay) = UnixStream::pair().unwrap();
     let peer_clock = clock.clone();
+    let gate = ListGate::new(&app, Order::KeysFirst, true, None);
+    gate.allow_reply();
+    let peer_gate = gate.clone();
     let server = std::thread::spawn(move || {
         let mut peer = StartPeer {
             case,
@@ -163,13 +178,21 @@ fn exercise_start(case: Start) {
             creates: vec![],
             refusals: 0,
             prompts: 0,
+            gate: peer_gate.clone(),
         };
-        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+        relay_server::serve_ordered(
+            relay,
+            Arc::default(),
+            false,
+            None,
+            Some(&mut peer),
+            Some(peer_gate),
+        );
         peer
     });
     let done = Rc::new(Cell::new(false));
     let seen = done.clone();
-    let plan = matches!(case, Start::RefusePlan);
+    let plan = matches!(case, Start::RefusePlan | Start::EscapeAfterRefusal);
     let label = if plan {
         "Claude · Plan"
     } else {
@@ -209,6 +232,17 @@ fn exercise_start(case: Start) {
             match phase {
                 0 if screen.contains("Native test") => press(&["enter"]),
                 1 if !home && screen.contains("Native transcript") && screen.contains("Antigravity") => {
+                    // Leave with the prior chat's modes cached, not its initial
+                    // provider-only placeholder. The next Home read stays held.
+                    if matches!(case, Start::PickAfterNew | Start::PickAfterRefusal | Start::EscapeAfterRefusal)
+                        && (!screen.contains("Antigravity · Auto")
+                            || !ui.local.agents().iter().any(|row| row.id.as_str() == "Antigravity · Plan"))
+                    {
+                        return;
+                    }
+                    if matches!(case, Start::PickAfterNew) {
+                        gate.hold_next("session_start_options");
+                    }
                     if matches!(case, Start::CancelPicture(_)) {
                         ui.prompt.drafts.save(None, opencode_tui::prompt::draft::Draft {
                             prompt: json!({"text":"[Image 1] check", "files":[{"uri":format!("data:image/png;base64,{PNG}"),
@@ -217,6 +251,10 @@ fn exercise_start(case: Start) {
                         });
                     }
                     press(&["ctrl+x", "n"]);
+                }
+                2 if matches!(case, Start::PickAfterNew) => {
+                    phase = 7;
+                    return;
                 }
                 2 if home && !ui.dialogs.is_open() && ui.local.catalog_ready()
                     && screen.contains("Antigravity · Auto") && screen.contains("/demo")
@@ -238,6 +276,49 @@ fn exercise_start(case: Start) {
                     } else {
                         press(&["c", "h", "e", "c", "k", "enter"]);
                     }
+                }
+                4 if matches!(case, Start::PickAfterRefusal | Start::EscapeAfterRefusal)
+                    && home && draft().as_deref() == Some("check") && screen.contains("didn't admit") => {
+                    phase = 7;
+                    return;
+                }
+                7 if home && gate.arrived() && !ui.dialogs.is_open() && ui.local.agent().is_some() => {
+                    cx.app().defer(move |_| {
+                        ui.keymap.dispatch("agent.list", None);
+                    });
+                }
+                8 if ui.dialogs.is_open() && screen.contains("Search agents") => {
+                    if matches!(case, Start::EscapeAfterRefusal) {
+                        press(&["escape"]);
+                    } else {
+                        assert!(screen.contains("Antigravity · Plan"), "{screen}");
+                        press(&["a", "n", "t", "i", "g", "r", "a", "v", "i", "t", "y", "space", "p", "l", "a", "n", "enter"]);
+                    }
+                }
+                9 if !ui.dialogs.is_open() => {
+                    if !matches!(case, Start::EscapeAfterRefusal) {
+                        assert_eq!(ui.local.agent().unwrap().id.as_str(), "Antigravity · Plan", "{screen}");
+                    }
+                    gate.release();
+                    refresh = Some(join_home_catalog(ui.clone()));
+                }
+                10 if refresh.as_ref().is_some_and(|done| done.get()) && screen.contains("/demo") => {
+                    let expected = if matches!(case, Start::EscapeAfterRefusal) {
+                        "Claude · Auto"
+                    } else {
+                        "Antigravity · Plan"
+                    };
+                    assert!(screen.contains(expected), "expected {expected}: {screen}");
+                    if matches!(case, Start::PickAfterNew) {
+                        press(&["c", "h", "e", "c", "k", "enter"]);
+                    } else {
+                        assert_eq!(draft().as_deref(), Some("check"));
+                        press(&["enter"]);
+                    }
+                }
+                11 if clock.reported.load(Ordering::SeqCst) => {
+                    seen.set(true);
+                    cx.quit();
                 }
                 4 if matches!(case, Start::CancelPicture(_)) => {
                     if !home || !screen.contains("Cancelled") || draft().as_deref() != Some("[Image 1] check") {
@@ -288,8 +369,10 @@ fn exercise_start(case: Start) {
     run_with_stream(app, stream, options, timer, None, mounted).unwrap();
     let peer = server.join().unwrap();
     assert!(done.get());
-    assert_eq!(peer.creates[0]["agentProgram"], "claude");
-    assert_eq!(peer.creates[0]["mode"], if plan { "plan" } else { "auto" });
+    if !matches!(case, Start::PickAfterNew) {
+        assert_eq!(peer.creates[0]["agentProgram"], "claude");
+        assert_eq!(peer.creates[0]["mode"], if plan { "plan" } else { "auto" });
+    }
     match case {
         Start::RefuseAuto | Start::ImmediateRetry => {
             // Identical start arguments reuse the existing Claude session.
@@ -297,7 +380,19 @@ fn exercise_start(case: Start) {
             assert_eq!(peer.prompts, 7);
             assert_eq!(peer.creates.len(), 1);
         }
-        Start::RefusePlan => {
+        Start::PickAfterNew => {
+            assert_eq!(peer.creates.len(), 1);
+            assert_eq!(peer.creates[0]["agentProgram"], "antigravity");
+            assert_eq!(peer.creates[0]["mode"], "plan");
+        }
+        Start::PickAfterRefusal => {
+            assert!(peer.refusals > 0);
+            assert_eq!(peer.prompts, 6);
+            assert_eq!(peer.creates.len(), 2);
+            assert_eq!(peer.creates[1]["agentProgram"], "antigravity");
+            assert_eq!(peer.creates[1]["mode"], "plan");
+        }
+        Start::RefusePlan | Start::EscapeAfterRefusal => {
             assert!(peer.refusals > 0);
             assert_eq!(peer.prompts, 6);
             assert_eq!(peer.creates.len(), 2);
@@ -340,4 +435,19 @@ fn escape_cancels_picture_admission() {
 #[test]
 fn ctrl_c_cancels_picture_admission() {
     exercise_start(Start::CancelPicture("ctrl+c"));
+}
+
+#[test]
+fn picker_plan_wins_while_new_loads() {
+    exercise_start(Start::PickAfterNew);
+}
+
+#[test]
+fn picker_plan_wins_while_refused_draft_loads() {
+    exercise_start(Start::PickAfterRefusal);
+}
+
+#[test]
+fn picker_escape_keeps_carried_provider_after_refusal() {
+    exercise_start(Start::EscapeAfterRefusal);
 }
