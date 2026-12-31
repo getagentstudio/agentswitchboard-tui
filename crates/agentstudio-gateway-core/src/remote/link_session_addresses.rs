@@ -27,7 +27,7 @@ pub(super) enum DirectoryLoadState {
 }
 
 impl DirectoryLoadState {
-    fn has_complete_walk(self) -> bool {
+    pub(super) fn has_complete_walk(self) -> bool {
         matches!(self, Self::Complete | Self::Stale { was_complete: true })
     }
 }

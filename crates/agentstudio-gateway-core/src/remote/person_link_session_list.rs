@@ -303,10 +303,9 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         &self,
         deadline: agentstudio_link_core::LinkInstant,
     ) -> Result<SessionListReply, CentralListError> {
-        use super::link_session_addresses::DirectoryLoadState;
         let (sessions, state) = self.addresses.cached();
         Ok(self
-            .with_grants(sessions, state != DirectoryLoadState::Complete, deadline)
+            .with_grants(sessions, !state.has_complete_walk(), deadline)
             .await)
     }
 

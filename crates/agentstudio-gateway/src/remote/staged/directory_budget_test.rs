@@ -131,13 +131,72 @@ async fn healthy_catchup_restores_complete_coverage_after_an_outage() {
     let original = read(AwaitInitial).await.unwrap();
     assert!(!original.partial);
     assert!(read(Catchup).await.is_err());
-    assert!(read(Cached).await.unwrap().partial);
+    assert!(!read(Cached).await.unwrap().partial);
     assert_eq!(central.calls().len(), 3);
     let recovered = read(Catchup).await.unwrap();
     assert!(!recovered.partial);
     assert_eq!(recovered, original);
     assert_eq!(read(Cached).await.unwrap(), original);
     assert_eq!(central.calls().len(), 4);
+}
+
+#[tokio::test]
+async fn fresh_screen_keeps_the_complete_tail_and_fetches_new_chats_after_an_outage() {
+    use DirectoryRead::*;
+    let (central, list) = scripted_directory(vec![
+        first_page(),
+        last_page(),
+        Err(LinkCallRefusal::CentralFault),
+        Ok(page(vec![summary(3, MACHINE, "new")], true)),
+    ])
+    .await;
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    let original = read(AwaitInitial).await.unwrap();
+    assert!(!original.partial);
+    assert!(read(Catchup).await.is_err());
+
+    let boot = read(Cached).await.unwrap();
+    for _ in 0..4 {
+        assert_eq!(read(AwaitInitial).await.unwrap(), boot);
+    }
+    assert_eq!(central.calls().len(), 3);
+    assert!(!boot.partial);
+    assert_eq!(boot, original);
+
+    let updated = read(Catchup).await.unwrap();
+    assert!(!updated.partial);
+    assert_eq!(updated.sessions[0].session_id, "new");
+    assert_eq!(&updated.sessions[1..], original.sessions);
+    assert_eq!(read(Cached).await.unwrap(), updated);
+    assert_eq!(central.calls().len(), 4);
+}
+
+#[tokio::test]
+async fn fresh_screen_can_discover_the_first_chat_after_an_outage() {
+    use DirectoryRead::*;
+    let (central, list) = scripted_directory(vec![
+        Ok(page(vec![], false)),
+        Err(LinkCallRefusal::CentralFault),
+        Ok(page(vec![summary(1, MACHINE, "new")], false)),
+    ])
+    .await;
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    let empty = read(AwaitInitial).await.unwrap();
+    assert!(empty.sessions.is_empty() && !empty.partial);
+    assert!(read(Catchup).await.is_err());
+
+    let boot = read(Cached).await.unwrap();
+    assert_eq!(read(AwaitInitial).await.unwrap(), boot);
+    assert_eq!(central.calls().len(), 2);
+    assert!(!boot.partial);
+    assert_eq!(boot, empty);
+
+    let updated = read(Catchup).await.unwrap();
+    assert!(!updated.partial);
+    assert_eq!(updated.sessions.len(), 1);
+    assert_eq!(updated.sessions[0].session_id, "new");
+    assert_eq!(read(Cached).await.unwrap(), updated);
+    assert_eq!(central.calls().len(), 3);
 }
 
 #[tokio::test]

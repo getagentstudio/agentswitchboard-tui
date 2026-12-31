@@ -279,3 +279,95 @@ fn home_retries_partial_directory_and_catches_up_complete_rows() {
 fn picker_retries_partial_directory_and_catches_up_complete_rows() {
     check_directory_recovery(true);
 }
+
+#[derive(Default)]
+struct PreviouslyCompleteDirectory {
+    reads: Vec<Value>,
+}
+
+impl relay_server::Script for PreviouslyCompleteDirectory {
+    fn take_hold(&mut self) -> bool {
+        false
+    }
+
+    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+        let mut reply = Directory.reply(name, args)?;
+        let mode = &args["directoryRead"];
+        self.reads.push(mode.clone());
+        // The gateway completed its walk before a different screen lost a catch-up.
+        reply["partial"] = json!(false);
+        if mode != "catchup" {
+            reply["sessions"].as_array_mut()?.truncate(1);
+        }
+        Some(reply)
+    }
+}
+
+#[test]
+fn fresh_screen_after_an_outage_fetches_new_chats_on_picker_open() {
+    use opentui::input::{Event, KeyEvent};
+    crate::shell_schedule::one_worker!();
+    let app = crate::shell_schedule::default_app();
+    let (ui, relay) = UnixStream::pair().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut directory = PreviouslyCompleteDirectory::default();
+        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut directory));
+        directory.reads
+    });
+    let observed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = observed.clone();
+    let result = agstui_native_ui::run_with_stream(
+        app,
+        ui,
+        agstui_native_ui::CliOptions {
+            workspace: Some(WORKSPACE.parse().unwrap()),
+            ..Default::default()
+        },
+        Arc::new(ManualLinkClock::new()),
+        None,
+        |tui| {
+            let weak = tui.weak();
+            let mut phase = 0;
+            let mut frames = 0;
+            tui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let screen = frame.text();
+                frames += 1;
+                assert!(frames < 300, "{screen}");
+                assert!(!screen.contains("Partial list"), "{screen}");
+                match phase {
+                    0 if screen.contains("Daily Lead") => {
+                        assert!(!screen.contains("Second Lead"));
+                        ui.app.defer(|cx| {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("escape").unwrap()))
+                        });
+                        phase = 1;
+                    }
+                    1 if !ui.dialogs.is_open() => {
+                        let window = ui.weak();
+                        ui.app.defer(move |_| {
+                            window
+                                .upgrade()
+                                .unwrap()
+                                .keymap
+                                .dispatch("switchboard.sessions", None);
+                        });
+                        phase = 2;
+                    }
+                    2 if screen.contains("Second Lead") => {
+                        assert!(screen.contains("Daily Lead"), "{screen}");
+                        seen.set(true);
+                        cx.quit();
+                        return;
+                    }
+                    _ => {}
+                }
+                cx.app().request_redraw();
+            });
+        },
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(server.join().unwrap(), ["cached", "catchup"]);
+    assert!(observed.get());
+}
