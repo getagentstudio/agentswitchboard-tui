@@ -1,13 +1,15 @@
 //! The gateway's calls to Central for its reader over Central's Person-Link WebSocket
-//! (`/v1/organizations/<org>/ws/cli`): `listPersonSessions` (`sessions/DEL-22`) and
-//! `issueMachineCapabilityTicket` (`sessions/DEL-23`), each a `CallCentral` frame answered by
-//! the `CentralCallReply` with its correlation id.
+//! (`/v1/organizations/<org>/ws/cli`): `listPersonSessions` (`sessions/DEL-22`),
+//! `issueMachineCapabilityTicket` (`sessions/DEL-23`) and `listOrganizationWorkspaces`.
+//! Each `CallCentral` frame is answered by the `CentralCallReply` with its correlation id.
 //!
 //! One socket serves one call at a time. A complete but unreadable reply fails only
 //! its call. The upgrade carries the bearer only inside `Sec-WebSocket-Protocol`
 //! (`switchboard.v1, bearer.<jwt>`) and Central's 101 must name `switchboard.v1` back. Every
 //! wait is on the gateway's one injected clock. Nothing here prints or carries the bearer or
 //! a ticket's bytes.
+
+mod person_link_workspaces;
 
 use std::fmt;
 use std::sync::Arc;
@@ -224,6 +226,7 @@ pub struct CentralPersonLinkClient<T: CentralEndpointTarget = PersonLinkUrl> {
     url: T,
     clock: Arc<dyn LinkClock>,
     grants: std::sync::Mutex<std::collections::BTreeMap<workspace_ids::MachineId, WorkspaceGrant>>,
+    workspace_names: std::sync::Mutex<std::collections::BTreeMap<String, Option<String>>>,
     dial: Mutex<DialOwner<T>>,
     recovered: tokio::sync::watch::Sender<()>,
 }
@@ -260,6 +263,7 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             issuer,
             clock,
             grants: Default::default(),
+            workspace_names: Default::default(),
             recovered: tokio::sync::watch::channel(()).0,
             dial: Mutex::new(DialOwner {
                 disconnected: false,
@@ -534,3 +538,7 @@ mod approval_frames;
 #[cfg(test)]
 #[path = "dial_budget_test.rs"]
 mod budget_tests;
+
+#[cfg(test)]
+#[path = "central_person_link_test.rs"]
+mod tests;

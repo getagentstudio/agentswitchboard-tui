@@ -85,7 +85,7 @@ fn list_errors_keep_only_actionable_reasons() {
     for (message, expected) in [
         (
             "login-required",
-            "This Mac is signed out of Switchboard. Sign in again on this Mac.",
+            agstui_projection::router_reason_words::LOGIN_REQUIRED,
         ),
         (
             "private detail",

@@ -1,6 +1,6 @@
 use crate::attached_session::Attachment;
 use crate::opencode_route_table::{json_response, refusal};
-use agstui_projection::{AvailabilityEvent, ChatState};
+use agstui_projection::ChatState;
 
 use crate::session_folder::UNREPORTED_FOLDER;
 use adapter_api::{
@@ -26,6 +26,8 @@ use std::sync::{
 use tokio::sync::{Notify, broadcast, watch};
 use url::Url;
 
+#[path = "sessions/session_directory.rs"]
+mod session_directory;
 #[path = "transport_screen.rs"]
 mod transport_screen;
 pub(crate) use transport_screen::{Screen, StatusCheck, TabActivity};
@@ -370,78 +372,6 @@ impl SwitchboardTransport {
     pub(crate) fn emit(&self, kind: &str, data: Value) {
         let _ = self.events.send(self.event(kind, data));
     }
-    pub(crate) async fn sessions(&self) -> Reply {
-        let _refresh = self.session_navigation.lock().await;
-        let Some(DriveEffect::ListSessions {
-            generation,
-            arguments,
-            budget,
-        }) = self
-            .lock()
-            .core
-            .apply(DriveEvent::RequestSessionList {
-                arguments: self.list_arguments(),
-                now_ms: self.clock.now_unix_ms(),
-            })
-            .pop()
-        else {
-            return Err(refusal(409, "list rejected"));
-        };
-        let reply = run_with_budget(
-            self.clock.as_ref(),
-            budget,
-            self.backend.list_sessions(arguments),
-        )
-        .await
-        .map(crate::client_selection::with_machine_labels);
-        self.update_screen(|state| {
-            let directory = reply
-                .as_ref()
-                .ok()
-                .map(|list| (list.machines.clone(), list.workspaces.clone()));
-            let mut reply = reply;
-            if let Ok(list) = &mut reply {
-                self.name_list(state, &mut list.sessions);
-            }
-            state.core.apply(DriveEvent::SessionListAnswered {
-                generation,
-                reply: reply.map_err(|e| {
-                    agstui_projection::router_reason_words::request_reason(&e.to_string())
-                }),
-            });
-            let SessionListViewState::Loaded {
-                sessions,
-                partial,
-                generation: current,
-                ..
-            } = state.core.session_list()
-            else {
-                return Err(refusal(502, "session list unavailable"));
-            };
-            if *current != generation {
-                return Err(refusal(409, "superseded list"));
-            }
-            if let Some((machines, workspaces)) = directory {
-                state.selection.machines = machines;
-                state.selection.workspaces = workspaces;
-            }
-            let rows: Vec<_> = sessions.iter().map(|s| state.listed_info(s)).collect();
-            for target in crate::session_catalog::archived_targets(sessions) {
-                state
-                    .chats
-                    .entry(target)
-                    .or_default()
-                    .change(AvailabilityEvent::Archived);
-            }
-            state.directory_dirty = true;
-            self.emit("switchboard.sessions.updated", json!({"sessions":rows}));
-            Ok(json_response(
-                200,
-                json!({"data":rows,"cursor":{},"partial":partial}),
-            ))
-        })
-    }
-
     // OpenCode also reads metadata for sessions outside the active view.
     pub(crate) async fn session_metadata(&self, id: &str) -> Reply {
         let resolved = self.lock().selection.resolve(id);

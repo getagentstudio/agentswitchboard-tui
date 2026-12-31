@@ -16,6 +16,9 @@ use opentui::widget::Widget;
 use search_navigation::{jump, reload};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
+#[path = "sessions/directory_recovery.rs"]
+mod directory_recovery;
+
 struct Dispatch {
     action: RefCell<Option<PluginAction>>,
     sent_at: LinkInstant,
@@ -313,10 +316,14 @@ pub(crate) fn install(
     }
     let home = transport.clone();
     let listener = handle.clone();
+    let timer = clock.clone();
+    let mut recovery = directory_recovery::DirectoryRecovery::default();
+    recovery.reconcile(tui, &home, timer.as_ref(), &listener);
     let weak = tui.weak();
     tui.app.on_message(move |_, _: &Refresh| {
         // A settled focus can name the Mac the session lives on.
         if let Some(tui) = weak.upgrade() {
+            recovery.reconcile(&tui, &home, timer.as_ref(), &listener);
             crate::chat_recovery::refresh(&tui, &home);
             crate::shell_assembly::refresh_home(&tui, &home);
             resume.sync(&tui.app, &tui.route());

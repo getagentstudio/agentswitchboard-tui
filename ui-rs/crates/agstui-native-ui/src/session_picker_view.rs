@@ -23,6 +23,9 @@ use std::{
     sync::Arc,
 };
 
+#[path = "sessions/session_picker_empty.rs"]
+mod session_picker_empty;
+
 const KEY: &str = "switchboard.agstui/switchboard.sessions";
 struct Picker {
     root: View,
@@ -316,11 +319,15 @@ impl Picker {
         let app = &ui.app;
         let theme = ui.page();
         let (width, height) = app.size();
-        let width = usize::from(width.saturating_sub(2));
+        // At 32 columns the command needs the cell normally used for right padding.
+        let signed_out = matches!(&screen.sessions,
+            List::Error { message, .. } if message == agstui_projection::router_reason_words::LOGIN_REQUIRED);
+        let right = u16::from(!signed_out || width > 32);
+        self.root.padding_edge(Edge::Right, right);
+        let width = usize::from(width.saturating_sub(1 + right));
         self.body.clear();
         let mut rows = Vec::new();
         let mut notice = None;
-        let mut error = None;
         let mut reset = false;
         match &screen.sessions {
             List::Loaded {
@@ -386,10 +393,7 @@ impl Picker {
                     notice = Some(scope.join(" · "));
                 }
             }
-            List::Loading { .. } => error = Some("Loading sessions…"),
-            List::Idle | List::Error { .. } => {
-                error = Some("Sessions unavailable · Press r to retry")
-            }
+            List::Loading { .. } | List::Idle | List::Error { .. } => {}
         }
         self.retry
             .set(matches!(screen.sessions, List::Idle | List::Error { .. }));
@@ -459,22 +463,7 @@ impl Picker {
         self.position
             .set(self.position.get().min(rows.len().saturating_sub(1)));
         if rows.is_empty() {
-            let message = error.unwrap_or(if self.query.borrow().is_empty() {
-                "No sessions"
-            } else {
-                "No matching sessions"
-            });
-            let handle = self.handle.clone();
-            self.body.add(
-                &Text::new(app, truncate_width(message, width))
-                    .height(1)
-                    .fg(theme.text.muted)
-                    .on_mouse(move |_, e| {
-                        if e.kind == MouseEventKind::Up(MouseButton::Left) {
-                            handle.retry_sessions();
-                        }
-                    }),
-            );
+            self.paint_empty(ui, &screen.sessions, width);
         }
         self.rows.replace(rows);
         self.paint_rows(ui, width);

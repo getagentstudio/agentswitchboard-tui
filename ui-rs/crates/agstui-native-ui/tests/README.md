@@ -2,6 +2,8 @@ The integration suite runs the native shell on a headless OpenTUI host with a re
 
 The prompt catalog cases drive keys through the native composer and check requests at the relay. They cover missing or late choices, a folder distinct from Home, Codex, older Routers, picker refresh counts, queueing, commands and skills. The Home cases check first-prompt navigation and draft recovery with another tab open.
 
+`login_recovery` checks signed-out and link-up recovery, including timer cancellation and Home controls. `destination_choices` checks named workspaces, launch-folder reuse, explicit folder selection, and model and effort changes through the FD 3 relay.
+
 The attachment cases use in-memory OpenCode drafts and the FD 3 relay. They check the basename and encoded digest, submission order, replay after a lost finalize reply, file limits, refusals, Escape and Ctrl+C, and a pulled-back file across ten minutes on the injected clock. They do not read the host clipboard.
 
 The PDF refusal cases paste `fixtures/reader notes.pdf` through OpenCode’s composer and also restore a draft with a PDF and an image. They check the local path retry and both remote notices at 48 and 80 columns without touching the clipboard.

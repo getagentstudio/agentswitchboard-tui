@@ -404,13 +404,19 @@ impl SwitchboardTransport {
         let model = capabilities
             .current
             .model
-            .as_ref()
-            .and_then(|id| capabilities.models.iter().find(|m| m.id == *id));
-        if !awaiting_model && let Some(model) = model.filter(|m| m.id != "default") {
-            let reported = mode.map_or_else(
-                || model.name.clone(),
-                |m| format!("{} · {}", m.name, model.name),
-            );
+            .as_deref()
+            .filter(|id| !id.is_empty() && *id != "default");
+        // An empty refresh retains the earlier label, even if it echoes a bare model ID.
+        if !awaiting_model
+            && !effects.contains(&Effect::PublishStale)
+            && let Some(id) = model
+        {
+            let name = capabilities
+                .models
+                .iter()
+                .find(|m| m.id == id)
+                .map_or(id, |model| model.name.as_str());
+            let reported = mode.map_or_else(|| name.to_owned(), |m| format!("{} · {name}", m.name));
             let label =
                 agstui_projection::SanitizedText::sanitize(&format!("Last known · {reported}"));
             screen

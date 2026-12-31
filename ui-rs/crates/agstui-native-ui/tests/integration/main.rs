@@ -15,6 +15,8 @@ mod form_navigation;
 mod list_order;
 mod live_claude;
 mod live_prompt;
+#[path = "home/login_recovery_test.rs"]
+mod login_recovery;
 mod mode_wait;
 mod prompt_catalog;
 mod reconnect_history;

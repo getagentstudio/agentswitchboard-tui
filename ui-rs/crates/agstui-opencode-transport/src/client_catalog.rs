@@ -482,22 +482,22 @@ impl SwitchboardTransport {
         }
         let Some(home) = self.home_context() else {
             let mut screen = self.lock();
-            if screen.focused.is_none()
-                && matches!(
-                    screen.core.session_list(),
-                    SessionListViewState::Error { .. } | SessionListViewState::Loaded { .. }
-                )
-            {
-                screen.selection.home_notice = Some(HomeCatalogNotice(READ_FAILED.to_owned()));
-                if matches!(
-                    screen.core.session_list(),
-                    SessionListViewState::Error { .. }
-                ) {
-                    return Some(denied(READ_FAILED));
-                }
-                return Lists::default().response(path, directory);
+            if screen.focused.is_some() {
+                return None;
             }
-            return None;
+            let reason = match screen.core.session_list() {
+                SessionListViewState::Error { message, .. } if message == words::LOGIN_REQUIRED => {
+                    words::LOGIN_REQUIRED
+                }
+                SessionListViewState::Error { .. } => READ_FAILED,
+                SessionListViewState::Loaded { .. } => {
+                    screen.selection.home_notice = Some(HomeCatalogNotice(READ_FAILED.into()));
+                    return Lists::default().response(path, directory);
+                }
+                SessionListViewState::Loading { .. } | SessionListViewState::Idle => return None,
+            };
+            screen.selection.home_notice = Some(HomeCatalogNotice(reason.into()));
+            return Some(denied(reason));
         };
         // Preview the machine catalog without committing the workspace selection.
         let Some(workspace) = home.workspace.as_ref().or_else(|| home.workspaces.first()) else {

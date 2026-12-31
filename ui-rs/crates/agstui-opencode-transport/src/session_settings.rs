@@ -174,7 +174,10 @@ impl SwitchboardTransport {
         if provider != program(caps.agent_program).0 {
             return None;
         }
-        let available = |id: &str| caps.models.iter().any(|m| m.id == id);
+        let available = |id: &str| {
+            caps.models.iter().any(|m| m.id == id)
+                || (current == Some(id) && !id.is_empty() && id != "default")
+        };
         let show = selection.model.display(current, available)?;
         (show != model && available(show)).then(|| show.to_owned())
     }
@@ -198,10 +201,15 @@ impl SwitchboardTransport {
             target.session_id == real
                 && Some(target) == focused.as_ref()
                 && program(caps.agent_program).0 == provider
-                && caps
+                && (caps
                     .models
                     .iter()
                     .any(|m| m.id == model && m.efforts == offered)
+                    || (caps.current.model.as_deref() == Some(model)
+                        && crate::client_selection::offered_efforts_for_reported_model(
+                            &caps.models,
+                            &caps.current,
+                        ) == offered))
         }) else {
             return variant.map(str::to_owned);
         };

@@ -32,6 +32,7 @@ pub fn question_refusal(
     })
 }
 
+pub const LOGIN_REQUIRED: &str = "You are signed out on this Mac. Run: codex-router central login";
 pub const REQUEST_FAILED: &str = "The request could not be completed. Try again.";
 /// Preserve a route's text across the host's declared and unexpected HTTP errors.
 pub fn request_reason(message: &str) -> String {
@@ -40,7 +41,7 @@ pub fn request_reason(message: &str) -> String {
         text,
         "login-required" | "backend transport error: login-required"
     ) {
-        return "This Mac is signed out of Switchboard. Sign in again on this Mac.".into();
+        return LOGIN_REQUIRED.into();
     }
     if text.contains("backend transport error") || text.contains("session unavailable") {
         return REQUEST_FAILED.into();
