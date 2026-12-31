@@ -36,6 +36,7 @@ struct Directory {
     sessions: HashMap<SessionRef, AddressedSession>,
     rows: Vec<ListedSession>,
     state: DirectoryLoadState,
+    published: tokio::sync::watch::Sender<()>,
     removed: HashSet<SessionRef>,
     // Confirmed local mutations that raced the outstanding Central walk.
     changed: HashSet<SessionRef>,
@@ -43,6 +44,11 @@ struct Directory {
 
 /// Which session on the link a gateway target is.
 pub trait LinkSessionAddresses: Send + Sync {
+    /// Subscribe only while this address is unresolved during the bounded initial walk.
+    fn pending_address(&self, _target: &SessionRef) -> Option<tokio::sync::watch::Receiver<()>> {
+        None
+    }
+
     fn resolve(&self, target: &SessionRef) -> Result<LinkSessionRef, SessionSourceError> {
         self.link_session(target).ok_or(SessionSourceError::Denied)
     }
@@ -264,6 +270,7 @@ impl ReplaceableLinkSessions {
         if let Some(rows) = rows {
             directory.publish_rows(rows, complete);
         }
+        directory.published.send_replace(());
     }
 }
 
@@ -344,6 +351,7 @@ impl ReplaceableLinkSessions {
         } else {
             DirectoryLoadState::Stale
         };
+        directory.published.send_replace(());
     }
     pub(super) fn load_state(&self) -> DirectoryLoadState {
         self.directory
@@ -438,10 +446,23 @@ impl Directory {
                 },
             );
         }
+        self.published.send_replace(());
     }
 }
 
 impl LinkSessionAddresses for ReplaceableLinkSessions {
+    fn pending_address(&self, target: &SessionRef) -> Option<tokio::sync::watch::Receiver<()>> {
+        // Subscribe under the same lock as publication so the first answer cannot be missed.
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        (directory.state == DirectoryLoadState::Loading
+            && !directory.sessions.contains_key(target)
+            && !directory.removed.contains(target))
+        .then(|| directory.published.subscribe())
+    }
+
     fn resolve(&self, target: &SessionRef) -> Result<LinkSessionRef, SessionSourceError> {
         match self.lookup_state(target) {
             AddressLookup::Known(link) => Ok(link),

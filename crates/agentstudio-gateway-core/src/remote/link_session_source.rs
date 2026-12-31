@@ -467,6 +467,15 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
         request: SourcePageRequest,
         cancellation: CancellationToken,
     ) -> Result<SourcePageOutcome, SourceReadError> {
+        // A direct page read may beat publication of Central's first list. A
+        // known session never waits, and the caller can abandon the read.
+        while let Some(mut published) = self.addresses.pending_address(&request.target) {
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => return Err(SourceReadError::Cancelled),
+                result = published.changed() => result.map_err(|_| unavailable())?,
+            }
+        }
         let session = self.addresses.resolve(&request.target)?;
         let query = page_query(&request).map_err(|_| unavailable())?;
         match self.pages.ask_page(session, query, &cancellation).await? {
