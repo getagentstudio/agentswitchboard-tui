@@ -19,7 +19,7 @@ pub(super) fn refused(selection: &crate::client_selection::ClientSelection) -> b
     selection.choices.state() == State::Unavailable(Reason::Refused)
 }
 
-pub(super) struct PictureStart {
+struct PictureStart {
     target: SessionRef,
     revision: Arc<()>,
     alias: String,
@@ -49,7 +49,7 @@ impl PictureStart {
                 .is_none_or(|(t, _)| t != &self.target)
     }
 
-    pub(super) fn verify(&self, screen: &Screen) -> Result<(), Response> {
+    fn verify(&self, screen: &Screen) -> Result<(), Response> {
         if !self.current(screen) {
             return Err(denied(words::DISCONNECTED));
         }
@@ -71,14 +71,65 @@ fn check_handoff(screen: &Screen, handoff: Option<&watch::Receiver<bool>>) -> Re
     Ok(())
 }
 
+// Hold cancellation until prepare_files takes the same lock to install the upload.
+pub(super) struct PictureWait<'a> {
+    owner: &'a SwitchboardTransport,
+    start: PictureStart,
+    cancel: watch::Receiver<bool>,
+    handoff: Option<watch::Receiver<bool>>,
+}
+
+impl PictureWait<'_> {
+    fn check(&self, screen: &Screen) -> Result<(), Response> {
+        self.start.verify(screen)?;
+        if *self.cancel.borrow() {
+            return Err(denied(UPLOAD_CANCELLED));
+        }
+        check_handoff(screen, self.handoff.as_ref())
+    }
+
+    pub(super) fn finish(&self, screen: &mut Screen) -> Result<(), Response> {
+        self.check(screen)?;
+        screen.selection.files.policy_wait = None;
+        Ok(())
+    }
+}
+
+impl Drop for PictureWait<'_> {
+    fn drop(&mut self) {
+        let mut screen = self.owner.lock();
+        let files = &mut screen.selection.files;
+        if files
+            .policy_wait
+            .take_if(|sender| self.cancel.same_channel(&sender.subscribe()))
+            .is_none()
+        {
+            return;
+        }
+        if let Some(ready) = &self.handoff {
+            files.draft.take_if(|d| d.restored.same_channel(ready));
+        }
+        // The foreground wait borrowed the pending chat's background retry.
+        // created_start_alias also checks the live link and archive/close status.
+        if self.start.current(&screen)
+            && self.start.needs_report(&screen)
+            && screen.selection.choices_retry.is_none()
+        {
+            let gate = screen.selection.choices_read.clone();
+            self.owner
+                .schedule_choices_retry(&mut screen, self.start.target.clone(), gate);
+        }
+    }
+}
+
 impl SwitchboardTransport {
     pub(super) async fn wait_for_picture_policy(
         &self,
         id: &str,
         pending: bool,
         handoff: Option<&watch::Receiver<bool>>,
-    ) -> Result<Option<PictureStart>, Response> {
-        let (start, mut gate) = {
+    ) -> Result<Option<PictureWait<'_>>, Response> {
+        let (mut wait, mut gate) = {
             let mut screen = self.lock();
             let Some(target) = screen.focused.as_ref().filter(|t| t.session_id == id) else {
                 return Ok(None);
@@ -86,6 +137,9 @@ impl SwitchboardTransport {
             let files = &screen.selection.files;
             if files.active.is_some() || (!pending && !files.returned.contains_key(target)) {
                 return Ok(None);
+            }
+            if files.policy_wait.is_some() {
+                return Err(denied("A prompt is already uploading."));
             }
             let Some(start) = PictureStart::capture(&screen, target) else {
                 return Ok(None);
@@ -97,7 +151,15 @@ impl SwitchboardTransport {
             if let Some(retry) = screen.selection.choices_retry.take() {
                 retry.abort();
             }
-            (start, screen.selection.choices_read.clone())
+            let (sender, cancel) = watch::channel(false);
+            screen.selection.files.policy_wait = Some(sender);
+            let wait = PictureWait {
+                owner: self,
+                start,
+                cancel,
+                handoff: handoff.cloned(),
+            };
+            (wait, screen.selection.choices_read.clone())
         };
 
         // SessionChoices counts the initial refusal. Only four more reads
@@ -108,10 +170,9 @@ impl SwitchboardTransport {
                 let changed = self.admission_changed.notified();
                 {
                     let screen = self.lock();
-                    start.verify(&screen)?;
-                    check_handoff(&screen, handoff)?;
-                    if !start.needs_report(&screen) {
-                        return Ok(Some(start));
+                    wait.check(&screen)?;
+                    if !wait.start.needs_report(&screen) {
+                        return Ok(Some(wait));
                     }
                     if self.clock.now().has_reached(deadline) {
                         break;
@@ -119,20 +180,22 @@ impl SwitchboardTransport {
                 }
                 tokio::select! {
                     biased;
+                    _ = wait.cancel.changed() => {},
                     () = self.clock.sleep_until(deadline) => {},
                     () = changed => {},
                 }
             }
-            let read = self.try_choices(start.target.clone(), true, gate, false);
+            let read = self.try_choices(wait.start.target.clone(), true, gate, false);
             tokio::pin!(read);
             let result = loop {
                 let changed = self.admission_changed.notified();
                 {
                     let screen = self.lock();
-                    start.verify(&screen)?;
-                    check_handoff(&screen, handoff)?;
+                    wait.check(&screen)?;
                 }
                 tokio::select! {
+                    biased;
+                    _ = wait.cancel.changed() => {},
                     reply = &mut read => break reply,
                     () = changed => {}
                 }
@@ -142,7 +205,7 @@ impl SwitchboardTransport {
             };
             gate = next;
         }
-        Ok(Some(start))
+        Ok(Some(wait))
     }
 }
 

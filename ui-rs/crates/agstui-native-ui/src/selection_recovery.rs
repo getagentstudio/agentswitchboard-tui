@@ -2,7 +2,7 @@
 use agstui_opencode_transport::SwitchboardTransport;
 use opencode_tui::{Route, Tui};
 use opentui::keymap::Disposer;
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 pub(super) fn restore_refused(
     tui: &Tui,
@@ -39,8 +39,12 @@ pub(super) use choice_commands::pick_agent;
 
 // Catalog delivery can interleave with a location change or arrive twice.
 // Every notification projects intent again. None can create a pick.
-pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> [Disposer; 2] {
-    let commands = choice_commands::install(tui, transport.clone());
+pub(super) fn keep_effort(
+    tui: &Tui,
+    transport: Arc<SwitchboardTransport>,
+    on_home_pick: Rc<dyn Fn()>,
+) -> [Disposer; 2] {
+    let commands = choice_commands::install(tui, transport.clone(), on_home_pick);
     let weak = tui.weak();
     let missing = std::cell::RefCell::new(None);
     let restoring = std::cell::Cell::new(false);

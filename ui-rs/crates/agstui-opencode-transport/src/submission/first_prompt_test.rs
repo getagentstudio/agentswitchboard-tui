@@ -590,3 +590,6 @@ async fn turn_end_keeps_the_initial_read_gate_until_the_reply() {
     assert_eq!(b.catalog_reads.load(Ordering::SeqCst), 2);
     assert!(t.lock().selection.current.is_some());
 }
+
+#[path = "picture_wait_test.rs"]
+mod picture_wait;

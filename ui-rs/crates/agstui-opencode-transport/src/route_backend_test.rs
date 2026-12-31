@@ -64,6 +64,7 @@ pub struct Backend {
     pub endpoint_id: Option<&'static str>,
     pub directory_reads: AtomicUsize,
     pub catalog_reads: AtomicUsize,
+    pub stall_catalog: AtomicBool,
     pub catalog_override:
         Mutex<Option<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>>,
     pub catalog:
@@ -467,6 +468,9 @@ impl GatewayBackendPort for Backend {
     ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
         Box::pin(async move {
             self.catalog_reads.fetch_add(1, Ordering::SeqCst);
+            if self.stall_catalog.load(Ordering::SeqCst) {
+                return std::future::pending().await;
+            }
             if let Some(reason) = self.capability_ending
                 && self.catalog_override.lock().unwrap().is_none()
             {

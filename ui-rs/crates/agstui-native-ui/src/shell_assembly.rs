@@ -430,10 +430,12 @@ fn run_with_adapter(
             );
             let _reopen = crate::reopen_chat::bind(&tui, transport.clone());
             let _slash_commands = crate::slash_commands::bind(&tui, transport.clone());
-            let _home_submit = crate::home_submit::install(&tui, transport.clone(), handle.clone());
+            let (_home_submit, on_home_pick) =
+                crate::home_submit::install(&tui, transport.clone(), handle.clone());
             let _home_pickers =
                 crate::catalog_loading::home_pickers(&tui, transport.clone(), handle.clone());
-            let _effort = crate::selection_recovery::keep_effort(&tui, transport.clone());
+            let _effort =
+                crate::selection_recovery::keep_effort(&tui, transport.clone(), on_home_pick);
             let _project = project_choice(&tui, transport.clone());
             let _route = desktop_actions::watch_session_route(
                 &tui,

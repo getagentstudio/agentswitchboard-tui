@@ -595,3 +595,6 @@ fn start_plan_prompt(first_report: FirstReport, picture: bool) {
         peer.reports
     );
 }
+
+#[path = "home/home_retry_test.rs"]
+mod home_retry;

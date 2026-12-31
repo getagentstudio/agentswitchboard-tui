@@ -280,8 +280,8 @@ impl SwitchboardTransport {
             .await?;
         let (mut batch, digest) = {
             let mut screen = self.lock();
-            if let Some(start) = &waited {
-                start.verify(&screen)?;
+            if let Some(wait) = &waited {
+                wait.finish(&mut screen)?;
             }
             // Keep cancellation available through the handoff. The same lock
             // protects removing the draft and installing the active upload.

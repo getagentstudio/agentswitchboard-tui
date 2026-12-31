@@ -10,7 +10,11 @@ use opencode_tui_ui::{
 use opentui::keymap::{Command, Disposer, Layer};
 use std::{rc::Rc, sync::Arc};
 
-pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
+pub(super) fn install(
+    ui: &Tui,
+    source: Arc<SwitchboardTransport>,
+    on_home_pick: Rc<dyn Fn()>,
+) -> Disposer {
     // The loading layer replays picker commands once the first catalog is ready.
     let mut layer = Layer::new();
     for name in [
@@ -25,6 +29,7 @@ pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
     ] {
         let weak = ui.weak();
         let source = source.clone();
+        let on_home_pick = on_home_pick.clone();
         let command = Command::new(name, move |_| {
             let Some(ui) = weak.upgrade() else {
                 return false;
@@ -66,9 +71,8 @@ pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
                                 );
                             }
                         });
-                        return false;
                     }
-                    modes(&ui, &source);
+                    modes(&ui, &source, on_home_pick.clone());
                 }
                 "model.list" => models(&ui, &source),
                 "variant.list" => efforts(&ui, &source),
@@ -164,7 +168,7 @@ pub(crate) fn pick_agent(ui: &Tui, source: &SwitchboardTransport, label: &str) {
     ui.local.set_agent(label);
 }
 
-fn modes(ui: &Tui, source: &Arc<SwitchboardTransport>) {
+fn modes(ui: &Tui, source: &Arc<SwitchboardTransport>, on_home_pick: Rc<dyn Fn()>) {
     let route = ui.route();
     let weak = ui.weak();
     let source = source.clone();
@@ -192,11 +196,17 @@ fn modes(ui: &Tui, source: &Arc<SwitchboardTransport>) {
             let weak = weak.clone();
             let source = source.clone();
             let route = route.clone();
+            let on_home_pick = on_home_pick.clone();
             props.on_select = Some(Rc::new(move |row| {
                 let Some(ui) = weak.upgrade() else { return };
                 if ui.route() == route
                     && ui.local.agents().iter().any(|a| a.id.as_str() == row.value)
                 {
+                    // set_agent notifies catalog listeners synchronously. Only a
+                    // confirmed pick supersedes the carry, even for the same row.
+                    if matches!(*route, Route::Home) {
+                        on_home_pick();
+                    }
                     pick_agent(&ui, &source, &row.value);
                 } else {
                     crate::toast_notices::show_error(&ui, "The choices changed. Choose again.");

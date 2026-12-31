@@ -136,13 +136,24 @@ impl SwitchboardTransport {
         self.notify_change();
     }
     pub(crate) async fn command(&self, id: &str, body: Option<&[u8]>) -> Reply {
+        // A cancelled wait may already have a replacement draft in this session.
+        let held = self
+            .lock()
+            .selection
+            .files
+            .draft
+            .as_ref()
+            .filter(|draft| draft.session == id)
+            .map(|draft| draft.restored.clone());
         let reply = self.send_command(id, body, None).await;
-        if reply.is_err() {
+        if reply.is_err()
+            && let Some(held) = held
+        {
             self.lock()
                 .selection
                 .files
                 .draft
-                .take_if(|draft| draft.session == id);
+                .take_if(|draft| draft.restored.same_channel(&held));
         }
         reply
     }
