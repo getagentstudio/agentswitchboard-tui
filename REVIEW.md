@@ -180,7 +180,7 @@ Every TypeScript change also requires `bun test`.
 - A claimed test or property cannot fail for the wrong behaviour, relies only
   on standalone witnesses for campaign reachability, or weakens an assertion.
 - Leaks a secret, private identifier, machine name or local path.
-- A required proof gate is missing, even when named as a gap, or a command/exit/count is unreported. Only the owner waives a run with the real programs.
+- A required proof gate is missing, even when named as a gap, or a command/exit/count is unreported. If that gate is a run of the real product, a real run in the [preview](https://github.com/agentswitchboard/agent-collaboration/blob/main/verification/preview/REVIEWER.md) or on staging that shows the same behaviour satisfies it, even if it is not the exact command named. Only if neither can be run, the Lead decides whether to merge without it and writes the reason in the proof report; without that reason the gate counts as missing. The staging run that [RELEASE.md](RELEASE.md) requires before a release stays required.
 
 **Non-blocking.** Record it; it can be fixed later: naming or readability
 improvements that leave behaviour unchanged, extra coverage beyond the claim,
