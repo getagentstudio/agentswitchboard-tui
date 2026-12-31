@@ -23,7 +23,7 @@ pub(super) fn workspace_label(id: &str, name: Option<&str>) -> String {
         })
 }
 
-async fn choose(cx: &Cx) -> Result<bool, String> {
+async fn choose(cx: &Cx, keep_current_folder: bool) -> Result<bool, String> {
     let mut choices = cx.fetch(Fetch::new("GET", PATH)).await?;
     let workspaces = choices
         .get("workspaces")
@@ -52,24 +52,33 @@ async fn choose(cx: &Cx) -> Result<bool, String> {
             .ok_or_else(|| "Choose a workspace.".to_owned())?
             .to_owned()
     };
-    let mut rows = choices
-        .get("folders")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f.as_str())
-        .map(|f| SelectOption::new(SanitizedText::sanitize(f).as_str(), f))
-        .collect::<Vec<_>>();
-    rows.push(SelectOption::new("Type a folder", ""));
-    let Some(mut folder) = cx.select(Select::ask("Folder", rows)).await else {
-        return Ok(false);
-    };
-    if folder.is_empty() {
-        let Some(path) = cx.prompt(Prompt::ask("Folder")).await else {
+    let current = choices
+        .get("current")
+        .and_then(|value| value.as_str())
+        .filter(|folder| keep_current_folder && !folder.is_empty());
+    let folder = if let Some(current) = current {
+        current.to_owned()
+    } else {
+        let mut rows = choices
+            .get("folders")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f.as_str())
+            .map(|f| SelectOption::new(SanitizedText::sanitize(f).as_str(), f))
+            .collect::<Vec<_>>();
+        rows.push(SelectOption::new("Type a folder", ""));
+        let Some(mut folder) = cx.select(Select::ask("Folder", rows)).await else {
             return Ok(false);
         };
-        folder = path;
-    }
+        if folder.is_empty() {
+            let Some(path) = cx.prompt(Prompt::ask("Folder")).await else {
+                return Ok(false);
+            };
+            folder = path;
+        }
+        folder
+    };
     let mut req = Fetch::new("POST", PATH);
     req.body = Some(
         [("workspace", workspace), ("folder", folder)]
@@ -87,7 +96,7 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             return Handled::Pass;
         }
         resume.spawn(host, |cx| async move {
-            match choose(&cx).await {
+            match choose(&cx, true).await {
                 Ok(true) => cx.with(|host| {
                     if matches!(host.route(), Route::Home) {
                         host.dispatch("switchboard.start.submit", None);
@@ -113,7 +122,7 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             }
             handle.state().begin_action();
             tasks.spawn(host, |cx| async move {
-                if let Err(message) = choose(&cx).await {
+                if let Err(message) = choose(&cx, false).await {
                     cx.with(|host| {
                         host.toast(Toast::new(
                             Variant::Error,
@@ -150,3 +159,7 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         }
     });
 }
+
+#[cfg(test)]
+#[path = "folder_dialog_test.rs"]
+mod tests;

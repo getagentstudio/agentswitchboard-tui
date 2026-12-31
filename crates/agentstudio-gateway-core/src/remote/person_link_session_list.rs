@@ -236,12 +236,16 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 }
             })
             .collect::<Vec<_>>();
+        let names = self
+            .client
+            .granted_workspace_names(&ids, refresh_deadline)
+            .await;
         let workspaces = ids
             .into_iter()
             .map(|(machine_id, workspace_id)| ListedWorkspace {
                 machine_id: Some(machine_id),
+                name: names.get(&workspace_id).cloned(),
                 workspace_id,
-                name: None,
             })
             .collect();
         Ok(SessionListReply {

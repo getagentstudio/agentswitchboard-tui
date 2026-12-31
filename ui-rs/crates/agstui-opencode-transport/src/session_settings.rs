@@ -174,7 +174,10 @@ impl SwitchboardTransport {
         if provider != program(caps.agent_program).0 {
             return None;
         }
-        let available = |id: &str| caps.models.iter().any(|m| m.id == id);
+        let available = |id: &str| {
+            caps.models.iter().any(|m| m.id == id)
+                || (current == Some(id) && !id.is_empty() && id != "default")
+        };
         let show = selection.model.display(current, available)?;
         (show != model && available(show)).then(|| show.to_owned())
     }

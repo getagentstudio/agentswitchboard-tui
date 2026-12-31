@@ -112,6 +112,21 @@ impl Lists {
             let variants = models_variant(&model.efforts);
             self.models.push(json!({"id":model.id,"modelID":model.id,"providerID":id,"name":model.name,"status":"active","enabled":true,"capabilities":{"tools":false,"input":["text"],"output":["text"]},"limit":{"context":0,"output":0},"variants":variants,"time":{"released":0},"cost":[]}));
         }
+        let current_model = current.model.as_deref().filter(|value| !value.is_empty());
+        if let Some(active) = current_model
+            && active != "default"
+            && !models.iter().any(|m| m.id == active)
+        {
+            // Versioned provider reports can be displayed without becoming picker choices.
+            let name = agstui_projection::SanitizedText::sanitize(active);
+            self.models.push(display_model(
+                id,
+                active,
+                name.as_str(),
+                current.effort.as_slice(),
+            ));
+        }
+        let model = current_model.or_else(|| models.first().map(|m| m.id.as_str()));
         let auto = AgentMode {
             requires_full_access_approval: false,
             id: "auto".into(),
@@ -132,14 +147,8 @@ impl Lists {
             .chain(modes)
             .chain(present.as_ref())
         {
-            let model = current
-                .model
-                .as_ref()
-                .filter(|m| models.iter().any(|offered| offered.id == **m))
-                .or_else(|| models.first().map(|m| &m.id));
             let label = agent_label(agent, modes, &mode.id);
-            self.agents
-                .push(primary_agent(&label, id, model.map(String::as_str), false));
+            self.agents.push(primary_agent(&label, id, model, false));
         }
     }
     // OpenCode resolves footer references in the model catalogue. Only the
@@ -189,16 +198,7 @@ impl Lists {
         {
             return;
         }
-        let mut model = crate::opencode_route_table::gateway_model();
-        if let Some(fields) = model.as_object_mut() {
-            fields.insert("id".into(), id.into());
-            fields.insert("modelID".into(), id.into());
-            fields.insert("providerID".into(), provider.into());
-            fields.insert("name".into(), name.into());
-            fields.insert("status".into(), "deprecated".into());
-            fields.insert("enabled".into(), false.into());
-            self.history.push(model);
-        }
+        self.history.push(display_model(provider, id, name, &[]));
     }
 
     pub(super) fn response(self, path: &str, directory: &str) -> Option<Response> {
@@ -221,6 +221,20 @@ impl Lists {
         ))
     }
 }
+fn display_model(provider: &str, id: &str, name: &str, efforts: &[String]) -> Value {
+    let mut model = crate::opencode_route_table::gateway_model();
+    if let Some(fields) = model.as_object_mut() {
+        fields.insert("id".into(), id.into());
+        fields.insert("modelID".into(), id.into());
+        fields.insert("providerID".into(), provider.into());
+        fields.insert("name".into(), name.into());
+        fields.insert("status".into(), "deprecated".into());
+        fields.insert("enabled".into(), false.into());
+        fields.insert("variants".into(), models_variant(efforts).into());
+    }
+    model
+}
+
 fn primary_agent(label: &str, provider: &str, model: Option<&str>, hidden: bool) -> Value {
     json!({
         "id":label,"name":label,"mode":"primary","hidden":hidden,

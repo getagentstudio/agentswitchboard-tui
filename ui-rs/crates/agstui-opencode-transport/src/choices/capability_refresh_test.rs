@@ -226,3 +226,47 @@ async fn home_options_keep_the_provider_and_warm_only_the_matching_program() {
         [ClientTool::SessionStartOptions { .. }]
     ));
 }
+
+#[tokio::test]
+async fn reported_version_is_display_only_and_survives_as_last_known() {
+    let mut backend = driver();
+    let caps = backend.catalog.as_mut().unwrap();
+    caps.current.model = Some("claude-haiku-5-5".into());
+    caps.current.effort = Some("high".into());
+    caps.models = serde_json::from_value(json!([
+        {"id":"default","name":"Default (recommended)","efforts":[]},
+        {"id":"haiku","name":"Haiku","efforts":["high"]}
+    ]))
+    .unwrap();
+    let (t, _) = setup_with_backend(backend);
+    open(&t).await;
+    let models = get(&t, "model").await;
+    let row = models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "claude-haiku-5-5")
+        .expect("missing version");
+    assert_eq!(row["name"], "claude-haiku-5-5");
+    assert_eq!(row["enabled"], false);
+    assert_eq!(row["status"], "deprecated");
+    assert_eq!(row["variants"], json!([{"id":"high"}]));
+    assert_eq!(
+        get(&t, "agent").await["data"][0]["model"]["id"],
+        "claude-haiku-5-5"
+    );
+    assert_eq!(
+        get(&t, "session/ses_demo").await["data"]["model"]["id"],
+        "claude-haiku-5-5"
+    );
+    assert_eq!(
+        t.composer_model("ses_demo", "claude", "Claude · Code", "default")
+            .as_deref(),
+        Some("claude-haiku-5-5")
+    );
+    let screen = t.lock();
+    assert_eq!(
+        screen.selection.last_known[screen.focused.as_ref().unwrap()],
+        "Last known · Code · claude-haiku-5-5"
+    );
+}

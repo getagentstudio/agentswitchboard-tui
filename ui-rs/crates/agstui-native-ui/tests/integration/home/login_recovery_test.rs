@@ -50,7 +50,7 @@ impl LinkClock for SignIn {
 
 struct Directory {
     state: Arc<SignIn>,
-    outage: bool,
+    startup: Startup,
 }
 
 impl relay_server::Script for Directory {
@@ -64,15 +64,18 @@ impl relay_server::Script for Directory {
             "session_list" => {
                 self.state.lists.fetch_add(1, SeqCst);
                 if !self.state.signed_in.load(SeqCst) {
-                    if self.outage {
-                        return None; // The relay's HTTP 502 response.
-                    }
+                    let message = match self.startup {
+                        Startup::HttpOutage => return None,
+                        Startup::LinkUp => "Central could not be reached",
+                        Startup::SignedOut => "login-required",
+                    };
                     return Some(
-                        json!({"mcpResult":"error","kind":"unavailable","message":"login-required"}),
+                        json!({"mcpResult":"error","kind":"unavailable","message":message}),
                     );
                 }
                 Some(
-                    json!({"sessions":[{"sessionId":SESSION,"machineId":"desktop",
+                    json!({"machines":[{"machineId":"desktop","thisMac":true,"endpoints":[endpoint],"reachable":true}],
+                    "sessions":[{"sessionId":SESSION,"machineId":"desktop",
                     "title":"Recovered chat","workspaceId":WORKSPACE,"endpoint":endpoint}]}),
                 )
             }
@@ -81,7 +84,7 @@ impl relay_server::Script for Directory {
                 assert_eq!(args["workspaceId"], WORKSPACE);
                 Some(
                     json!({"agents":[{"agentProgram":"antigravity","endpoint":endpoint,
-                    "modes":[{"id":"auto","name":"Auto"}],
+                    "modes":[{"id":"auto","name":"Auto"},{"id":"plan","name":"Plan"}],
                     "models":[{"id":"hydrogen","name":"Gemini Hydrogen","efforts":[]}],
                     "catalogue":"lastSeen"}],"folders":["/demo"],"foldersTruncated":false}),
                 )
@@ -91,7 +94,14 @@ impl relay_server::Script for Directory {
     }
 }
 
-fn exercise(outage: bool, mut step: impl FnMut(&Tui, &str, &SignIn) -> bool + 'static) {
+#[derive(Clone, Copy)]
+enum Startup {
+    SignedOut,
+    HttpOutage,
+    LinkUp,
+}
+
+fn exercise(startup: Startup, mut step: impl FnMut(&Tui, &str, &SignIn) -> bool + 'static) {
     crate::shell_schedule::one_worker!();
     let app = App::headless(HeadlessOptions {
         width: 120,
@@ -104,10 +114,16 @@ fn exercise(outage: bool, mut step: impl FnMut(&Tui, &str, &SignIn) -> bool + 's
     let state = Arc::new(SignIn::default());
     let mut peer = Directory {
         state: state.clone(),
-        outage,
+        startup,
     };
     let server = std::thread::spawn(move || {
-        relay_server::serve_requests(relay, Arc::default(), outage, None, Some(&mut peer));
+        relay_server::serve_requests(
+            relay,
+            Arc::default(),
+            matches!(startup, Startup::HttpOutage),
+            None,
+            Some(&mut peer),
+        );
     });
     let finished = Rc::new(Cell::new(false));
     let done = finished.clone();
@@ -119,7 +135,7 @@ fn exercise(outage: bool, mut step: impl FnMut(&Tui, &str, &SignIn) -> bool + 's
             ..Default::default()
         },
         state.clone(),
-        None,
+        matches!(startup, Startup::LinkUp).then(|| "/projects/launch".into()),
         |tui| {
             let window = tui.weak();
             let mut frames = 0;
@@ -157,7 +173,7 @@ fn press_key(app: &App, key: &'static str) {
 #[test]
 fn picker_retries_once_per_deadline_and_stops_after_login() {
     let mut phase = 0;
-    exercise(false, move |ui, screen, state| {
+    exercise(Startup::SignedOut, move |ui, screen, state| {
         let lists = state.lists.load(SeqCst);
         let timers = state.timers.load(SeqCst);
         match phase {
@@ -202,7 +218,7 @@ fn picker_retries_once_per_deadline_and_stops_after_login() {
 #[test]
 fn dismissed_picker_recovers_home_location_and_catalog() {
     let mut phase = 0;
-    exercise(false, move |ui, screen, state| {
+    exercise(Startup::SignedOut, move |ui, screen, state| {
         match phase {
             0 if screen.contains("Search sessions") => press_key(&ui.app, "escape"),
             1 if !ui.dialogs.is_open() => {
@@ -237,17 +253,17 @@ fn dismissed_picker_recovers_home_location_and_catalog() {
 }
 
 #[test]
-fn http_outage_waits_for_manual_retry() {
+fn http_outage_allows_manual_retry_before_the_deadline() {
     let mut phase = 0;
-    exercise(true, move |ui, screen, state| {
-        assert_eq!(state.timers.load(SeqCst), 0);
+    exercise(Startup::HttpOutage, move |ui, screen, state| {
+        assert_eq!(state.timers.load(SeqCst), 1);
         match phase {
             0 if screen.contains("Search sessions") => {
                 assert!(
                     screen.contains("Sessions unavailable · Press r to retry"),
                     "{screen}"
                 );
-                state.clock.advance(Duration::from_secs(30));
+                state.clock.advance(Duration::from_millis(2999));
             }
             1 => {
                 assert_eq!(state.lists.load(SeqCst), 1);
@@ -268,7 +284,7 @@ fn http_outage_waits_for_manual_retry() {
 #[test]
 fn phone_picker_keeps_the_whole_command_clickable_before_the_deadline() {
     let mut phase = 0;
-    exercise(false, move |ui, screen, state| {
+    exercise(Startup::SignedOut, move |ui, screen, state| {
         match phase {
             0 if screen.contains(SIGNED_OUT) => {
                 ui.app.defer(|cx| cx.app().resize(32, 24).unwrap());
@@ -293,3 +309,48 @@ fn phone_picker_keeps_the_whole_command_clickable_before_the_deadline() {
         false
     });
 }
+
+#[test]
+fn link_up_revives_the_picker_and_home_with_working_shift_tab() {
+    for manual in [false, true] {
+        let mut phase = 0;
+        exercise(Startup::LinkUp, move |ui, screen, state| {
+            match phase {
+                0 if screen.contains("Sessions unavailable") => {
+                    assert_eq!(state.timers.load(SeqCst), 1);
+                    state.signed_in.store(true, SeqCst);
+                    if manual {
+                        press_key(&ui.app, "r");
+                    } else {
+                        state.clock.advance(RETRY);
+                    }
+                }
+                1 if screen.contains("Recovered chat") => press_key(&ui.app, "escape"),
+                2 if !ui.dialogs.is_open()
+                    && ui.local.catalog_ready()
+                    && ui.local.current().is_some()
+                    && screen.contains("Antigravity · Auto · Default")
+                    && screen.contains("launch") =>
+                {
+                    assert_eq!(
+                        opencode_tui::features::location::active(ui).directory,
+                        "/projects/launch"
+                    );
+                    assert!(!screen.contains("~/."));
+                    press_key(&ui.app, "shift+tab");
+                }
+                3 if screen.contains("Antigravity · Plan · Default") => {
+                    assert_eq!(state.lists.load(SeqCst), 2);
+                    assert_eq!(state.timers.load(SeqCst), 1);
+                    return true;
+                }
+                _ => return false,
+            }
+            phase += 1;
+            false
+        });
+    }
+}
+
+#[path = "destination_choices_test.rs"]
+mod destination_choices;

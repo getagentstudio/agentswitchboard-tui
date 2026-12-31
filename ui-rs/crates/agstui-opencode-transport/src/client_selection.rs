@@ -253,7 +253,7 @@ pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
     let model = current
         .model
         .as_deref()
-        .filter(|id| caps.models.iter().any(|m| m.id == *id))
+        .filter(|id| !id.is_empty())
         .unwrap_or("default");
     (
         agent_label(

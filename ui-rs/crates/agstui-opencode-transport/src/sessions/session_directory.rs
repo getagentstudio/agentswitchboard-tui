@@ -2,20 +2,25 @@
 use super::{Reply, SwitchboardTransport};
 use crate::opencode_route_table::{json_response, refusal};
 use agstui_driving_core::{DriveEffect, DriveEvent, SessionListViewState, run_with_budget};
-use agstui_projection::{
-    AvailabilityEvent,
-    router_reason_words::{LOGIN_REQUIRED, request_reason},
-};
+use agstui_projection::{AvailabilityEvent, router_reason_words::request_reason};
 use serde_json::json;
 
-impl SwitchboardTransport {
-    pub fn session_list_needs_login(&self) -> bool {
-        matches!(self.lock().core.session_list(), SessionListViewState::Error { message, .. } if message == LOGIN_REQUIRED)
-    }
+enum DirectoryRead {
+    Initial,
+    Recovery,
+    Refresh,
+}
 
+impl SwitchboardTransport {
     pub(crate) async fn sessions(&self) -> Reply {
         let _refresh = self.session_navigation.lock().await;
-        let needs_login = self.session_list_needs_login();
+        let read = match self.lock().core.session_list() {
+            SessionListViewState::Idle => DirectoryRead::Initial,
+            SessionListViewState::Error { .. } | SessionListViewState::Loading { .. } => {
+                DirectoryRead::Recovery
+            }
+            SessionListViewState::Loaded { .. } => DirectoryRead::Refresh,
+        };
         let Some(DriveEffect::ListSessions {
             generation,
             arguments,
@@ -63,16 +68,9 @@ impl SwitchboardTransport {
             if *current != generation {
                 return Err(refusal(409, "superseded list"));
             }
-            if needs_login {
+            if !matches!(read, DirectoryRead::Refresh) {
                 state.selection.home = None;
-                if state
-                    .selection
-                    .home_notice
-                    .as_ref()
-                    .is_some_and(|notice| notice.0 == LOGIN_REQUIRED)
-                {
-                    state.selection.home_notice = None;
-                }
+                state.selection.home_notice = None;
             }
             if let Some((machines, workspaces)) = directory {
                 state.selection.machines = machines;
@@ -93,8 +91,18 @@ impl SwitchboardTransport {
                 json!({"data":rows,"cursor":{},"partial":partial}),
             ))
         });
-        // Invalidation reads the screen again, so release its lock first.
-        if needs_login && response.is_ok() {
+        // A pre-mount first read has no Home catalog. Keep its initial event stream
+        // free of unrelated catalog updates. A mounted shell binds on_change.
+        let invalidate = match read {
+            DirectoryRead::Initial => self
+                .on_change
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some(),
+            DirectoryRead::Recovery => true,
+            DirectoryRead::Refresh => false,
+        };
+        if invalidate && response.is_ok() {
             self.invalidate_lists();
         }
         response
