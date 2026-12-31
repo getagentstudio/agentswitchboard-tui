@@ -557,3 +557,39 @@ async fn slow_notice_budget_starts_when_requests_open_before_first_poll() {
     assert!(client.approvals_slow());
     assert_eq!(watch.calls(), 2);
 }
+
+#[tokio::test]
+async fn approval_retries_stop_after_five_and_show_visible_notice() {
+    let mut watch = Watch::new().await;
+    let failed = Some(SessionApprovalsReply::Unavailable {
+        reason: "offline".into(),
+    });
+    assert_eq!(watch.poll(0, failed.clone()), 1);
+    for ms in [1000, 2000, 4000, 8000, 15000] {
+        assert_eq!(watch.poll(ms, failed.clone()), 1, "retry after {ms}");
+    }
+    assert_eq!(watch.poll(900_000, failed), 0);
+    assert_eq!(watch.calls(), 6);
+    let target = watch.client.lock().focused.clone().unwrap();
+    let notice = watch
+        .client
+        .lock()
+        .core
+        .approvals(&target)
+        .unwrap()
+        .retry_notice()
+        .unwrap();
+    assert!(notice.contains("approvals") && notice.contains("since") && notice.contains("/"));
+    watch.hint();
+    assert_eq!(watch.poll(0, Some(ready(&[2]))), 1);
+    watch.visible(&[2]);
+    assert!(
+        !watch
+            .client
+            .lock()
+            .core
+            .approvals(&target)
+            .unwrap()
+            .retries_exhausted()
+    );
+}

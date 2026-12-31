@@ -5,14 +5,48 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::session::gateway_scope::SessionEndpointResolver;
+use crate::session::session_source::SessionSourceError;
 use agentstudio_gateway_contract::session_contract::SessionRef;
+use agentstudio_gateway_contract::session_list_wire::ListedSession;
 use agentstudio_link_wire::SessionRef as LinkSessionRef;
 use agentstudio_link_wire::wire_messages::MAX_SESSION_ID_BYTES;
+use approval_request_protocol::CentralSessionId;
 use central_link_protocol::person_link_rpc::PersonSessionSummary;
 use workspace_ids::MachineId;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DirectoryLoadState {
+    Loading,
+    Partial,
+    #[default]
+    Complete,
+    Stale,
+    Failed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AddressLookup {
+    Known(LinkSessionRef),
+    DirectoryLoading,
+    Denied,
+}
+
+#[derive(Debug, Default)]
+struct Directory {
+    sessions: HashMap<SessionRef, AddressedSession>,
+    rows: Vec<ListedSession>,
+    state: DirectoryLoadState,
+    removed: HashSet<SessionRef>,
+    // Confirmed local mutations that raced the outstanding Central walk.
+    changed: HashSet<SessionRef>,
+}
+
 /// Which session on the link a gateway target is.
 pub trait LinkSessionAddresses: Send + Sync {
+    fn resolve(&self, target: &SessionRef) -> Result<LinkSessionRef, SessionSourceError> {
+        self.link_session(target).ok_or(SessionSourceError::Denied)
+    }
+    fn record_ending(&self, _parent: &SessionRef, _ending: &serde_json::Value, _now_ms: u64) {}
     /// The session on the link, or `None` when this gateway may not read `target`.
     fn link_session(&self, target: &SessionRef) -> Option<LinkSessionRef>;
     /// Every session this gateway may read: its target and its session on the link.
@@ -53,7 +87,7 @@ impl LinkSessionAddresses for FixedLinkSessions {
 /// it, and the link source, which reads it.
 #[derive(Clone, Debug, Default)]
 pub struct ReplaceableLinkSessions {
-    sessions: Arc<RwLock<HashMap<SessionRef, AddressedSession>>>,
+    directory: Arc<RwLock<Directory>>,
 }
 
 /// One readable session and the machine whose link carries it.
@@ -62,23 +96,27 @@ struct AddressedSession {
     /// Absent for a session the config named, until Central lists it.
     machine_id: Option<MachineId>,
     link: LinkSessionRef,
+    central_session_id: Option<CentralSessionId>,
 }
 
 impl ReplaceableLinkSessions {
     /// A table starting from `seed` (the config's sessions, if it names any).
     pub fn new(seed: impl IntoIterator<Item = (SessionRef, LinkSessionRef)>) -> Self {
         Self {
-            sessions: Arc::new(RwLock::new(
-                seed.into_iter()
+            directory: Arc::new(RwLock::new(Directory {
+                sessions: seed
+                    .into_iter()
                     .map(|(target, link)| {
                         let addressed = AddressedSession {
                             machine_id: None,
+                            central_session_id: None,
                             link,
                         };
                         (target, addressed)
                     })
                     .collect(),
-            )),
+                ..Directory::default()
+            })),
         }
     }
 
@@ -88,8 +126,11 @@ impl ReplaceableLinkSessions {
         &self,
         target: &SessionRef,
     ) -> Option<(MachineId, LinkSessionRef)> {
-        let sessions = self.sessions.read().unwrap_or_else(PoisonError::into_inner);
-        let addressed = sessions.get(target)?;
+        let sessions = self
+            .directory
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let addressed = sessions.sessions.get(target)?;
         Some((addressed.machine_id.clone()?, addressed.link.clone()))
     }
 
@@ -104,7 +145,13 @@ impl ReplaceableLinkSessions {
         summaries: &[PersonSessionSummary],
         complete: bool,
     ) {
-        self.replace_from_machines(routes, |machine| machine == machine_id, summaries, complete);
+        self.replace_from_machines(
+            routes,
+            |machine| machine == machine_id,
+            summaries,
+            complete,
+            None,
+        );
     }
 
     /// As `replace_from_summaries`, for every machine `routes` serves. A partial list leaves
@@ -120,15 +167,17 @@ impl ReplaceableLinkSessions {
             |machine| routes.serves_machine(machine),
             summaries,
             complete,
+            None,
         );
     }
 
-    fn replace_from_machines(
+    pub(super) fn replace_from_machines(
         &self,
         routes: &dyn SessionEndpointResolver,
         serves: impl Fn(&MachineId) -> bool,
         summaries: &[PersonSessionSummary],
         complete: bool,
+        rows: Option<Vec<ListedSession>>,
     ) {
         let served: Vec<_> = summaries
             .iter()
@@ -146,6 +195,7 @@ impl ReplaceableLinkSessions {
                     },
                     AddressedSession {
                         machine_id: Some(machine_id.clone()),
+                        central_session_id: Some(summary.central_session_id.clone()),
                         link: LinkSessionRef {
                             session_id,
                             history: summary.attachment_generation.get(),
@@ -156,23 +206,51 @@ impl ReplaceableLinkSessions {
             .filter(|(target, addressed)| {
                 target.is_valid() && addressed.link.session_id.len() <= MAX_SESSION_ID_BYTES
             });
-        let mut sessions = self
-            .sessions
+        let listed: HashMap<_, _> = listed.collect();
+        let mut directory = self
+            .directory
             .write()
             .unwrap_or_else(PoisonError::into_inner);
+        let Directory {
+            sessions,
+            changed,
+            removed,
+            state,
+            ..
+        } = &mut *directory;
+        let seen: HashSet<_> = served
+            .iter()
+            .map(|summary| {
+                let address = &summary.read_address;
+                (&address.machine_id, address.session_id.as_str())
+            })
+            .collect();
+        for (target, address) in sessions.iter() {
+            let named = address
+                .machine_id
+                .as_ref()
+                .is_some_and(|machine| seen.contains(&(machine, target.session_id.as_str())));
+            if (complete || named) && !listed.contains_key(target) && !changed.contains(target) {
+                removed.insert(target.clone());
+            }
+        }
+        removed.retain(|target| !listed.contains_key(target));
+        let listed = listed
+            .into_iter()
+            .filter(|(target, _)| !changed.contains(target));
         if complete {
-            *sessions = listed.collect();
+            sessions.retain(|target, _| changed.contains(target));
+            sessions.extend(listed);
+
+            *state = DirectoryLoadState::Complete;
         } else {
             // A named session can lose its route (for example when detached).
             // Only unseen sessions retain their previous attachment.
-            let seen: HashSet<_> = served
-                .iter()
-                .map(|summary| {
-                    let address = &summary.read_address;
-                    (&address.machine_id, address.session_id.as_str())
-                })
-                .collect();
+
             sessions.retain(|target, addressed| {
+                if changed.contains(target) {
+                    return true;
+                }
                 let session_id = target.session_id.as_str();
                 match &addressed.machine_id {
                     Some(machine_id) => !seen.contains(&(machine_id, session_id)),
@@ -181,22 +259,255 @@ impl ReplaceableLinkSessions {
             });
             sessions.extend(listed);
         }
+        // Publish both halves under one lock. A complete directory must never
+        // expose the previous rows alongside a newly authorized address table.
+        if let Some(rows) = rows {
+            directory.publish_rows(rows, complete);
+        }
+    }
+}
+
+impl ReplaceableLinkSessions {
+    pub fn lookup_state(&self, target: &SessionRef) -> AddressLookup {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(row) = directory.sessions.get(target) {
+            AddressLookup::Known(row.link.clone())
+        } else if directory.state == DirectoryLoadState::Complete
+            || directory.removed.contains(target)
+        {
+            AddressLookup::Denied
+        } else {
+            AddressLookup::DirectoryLoading
+        }
+    }
+
+    pub fn central_session_id(&self, target: &SessionRef) -> Option<CentralSessionId> {
+        self.directory
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sessions
+            .get(target)?
+            .central_session_id
+            .clone()
+    }
+
+    pub fn upsert_created(
+        &self,
+        target: SessionRef,
+        machine_id: MachineId,
+        central_session_id: Option<CentralSessionId>,
+    ) {
+        self.record_created(target, machine_id, central_session_id, None, None);
+    }
+
+    pub(crate) fn record_created(
+        &self,
+        target: SessionRef,
+        machine_id: MachineId,
+        central_session_id: Option<CentralSessionId>,
+        workspace_id: Option<String>,
+        now_ms: Option<u64>,
+    ) {
+        if !target.is_valid() || target.session_id.len() > MAX_SESSION_ID_BYTES {
+            return;
+        }
+        let mut directory = self
+            .directory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        directory.insert_created(target, machine_id, central_session_id, workspace_id, now_ms);
+    }
+
+    pub(super) fn start_loading(&self) {
+        self.directory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .state = DirectoryLoadState::Loading;
+    }
+    pub(super) fn begin_walk(&self) {
+        self.directory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .changed
+            .clear();
+    }
+    pub(super) fn fail_walk(&self) {
+        let mut directory = self
+            .directory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        directory.state = if directory.rows.is_empty() {
+            DirectoryLoadState::Failed
+        } else {
+            DirectoryLoadState::Stale
+        };
+    }
+    pub(super) fn load_state(&self) -> DirectoryLoadState {
+        self.directory
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .state
+    }
+    pub(super) fn cached(&self) -> (Vec<ListedSession>, DirectoryLoadState) {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        (directory.rows.clone(), directory.state)
+    }
+}
+
+impl Directory {
+    fn publish_rows(&mut self, mut rows: Vec<ListedSession>, complete: bool) {
+        let protected: HashSet<_> = self
+            .changed
+            .iter()
+            .filter_map(|target| {
+                let machine = self.sessions.get(target)?.machine_id.as_ref()?;
+                Some((machine.to_string(), target.session_id.clone()))
+            })
+            .collect();
+        let changed = |row: &ListedSession| {
+            protected.contains(&(row.machine_id.clone(), row.session_id.clone()))
+        };
+        rows.retain(|row| !changed(row));
+        let mut seen: HashSet<_> = rows
+            .iter()
+            .map(|r| (r.machine_id.clone(), r.session_id.clone()))
+            .collect();
+        for row in &self.rows {
+            if (!complete || changed(row))
+                && seen.insert((row.machine_id.clone(), row.session_id.clone()))
+            {
+                rows.push(row.clone());
+            }
+        }
+        self.rows = rows;
+        self.state = if complete {
+            DirectoryLoadState::Complete
+        } else {
+            DirectoryLoadState::Partial
+        };
+    }
+    fn insert_created(
+        &mut self,
+        target: SessionRef,
+        machine: MachineId,
+        central_session_id: Option<CentralSessionId>,
+        workspace_id: Option<String>,
+        registered_at_ms: Option<u64>,
+    ) {
+        let machine_id = machine.to_string();
+        self.changed.insert(target.clone());
+        self.removed.remove(&target);
+        let address = self
+            .sessions
+            .entry(target.clone())
+            .or_insert_with(|| AddressedSession {
+                machine_id: Some(machine),
+                central_session_id: None,
+                link: LinkSessionRef {
+                    session_id: target.session_id.clone(),
+                    history: 1,
+                },
+            });
+        if central_session_id.is_some() {
+            address.central_session_id = central_session_id;
+        }
+        if !self
+            .rows
+            .iter()
+            .any(|r| r.machine_id == machine_id && r.session_id == target.session_id)
+        {
+            self.rows.insert(
+                0,
+                ListedSession {
+                    machine_id,
+                    session_id: target.session_id,
+                    endpoint: Some(target.endpoint),
+                    workspace_id,
+                    registered_at_ms,
+                    session_state: Some("active".into()),
+                    title: String::new(),
+                    machine_label: None,
+                },
+            );
+        }
     }
 }
 
 impl LinkSessionAddresses for ReplaceableLinkSessions {
+    fn resolve(&self, target: &SessionRef) -> Result<LinkSessionRef, SessionSourceError> {
+        match self.lookup_state(target) {
+            AddressLookup::Known(link) => Ok(link),
+            AddressLookup::DirectoryLoading => Err(SessionSourceError::Unavailable),
+            AddressLookup::Denied => Err(SessionSourceError::Denied),
+        }
+    }
+    fn record_ending(&self, parent: &SessionRef, ending: &serde_json::Value, now_ms: u64) {
+        let mut directory = self
+            .directory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(machine) = directory
+            .sessions
+            .get(parent)
+            .and_then(|a| a.machine_id.clone())
+        else {
+            return;
+        };
+        let row = directory.rows.iter_mut().find(|r| {
+            r.session_id == parent.session_id && r.endpoint.as_ref() == Some(&parent.endpoint)
+        });
+        match ending.get("kind").and_then(serde_json::Value::as_str) {
+            Some("archived") => {
+                if let Some(row) = row {
+                    row.session_state = Some("ended".into());
+                    directory.changed.insert(parent.clone());
+                }
+            }
+            Some("forked") => {
+                let workspace = row.and_then(|r| r.workspace_id.clone());
+                let Some(id) = ending
+                    .pointer("/child/sessionId")
+                    .and_then(serde_json::Value::as_str)
+                else {
+                    return;
+                };
+                let target = SessionRef {
+                    endpoint: parent.endpoint.clone(),
+                    session_id: id.into(),
+                };
+                if !target.is_valid() || target == *parent || id.len() > MAX_SESSION_ID_BYTES {
+                    return;
+                }
+                let central = ending
+                    .pointer("/child/centralSessionId")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|id| id.parse().ok());
+                directory.insert_created(target, machine, central, workspace, Some(now_ms));
+            }
+            _ => {}
+        }
+    }
+
     fn link_session(&self, target: &SessionRef) -> Option<LinkSessionRef> {
-        self.sessions
+        self.directory
             .read()
             .unwrap_or_else(PoisonError::into_inner)
+            .sessions
             .get(target)
             .map(|addressed| addressed.link.clone())
     }
 
     fn readable_sessions(&self) -> Vec<(SessionRef, LinkSessionRef)> {
-        self.sessions
+        self.directory
             .read()
             .unwrap_or_else(PoisonError::into_inner)
+            .sessions
             .iter()
             .map(|(target, addressed)| (target.clone(), addressed.link.clone()))
             .collect()

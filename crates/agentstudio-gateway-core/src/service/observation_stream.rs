@@ -468,6 +468,33 @@ fn protocol_error_frame(code: &str, message: &str) -> Option<ObservationFrame> {
     )
 }
 
+// Keep individual SSE frames below the existing bound, including JSON escaping.
+// The client publishes only after receiving and validating the complete page.
+pub(super) fn recovery_frames(
+    page: &agentstudio_gateway_contract::session_read_wire::ReadPageReply,
+) -> Option<Vec<ObservationFrame>> {
+    let encoded = serde_json::to_string(page).ok()?;
+    if encoded.len() > agentstudio_gateway_contract::local_gateway_wire::RESPONSE_BYTES {
+        return None;
+    }
+    let mut remaining = encoded.as_str();
+    let mut frames = Vec::new();
+    while !remaining.is_empty() {
+        let end = remaining.floor_char_boundary(MAX_ITEM_FRAME_BYTES / 6 - 1);
+        let (part, rest) = remaining.split_at(end);
+        frames.push(encode_frame(
+            if rest.is_empty() {
+                "recoveryEnd"
+            } else {
+                "recoveryPart"
+            },
+            &part,
+        )?);
+        remaining = rest;
+    }
+    Some(frames)
+}
+
 fn encode_frame<T: Serialize>(event: &'static str, value: &T) -> Option<ObservationFrame> {
     let string = serde_json::to_string(value).ok()?;
     if string.len() > MAX_ITEM_FRAME_BYTES {

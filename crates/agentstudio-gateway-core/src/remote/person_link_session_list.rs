@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use crate::session::gateway_scope::SessionEndpointResolver;
 use agentstudio_gateway_contract::session_list_wire::{
-    ListedSession, SessionListReply, TitleFilter,
+    DirectoryRead, ListedSession, SessionListReply, TitleFilter,
 };
 use fleet_identity_protocol::SessionTitle;
 use futures_util::future::BoxFuture;
@@ -58,6 +58,8 @@ pub struct PersonLinkSessionList<T: CentralEndpointTarget = PersonLinkUrl> {
     listed_machines: ListedMachines,
     local: bool,
     clock: Arc<dyn LinkClock>,
+    walk: tokio::sync::Mutex<()>,
+    initial: tokio::sync::OnceCell<Result<(), CentralListError>>,
 }
 
 /// Which machines' sessions the list keeps. Any other machine's are dropped unread.
@@ -107,7 +109,10 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         machine_id: workspace_ids::MachineId,
         clock: Arc<dyn LinkClock>,
     ) -> Self {
+        addresses.start_loading();
         Self {
+            initial: Default::default(),
+            walk: Default::default(),
             client,
             addresses,
             routes: Box::new(routes),
@@ -151,6 +156,39 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         &self,
         filter: Option<&TitleFilter>,
     ) -> Result<SessionListReply, CentralListError> {
+        self.walk_pages(filter, false).await
+    }
+
+    pub async fn initial_refresh(&self) -> Result<(), CentralListError> {
+        self.initial
+            .get_or_init(|| async { self.refresh(None).await.map(|_| ()) })
+            .await
+            .clone()
+    }
+
+    pub async fn refresh_catchup_page(&self) -> Result<SessionListReply, CentralListError> {
+        self.walk_pages(None, true).await
+    }
+
+    async fn walk_pages(
+        &self,
+        filter: Option<&TitleFilter>,
+        catchup: bool,
+    ) -> Result<SessionListReply, CentralListError> {
+        let _walk = self.walk.lock().await;
+        self.addresses.begin_walk();
+        let result = self.fetch_pages(filter, catchup).await;
+        if result.is_err() && filter.is_none() {
+            self.addresses.fail_walk();
+        }
+        result
+    }
+
+    async fn fetch_pages(
+        &self,
+        filter: Option<&TitleFilter>,
+        catchup: bool,
+    ) -> Result<SessionListReply, CentralListError> {
         let refresh_deadline = self.clock.now().after(SESSION_LIST_REFRESH_BUDGET);
         let title_contains = filter
             .map(|filter| SessionTitle::try_from(filter.as_str().to_owned()))
@@ -162,7 +200,8 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         let mut seen_cursors = Vec::new();
         let mut cursor = None;
         let mut reached_end = false;
-        for page_index in 0..MAX_SESSION_PAGES {
+        let page_limit = if catchup { 1 } else { MAX_SESSION_PAGES };
+        for page_index in 0..page_limit {
             let page_result = tokio::select! {
                 biased;
                 () = self.clock.sleep_until(refresh_deadline) => {
@@ -199,20 +238,55 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             seen_cursors.push(next.clone());
             cursor = Some(next);
         }
-        let complete = unfiltered && reached_end;
-        match self.listed_machines {
-            ListedMachines::Own => self.addresses.replace_from_summaries(
+        let complete = unfiltered && reached_end && !catchup;
+        let rows: Vec<_> = collected
+            .iter()
+            .map(|summary| {
+                let mut row = Self::listed_session(self.routes.as_ref(), &self.machine_id, summary);
+                if !self.local {
+                    row.machine_label = None;
+                }
+                row
+            })
+            .collect();
+        if unfiltered {
+            self.addresses.replace_from_machines(
                 self.routes.as_ref(),
-                &self.machine_id,
+                |machine| self.keeps_machine(machine),
                 &collected,
                 complete,
-            ),
-            ListedMachines::Routed => self.addresses.replace_from_routed_machines(
+                Some(rows),
+            );
+            self.cached_reply(refresh_deadline).await
+        } else {
+            self.addresses.replace_from_machines(
                 self.routes.as_ref(),
+                |machine| self.keeps_machine(machine),
                 &collected,
-                complete,
-            ),
+                false,
+                None,
+            );
+            Ok(self.with_grants(rows, !reached_end, refresh_deadline).await)
         }
+    }
+
+    async fn cached_reply(
+        &self,
+        deadline: agentstudio_link_core::LinkInstant,
+    ) -> Result<SessionListReply, CentralListError> {
+        use super::link_session_addresses::DirectoryLoadState;
+        let (sessions, state) = self.addresses.cached();
+        Ok(self
+            .with_grants(sessions, state != DirectoryLoadState::Complete, deadline)
+            .await)
+    }
+
+    async fn with_grants(
+        &self,
+        sessions: Vec<ListedSession>,
+        partial: bool,
+        refresh_deadline: agentstudio_link_core::LinkInstant,
+    ) -> SessionListReply {
         use agentstudio_gateway_contract::session_list_wire::{ListedMachine, ListedWorkspace};
         let mut ids = std::collections::BTreeSet::new();
         let machines = self
@@ -248,27 +322,45 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 workspace_id,
             })
             .collect();
-        Ok(SessionListReply {
+        SessionListReply {
             workspaces: (!machines.is_empty()).then_some(workspaces),
             machines: (!machines.is_empty()).then_some(machines),
             workspace_filter_applied: None,
-            partial: !reached_end,
-            sessions: collected
-                .iter()
-                .map(|summary| {
-                    let mut row =
-                        Self::listed_session(self.routes.as_ref(), &self.machine_id, summary);
-                    if !self.local {
-                        row.machine_label = None;
-                    }
-                    row
-                })
-                .collect(),
-        })
+            partial,
+            sessions,
+        }
     }
 }
 
 impl<T: CentralEndpointTarget> CentralSessionListSource for PersonLinkSessionList<T> {
+    fn directory(
+        &self,
+        mode: DirectoryRead,
+        cancellation: CancellationToken,
+    ) -> BoxFuture<'_, Result<SessionListReply, CentralListError>> {
+        Box::pin(async move {
+            let read = async {
+                match mode {
+                    DirectoryRead::Membership => self.refresh(None).await,
+                    DirectoryRead::Catchup => self.refresh_catchup_page().await,
+                    DirectoryRead::AwaitInitial | DirectoryRead::Cached => {
+                        if mode == DirectoryRead::AwaitInitial && self.initial.get().is_none() {
+                            self.initial_refresh().await?;
+                        }
+                        if let Some(Err(error)) = self.initial.get()
+                            && self.addresses.load_state()
+                                == super::link_session_addresses::DirectoryLoadState::Failed
+                        {
+                            return Err(error.clone());
+                        }
+                        self.cached_reply(self.clock.now()).await
+                    }
+                }
+            };
+            tokio::select! {biased; ()=cancellation.cancelled()=>Err(CentralListError::Cancelled), result=read=>result}
+        })
+    }
+
     fn list<'call>(
         &'call self,
         filter: Option<&'call TitleFilter>,

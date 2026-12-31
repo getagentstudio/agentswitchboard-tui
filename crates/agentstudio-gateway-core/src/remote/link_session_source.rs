@@ -329,34 +329,7 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
         target: SessionRef,
         cancel: CancellationToken,
     ) -> agentstudio_gateway_contract::session_activity::Activity {
-        use agentstudio_gateway_contract::session_activity::Activity;
-        use agentstudio_link_wire::{RouterCallArguments, RouterReadTool};
-        if self.version.0 != 2 {
-            return Activity::Unknown;
-        }
-        let Some(session) = self.addresses.link_session(&target) else {
-            return Activity::Unknown;
-        };
-        let Some(arguments) = RouterCallArguments::new(br#"{"activity":true}"#.to_vec()) else {
-            return Activity::Unknown;
-        };
-        let query = PageQuery::RouterCall {
-            tool: RouterReadTool::WaitingApprovals,
-            arguments,
-        };
-        let Ok(PageAnswer::Published(page)) = self.pages.ask_page(session, query, &cancel).await
-        else {
-            return Activity::Unknown;
-        };
-        match page.end {
-            PageEnd::Answered {
-                item_count: 0,
-                reply,
-            } if page.items.is_empty() => {
-                serde_json::from_slice(reply.as_bytes()).unwrap_or(Activity::Unknown)
-            }
-            _ => Activity::Unknown,
-        }
+        self.read_local_activity(target, cancel).await
     }
     fn reachable(
         &self,
@@ -380,10 +353,7 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
         &self,
         request: InspectArguments,
     ) -> Result<InspectResult, SessionSourceError> {
-        let session = self
-            .addresses
-            .link_session(&request.target)
-            .ok_or(SessionSourceError::Denied)?;
+        let session = self.addresses.resolve(&request.target)?;
         let answer = self
             .pages
             .ask_page(session, inspect_query()?, &CancellationToken::new())
@@ -401,10 +371,15 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
         request: ObserveArguments,
         cancellation: CancellationToken,
     ) -> Result<ObservationStream, SessionSourceError> {
-        let session = self
-            .addresses
-            .link_session(&request.target)
-            .ok_or(SessionSourceError::Denied)?;
+        self.observe_with_page(request, cancellation, None).await
+    }
+    async fn observe_with_page(
+        &self,
+        request: ObserveArguments,
+        cancellation: CancellationToken,
+        baseline: Option<&mut Option<crate::session::session_source::SourcePage>>,
+    ) -> Result<ObservationStream, SessionSourceError> {
+        let session = self.addresses.resolve(&request.target)?;
         let newest = SourcePageRequest {
             target: request.target.clone(),
             selector: SourcePageSelector::Newest,
@@ -417,6 +392,9 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
             .newest(session.clone(), &newest, &cancellation, &mut queue)
             .await
             .map_err(source_error)?;
+        if baseline.is_some() && !matches!(outcome, SourcePageOutcome::Page(_)) {
+            return Err(SessionSourceError::Unavailable);
+        }
         let mut cursor = ObservationCursor::new(session.history);
         let page = match outcome {
             SourcePageOutcome::Page(page) => page,
@@ -431,7 +409,13 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
             SourcePageOutcome::HitExpired => return Err(SessionSourceError::Unavailable),
         };
         let after = EventNumber(page.as_of.event().0);
-        let mut history = history_observations(page.items, queue.open_turn_id, &mut cursor);
+        let items = if let Some(slot) = baseline {
+            *slot = Some(page);
+            Vec::new()
+        } else {
+            page.items
+        };
+        let mut history = history_observations(items, queue.open_turn_id, &mut cursor);
         if !queue.entries.is_empty() || queue.unreadable.is_some() {
             history.push(cursor.live(super::link_follow_observations::queue_event(
                 queue.entries,
@@ -483,10 +467,7 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
         request: SourcePageRequest,
         cancellation: CancellationToken,
     ) -> Result<SourcePageOutcome, SourceReadError> {
-        let session = self
-            .addresses
-            .link_session(&request.target)
-            .ok_or(SessionSourceError::Denied)?;
+        let session = self.addresses.resolve(&request.target)?;
         let query = page_query(&request).map_err(|_| unavailable())?;
         match self.pages.ask_page(session, query, &cancellation).await? {
             PageAnswer::Published(page) => page_outcome(page),
@@ -502,7 +483,18 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
     }
 
     async fn drive(&self, call: DrivingCall) -> Result<SessionCommandResult, SessionSourceError> {
-        self.drive_on_link(call).await
+        let parent = call.target().clone();
+        let result = self.drive_on_link(call).await?;
+        if matches!(
+            result.outcome,
+            agentstudio_gateway_contract::session_command_wire::SessionCommandOutcome::OnRecord { .. }
+        ) && let Some(ending) = result.router_reply.as_ref().and_then(|r| r.get("ending"))
+            && let Some(owner) = self.driving.get()
+        {
+            self.addresses
+                .record_ending(&parent, ending, owner.clock().now_unix_ms());
+        }
+        Ok(result)
     }
 
     /// Takes the screen's switch when it is newer than the newest one taken, and tells the
@@ -513,10 +505,7 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
         target: SessionRef,
         switch_number: u64,
     ) -> Result<SessionFocusResult, SessionSourceError> {
-        let session = self
-            .addresses
-            .link_session(&target)
-            .ok_or(SessionSourceError::Denied)?;
+        let session = self.addresses.resolve(&target)?;
         let mut current = lock(&self.pages.current_focus);
         let current_switch_number = current.as_ref().map_or(0, |focus| focus.switch_number.0);
         if switch_number <= current_switch_number {

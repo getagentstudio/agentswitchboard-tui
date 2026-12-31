@@ -458,6 +458,7 @@ fn unreadable_list_warns_in_the_requests_slot_until_recovery_unless_disconnected
         session.approvals.as_mut().unwrap().state = state;
     };
     let failed = |reason: &str| ApprovalListState::Unavailable {
+        approvals_unreadable_since_ms: None,
         generation: 1,
         reason: reason.into(),
     };

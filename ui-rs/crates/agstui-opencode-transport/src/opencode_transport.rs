@@ -81,7 +81,8 @@ pub struct SwitchboardTransport {
     pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
     pub(crate) approval_refresh: Arc<tokio::sync::Mutex<()>>,
     pub(crate) start_lock: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) session_navigation: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) list_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) focus_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) focus_changed: Arc<Notify>,
     pub(crate) admission_changed: Arc<Notify>,
     initial_workspace_filter: Option<String>,
@@ -130,7 +131,8 @@ impl SwitchboardTransport {
             follow: Arc::default(),
             approval_refresh: Arc::default(),
             start_lock: Arc::default(),
-            session_navigation: Arc::default(),
+            list_refresh_lock: Arc::default(),
+            focus_lock: Arc::default(),
             focus_changed: Arc::default(),
             admission_changed: Arc::default(),
             initial_workspace_filter: None,
@@ -184,9 +186,7 @@ impl SwitchboardTransport {
         id: &str,
         navigation: FocusNavigation,
     ) -> bool {
-        // A tab mount can refresh the list while requesting focus. Resolve
-        // the target only after the refresh has settled, never from stale data.
-        let _request = self.session_navigation.lock().await;
+        let _request = self.focus_lock.lock().await;
         self.focus(id, &navigation).await.is_ok()
     }
 
@@ -378,7 +378,7 @@ impl SwitchboardTransport {
         let id = resolved.as_str();
         self.wait_for_focus(id).await;
         // Only a list refresh makes the catalog unreadable. Don't queue unrelated
-        // metadata behind a foreground focus RPC that also uses session_navigation.
+        // metadata behind a foreground focus RPC that also uses focus_lock.
         let snapshot = {
             let state = self.lock();
             if let Some(row) = state.focused_row(id) {
@@ -393,7 +393,7 @@ impl SwitchboardTransport {
         let (_, session) = match snapshot {
             Some(result) => result?,
             None => {
-                let _refresh = self.session_navigation.lock().await;
+                let _refresh = self.list_refresh_lock.lock().await;
                 self.listed(id)?
             }
         };

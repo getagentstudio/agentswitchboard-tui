@@ -204,8 +204,26 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
                 .await
             }
             "events_observe" => {
-                let Ok(arguments) = serde_json::from_str::<ObserveArguments>(raw_arguments.get())
-                else {
+                use agentstudio_gateway_contract::{
+                    session_read_wire::RecoveryObservation,
+                    session_read_wire::{ORDINARY_PAGE_MESSAGE_LIMIT, PageSelector},
+                };
+                let (arguments, recovery) = if let Ok(args) =
+                    serde_json::from_str::<ObserveArguments>(raw_arguments.get())
+                {
+                    (args, None)
+                } else if let Ok(RecoveryObservation { observe, page }) =
+                    serde_json::from_str(raw_arguments.get())
+                {
+                    if page.target != observe.target
+                        || page.selector != PageSelector::Newest
+                        || !(1..=ORDINARY_PAGE_MESSAGE_LIMIT).contains(&page.message_limit)
+                        || page.max_bytes == 0
+                    {
+                        return refusal(EnvelopeCode::InvalidFrame);
+                    }
+                    (observe, Some(page))
+                } else {
                     return refusal(EnvelopeCode::InvalidFrame);
                 };
                 if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
@@ -231,11 +249,36 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
                 };
                 let target = arguments.target.clone();
                 context.record(&tool_name, String::new());
-                match source.observe(arguments, cancellation.clone()).await {
+                let mut baseline = None;
+                match source
+                    .observe_with_page(
+                        arguments,
+                        cancellation.clone(),
+                        recovery.as_ref().map(|_| &mut baseline),
+                    )
+                    .await
+                {
                     Ok(observation) => {
-                        cancel_on_drop.disarm();
+                        use futures_util::StreamExt as _;
                         let tapped =
                             tap_observation(observation, pages.cache().clone(), target.clone());
+                        let prefix = if let Some(page) = recovery {
+                            let result = match pages
+                                .read_with_baseline(page, cancellation.clone(), baseline)
+                                .await
+                            {
+                                Ok(page) => page,
+                                Err(error) => return encode_source_error(id, error),
+                            };
+                            let Some(prefix) = super::observation_stream::recovery_frames(&result)
+                            else {
+                                return refusal(EnvelopeCode::FrameTooLarge);
+                            };
+                            prefix
+                        } else {
+                            Vec::new()
+                        };
+                        cancel_on_drop.disarm();
                         // Keep the permit until the SSE body ends or the caller disconnects.
                         let held = futures_util::stream::unfold(
                             (tapped, permit),
@@ -244,7 +287,7 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
                                 stream.next().await.map(|frame| (frame, (stream, permit)))
                             },
                         );
-                        GatewayCallOutcome::Observation(encode_observation(
+                        let encoded = encode_observation(
                             Box::pin(held),
                             cancellation,
                             id,
@@ -252,6 +295,9 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
                             limits,
                             self.clock.clone(),
                             self.diagnostics.clone(),
+                        );
+                        GatewayCallOutcome::Observation(Box::pin(
+                            futures_util::stream::iter(prefix).chain(encoded),
                         ))
                     }
                     Err(error) => encode_source_error(id, error),

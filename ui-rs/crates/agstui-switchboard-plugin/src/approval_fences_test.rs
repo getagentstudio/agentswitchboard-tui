@@ -352,6 +352,7 @@ fn a_refresh_keeps_the_document_and_a_withdrawal_replaces_it_immediately() {
         let mut screen = fixture.screen.lock().unwrap();
         let slot = screen.active.as_mut().unwrap().approvals.as_mut().unwrap();
         slot.state = ApprovalListState::Unavailable {
+            approvals_unreadable_since_ms: None,
             generation: slot.latest_generation,
             reason: "Central away".into(),
         };
@@ -381,6 +382,7 @@ fn requests_names_the_last_answer_not_the_first_unanswered_generation() {
         (ApprovalListState::Unknown, 0),
         (
             ApprovalListState::Unavailable {
+                approvals_unreadable_since_ms: None,
                 generation: 1,
                 reason: "offline".into(),
             },

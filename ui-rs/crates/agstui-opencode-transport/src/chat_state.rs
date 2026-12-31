@@ -68,6 +68,13 @@ impl SwitchboardTransport {
             if state.recovery.worker {
                 state.recovery.changed.notify_one();
             }
+            if let Ok((listed, mut row)) = self.listed_on(state, &target.session_id)
+                && listed == *target
+            {
+                row.session_state = Some("ended".into());
+                state.core.upsert_session(row);
+                state.directory_dirty = true;
+            }
             state.change_availability(target, agstui_projection::AvailabilityEvent::Archived);
             self.attached.send_if_modified(|follow| {
                 follow.take_if(|(_, session)| session == target).is_some()

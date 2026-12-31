@@ -49,6 +49,17 @@ impl DrivingCore {
         self.approvals.slots.get(&SessionKey(target.clone()))
     }
 
+    pub fn exhaust_approval_retries(&mut self, target: &SessionRef, now_ms: u64) {
+        if let Some(slot) = self.approvals.slots.get_mut(&SessionKey(target.clone()))
+            && let crate::ApprovalListState::Unavailable {
+                approvals_unreadable_since_ms,
+                ..
+            } = &mut slot.state
+        {
+            approvals_unreadable_since_ms.get_or_insert(now_ms);
+        }
+    }
+
     pub fn pending_decisions(&self) -> &BTreeMap<DecisionKey, PendingDecision> {
         &self.approvals.pending
     }
@@ -74,6 +85,19 @@ impl DrivingCore {
             }
         }
     }
+    pub fn accepted_directory_read(&self, generation: u64) -> bool {
+        self.sessions.accepted_directory_read(generation)
+    }
+    pub fn directory_state(&self) -> crate::DirectoryState {
+        self.sessions.directory_state()
+    }
+    pub fn upsert_session(
+        &mut self,
+        row: agentstudio_gateway_contract::session_list_wire::ListedSession,
+    ) {
+        self.sessions.upsert(row);
+    }
+
     pub fn session_list(&self) -> &SessionListViewState {
         &self.sessions.list
     }

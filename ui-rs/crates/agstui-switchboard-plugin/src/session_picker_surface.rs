@@ -41,6 +41,13 @@ impl PluginHandle {
         true
     }
 
+    pub fn has_session_directory(&self) -> bool {
+        matches!(
+            self.picker_snapshot().sessions,
+            SessionListViewState::Loaded { .. }
+        )
+    }
+
     pub fn retry_sessions(&self) {
         if matches!(
             self.picker_snapshot().sessions,

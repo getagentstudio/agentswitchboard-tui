@@ -365,9 +365,6 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     && let Ok(value) = &reply
                     && value.pointer(field).and_then(|v| v.as_bool()) == Some(true)
                 {
-                    if name == ARCHIVE {
-                        source.state().send(crate::PluginAction::RefreshSessions);
-                    }
                     cx.with(|host| {
                         if !matches!(host.route(), Route::Session{id} if id == active.target.session_id) {
                             return;

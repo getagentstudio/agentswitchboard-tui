@@ -59,3 +59,30 @@ impl ApprovalBaseline {
         }
     }
 }
+
+use agentstudio_gateway_contract::local_approval_wire::GatewayApprovalAnswer;
+/// Whether the request still offers what the answer picks.
+pub(crate) fn answer_offered(
+    offer: &GatewayWaitingApproval,
+    answer: &GatewayApprovalAnswer,
+) -> bool {
+    match (offer, answer) {
+        (
+            GatewayWaitingApproval::ProviderApproval { options, .. }
+            | GatewayWaitingApproval::ProviderToolRequest { options, .. },
+            GatewayApprovalAnswer::Approval { option_id },
+        ) => {
+            *option_id != 0
+                && options
+                    .iter()
+                    .filter(|option| option.id == *option_id)
+                    .count()
+                    == 1
+        }
+        (
+            GatewayWaitingApproval::ProviderQuestion { .. },
+            GatewayApprovalAnswer::Question { .. },
+        ) => true,
+        _ => false,
+    }
+}

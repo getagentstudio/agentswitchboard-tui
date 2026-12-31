@@ -46,7 +46,8 @@ fn response(
     let wire = std::str::from_utf8(request).unwrap();
     assert!(wire.starts_with("POST /mcp HTTP/1.1"));
     let rpc: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
-    let args = &rpc["params"]["arguments"];
+    let original = &rpc["params"]["arguments"];
+    let args = original.get("observe").unwrap_or(original);
     let name = rpc["params"]["name"].as_str().unwrap();
     let endpoint =
         json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"});
@@ -159,7 +160,30 @@ fn response(
                     String::new()
                 };
                 let snapshot = "event: snapshotEnd\ndata: {\"cursor\":{\"epoch\":\"9\",\"sequence\":\"1\"}}\n\n";
-                let event = format!("{head}{snapshot}");
+                let prefix = if let Some(page) = original.get("page") {
+                    assert_eq!(page["target"], args["target"]);
+                    let request = format!(
+                        "POST /mcp HTTP/1.1\r\n\r\n{}",
+                        json!({"id":rpc["id"],"params":{"name":"session_read_page","arguments":page}})
+                    );
+                    let page_response = response(
+                        request.as_bytes(),
+                        error,
+                        decided_elsewhere,
+                        starts,
+                        catalog,
+                    );
+                    let body: Value =
+                        serde_json::from_str(page_response.split_once("\r\n\r\n").unwrap().1)
+                            .unwrap();
+                    format!(
+                        "event: recoveryEnd\ndata: {}\n\n",
+                        json!(body["result"]["structuredContent"].to_string())
+                    )
+                } else {
+                    String::new()
+                };
+                let event = format!("{prefix}{head}{snapshot}");
                 return format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{event}\r\n",
                     event.len()

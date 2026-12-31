@@ -80,7 +80,7 @@ fn prose_and_decisions_across_empty_and_replaced_requests() {
             session.approvals_slow=case_slow;
             let slot=session.approvals.as_mut().unwrap();
             slot.latest_generation+=1;
-            if failed{slot.state=ApprovalListState::Unavailable{generation:slot.latest_generation,reason:"offline".into()};}
+            if failed{slot.state=ApprovalListState::Unavailable{approvals_unreadable_since_ms:None,generation:slot.latest_generation,reason:"offline".into()};}
         };
         interrupt(&fixture);
         if failed{mark(8,"failed")}else{mark(6,"refresh")}

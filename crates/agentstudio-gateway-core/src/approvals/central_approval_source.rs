@@ -6,6 +6,7 @@
 //! it by its Central session id. The two are joined from Central's own session list
 //! (`listPersonSessions`), read when a session is first asked about.
 
+use crate::remote::link_session_addresses::ReplaceableLinkSessions;
 use crate::{
     ports::central_endpoint::CentralEndpointTarget, remote::person_link_settings::PersonLinkUrl,
 };
@@ -38,14 +39,20 @@ pub(crate) const MAX_SESSION_PAGES: usize = 50;
 pub struct CentralPersonLinkApprovalSource<T: CentralEndpointTarget = PersonLinkUrl> {
     client: Arc<CentralPersonLinkClient<T>>,
     machine_id: MachineId,
+    addresses: ReplaceableLinkSessions,
     central_sessions: Mutex<HashMap<String, CentralSessionId>>,
 }
 
 impl<T: CentralEndpointTarget> CentralPersonLinkApprovalSource<T> {
-    pub fn new(client: Arc<CentralPersonLinkClient<T>>, machine_id: MachineId) -> Self {
+    pub fn new(
+        client: Arc<CentralPersonLinkClient<T>>,
+        machine_id: MachineId,
+        addresses: ReplaceableLinkSessions,
+    ) -> Self {
         Self {
             client,
             machine_id,
+            addresses,
             central_sessions: Mutex::new(HashMap::new()),
         }
     }
@@ -57,6 +64,9 @@ impl<T: CentralEndpointTarget> CentralPersonLinkApprovalSource<T> {
         &self,
         session: &SessionRef,
     ) -> Result<CentralSessionId, ApprovalSourceError> {
+        if let Some(id) = self.addresses.central_session_id(session) {
+            return Ok(id);
+        }
         if let Some(known) = self.known_session(&session.session_id) {
             return Ok(known);
         }

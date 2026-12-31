@@ -53,11 +53,10 @@ async fn foreground_reads_wait_for_explicit_focus_without_redirecting_background
 }
 
 #[tokio::test]
-async fn metadata_waits_for_a_refresh_to_publish_the_session_list() {
+async fn metadata_waits_for_an_initial_refresh_to_publish_the_session_list() {
     use agstui_driving_core::{DriveEffect, DriveEvent};
     let (transport, backend) = setup();
-    get(&transport, "session").await;
-    let refresh = transport.session_navigation.lock().await;
+    let refresh = transport.list_refresh_lock.lock().await;
     let Some(DriveEffect::ListSessions {
         generation,
         arguments,

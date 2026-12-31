@@ -409,19 +409,18 @@ impl SwitchboardTransport {
     }
 
     pub(crate) async fn catalog_response(&self, path: &str, url: &url::Url) -> Option<Response> {
-        // OpenCode stores each returned collection under the response location.
         let requested = url
             .query_pairs()
             .find(|(k, _)| k == "location[directory]")
             .map(|(_, v)| v.into_owned());
         let directory = requested.as_deref().unwrap_or(UNREPORTED_FOLDER);
-        // Home needs the new directory. A mounted chat already owns its choices.
         let needs_navigation = {
             let screen = self.lock();
-            screen.focused.is_none() || screen.pending_focus.is_some()
+            (screen.focused.is_none() && screen.selection.machines.is_none())
+                || screen.pending_focus.is_some()
         };
         let navigation = if needs_navigation {
-            Some(self.session_navigation.lock().await)
+            Some(self.list_refresh_lock.lock().await)
         } else {
             None
         };

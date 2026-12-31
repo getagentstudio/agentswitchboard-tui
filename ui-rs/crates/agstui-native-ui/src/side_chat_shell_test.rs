@@ -194,8 +194,7 @@ fn exercise(case: Case) {
                 return;
             }
             match phase {
-                2 if (case == Case::LostFork && screen.contains("isn't known yet"))
-                    || (case == Case::Hidden && screen.contains("was made but")) =>
+                2 if case == Case::LostFork && screen.contains("isn't known yet") =>
                 {
                     assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(), "");
                     finished.set(true);

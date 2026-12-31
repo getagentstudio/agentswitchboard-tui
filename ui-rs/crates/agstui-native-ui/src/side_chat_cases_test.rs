@@ -100,7 +100,7 @@ fn edit_and_erase_during_reopen_does_not_submit() {
 
 use super::{FIRST, TabCalls, json};
 pub(super) fn assert_calls(calls: &TabCalls, case: Case, reopen: bool, refuse_reopen: bool) {
-    if matches!(case, Case::LostFork | Case::Hidden) {
+    if matches!(case, Case::LostFork) {
         assert_eq!(calls.actions.len(), 1);
         return;
     }

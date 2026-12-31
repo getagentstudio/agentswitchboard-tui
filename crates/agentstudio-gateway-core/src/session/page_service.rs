@@ -130,6 +130,15 @@ impl<Source: SessionSource> PageService<Source> {
         arguments: ReadPageArguments,
         cancellation: CancellationToken,
     ) -> Result<ReadPageReply, SourceReadError> {
+        self.read_with_baseline(arguments, cancellation, None).await
+    }
+
+    pub(crate) async fn read_with_baseline(
+        &self,
+        arguments: ReadPageArguments,
+        cancellation: CancellationToken,
+        baseline: Option<SourcePage>,
+    ) -> Result<ReadPageReply, SourceReadError> {
         GatewayMeter::count(&self.meter.page_requests_total);
         let _slot = self
             .slots
@@ -192,7 +201,7 @@ impl<Source: SessionSource> PageService<Source> {
         let is_older = matches!(arguments.selector, PageSelector::OlderThan { .. });
         let fresh_pin = !is_older;
         let (pin_id, as_of, newest_place, messages, source_exhausted) = match self
-            .assemble(&target, &ticket, plan, byte_limit, &cancellation)
+            .assemble(&target, &ticket, plan, byte_limit, &cancellation, baseline)
             .await?
         {
             Assembly::Done {
@@ -266,6 +275,7 @@ impl<Source: SessionSource> PageService<Source> {
         plan: AssemblyPlan,
         byte_limit: u64,
         cancellation: &CancellationToken,
+        mut baseline: Option<SourcePage>,
     ) -> Result<Assembly, SourceReadError> {
         let limits = AssemblyLimits {
             message_limit: plan.message_limit,
@@ -301,7 +311,11 @@ impl<Source: SessionSource> PageService<Source> {
                 item_limit: SOURCE_ITEMS_PER_READ,
                 max_bytes: u32::try_from(byte_limit).unwrap_or(u32::MAX),
             };
-            let page = match self.read_source(request, cancellation).await? {
+            let answer = match baseline.take() {
+                Some(page) => SourcePageOutcome::Page(page),
+                None => self.read_source(request, cancellation).await?,
+            };
+            let page = match answer {
                 SourcePageOutcome::Page(page) => page,
                 // An older item too large for the page, after items already read, ends the read
                 // like any byte overflow: the whole messages that fit still answer.

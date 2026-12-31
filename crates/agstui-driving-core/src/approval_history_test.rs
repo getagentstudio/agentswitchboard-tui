@@ -114,6 +114,7 @@ pub fn approvals(
         let slot = m.approvals.as_mut().unwrap();
         if slot.latest_generation == generation {
             slot.state = ApprovalListState::Unavailable {
+                approvals_unreadable_since_ms: None,
                 generation,
                 reason: "offline".into(),
             };

@@ -300,20 +300,29 @@ async fn an_unanswered_read_and_change_have_distinct_outcomes() {
 }
 
 #[tokio::test]
-async fn home_catalog_waits_for_a_list_refresh_without_returning_a_placeholder() {
+async fn home_catalog_uses_cached_grants_while_the_directory_loads() {
     use crate::opencode_transport::tests::get;
-    let (t, backend) = setup_with_backend(empty_mac(true, false));
+    let mut peer = empty_mac(true, false);
+    peer.directory.as_mut().unwrap().partial = true;
+    peer.create_child = true;
+    let (t, backend) = setup_with_backend(peer);
     assert!(t.refresh_sessions().await);
-    let navigation = t.session_navigation.lock().await;
+    let navigation = t.list_refresh_lock.lock().await;
     let mut agents = std::pin::pin!(get(&t, "agent"));
     let mut models = std::pin::pin!(get(&t, "model"));
-    assert!(futures_util::poll!(&mut agents).is_pending());
-    assert!(futures_util::poll!(&mut models).is_pending());
-    drop(navigation);
-    let (agents, models) = tokio::join!(agents, models);
+    let (agents, models) = tokio::join!(agents.as_mut(), models.as_mut());
     assert_eq!(agents["data"][0]["id"], "Claude · Auto");
     assert_eq!(models["data"][0]["providerID"], "claude");
     assert_eq!(backend.tools.lock().unwrap().len(), 1);
+    assert_eq!(send(&t, "session", Some(first_start())).await.status, 200);
+    assert_eq!(t.lock().focused.as_ref().unwrap().session_id, "ses_1");
+    assert_eq!(
+        backend
+            .directory_reads
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    drop(navigation);
 }
 
 #[tokio::test]

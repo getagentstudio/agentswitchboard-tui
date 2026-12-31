@@ -333,6 +333,58 @@ impl GatewayBackendPort for Fd3GatewayBackend {
             })
         })
     }
+    fn observe_return(
+        &self,
+        page: ReadPageArguments,
+    ) -> BoxFuture<'_, Result<(ObservationStream, Option<ReadPageReply>), BackendError>> {
+        Box::pin(async move {
+            use agentstudio_gateway_contract::session_read_wire::RecoveryObservation;
+            let target = page.target.clone();
+            if !target.is_valid() {
+                return Err(transport("invalid observation target"));
+            }
+            let observe = ObserveArguments {
+                target: target.clone(),
+                timeout_seconds: 86400,
+                max_events: 4096,
+                max_bytes: 1_048_576,
+                after_sequence: None,
+                epoch: None,
+            };
+            let (id, mut response) = self
+                .send(
+                    "events_observe",
+                    RecoveryObservation { observe, page },
+                    "text/event-stream",
+                )
+                .await?;
+            let mut data = String::new();
+            loop {
+                let (name, part) = response
+                    .next_event()
+                    .await
+                    .map_err(transport)?
+                    .ok_or_else(|| transport("missing recovery page"))?;
+                let chunk: String = serde_json::from_str(&part).map_err(transport)?;
+                if chunk.is_empty() || data.len() + chunk.len() > RESPONSE_BYTES {
+                    return Err(transport("invalid recovery page size"));
+                }
+                data.push_str(&chunk);
+                match name.as_str() {
+                    "recoveryPart" => {}
+                    "recoveryEnd" => break,
+                    _ => return Err(transport("invalid recovery page frame")),
+                }
+            }
+            let reply = decode_page(&RawValue::from_string(data).map_err(transport)?)?;
+            if !matches!(&reply,ReadPageReply::Ok{target:session,..}|ReadPageReply::MessageTooLarge{target:session,..} if *session==target)
+            {
+                return Err(transport("invalid recovery page"));
+            }
+            Ok((observations(response, id, target), Some(reply)))
+        })
+    }
+
     fn observe(
         &self,
         target: SessionRef,

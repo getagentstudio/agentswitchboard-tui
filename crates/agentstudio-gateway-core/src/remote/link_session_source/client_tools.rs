@@ -23,6 +23,40 @@ fn checked<T: serde::de::DeserializeOwned + serde::Serialize>(
     serde_json::to_value(result).map_err(|_| Unavailable)
 }
 impl<S: TaskSpawner> LinkSessionSource<S> {
+    pub(super) async fn read_local_activity(
+        &self,
+        target: agentstudio_gateway_contract::session_contract::SessionRef,
+        cancel: CancellationToken,
+    ) -> agentstudio_gateway_contract::session_activity::Activity {
+        use agentstudio_gateway_contract::session_activity::Activity;
+        use agentstudio_link_wire::{RouterCallArguments, RouterReadTool};
+        if self.version.0 != 2 {
+            return Activity::Unknown;
+        }
+        let Some(session) = self.addresses.link_session(&target) else {
+            return Activity::Unknown;
+        };
+        let Some(arguments) = RouterCallArguments::new(br#"{"activity":true}"#.to_vec()) else {
+            return Activity::Unknown;
+        };
+        let query = PageQuery::RouterCall {
+            tool: RouterReadTool::WaitingApprovals,
+            arguments,
+        };
+        let Ok(PageAnswer::Published(page)) = self.pages.ask_page(session, query, &cancel).await
+        else {
+            return Activity::Unknown;
+        };
+        match page.end {
+            PageEnd::Answered {
+                item_count: 0,
+                reply,
+            } if page.items.is_empty() => {
+                serde_json::from_slice(reply.as_bytes()).unwrap_or(Activity::Unknown)
+            }
+            _ => Activity::Unknown,
+        }
+    }
     #[must_use]
     pub fn with_wire_version(mut self, version: WireVersion) -> Self {
         self.version = version;
@@ -73,10 +107,7 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
                 )
                 .await;
         }
-        let session = self
-            .addresses
-            .link_session(tool.target().ok_or(Denied)?)
-            .ok_or(Denied)?;
+        let session = self.addresses.resolve(tool.target().ok_or(Denied)?)?;
         let (kind, params) = match tool {
             // Link v2 has no side read or command discriminants.
             Tool::SessionSideQuestion { .. }

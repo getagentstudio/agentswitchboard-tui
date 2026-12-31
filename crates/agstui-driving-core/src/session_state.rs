@@ -12,11 +12,24 @@ use agentstudio_gateway_contract::{
     },
     session_contract::SessionRef,
     session_focus_wire::{SessionFocusArguments, SessionFocusResult},
-    session_list_wire::{SessionListArguments, SessionListReply},
+    session_list_wire::{ListedSession, SessionListArguments, SessionListReply},
 };
 use std::collections::BTreeMap;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectoryState {
+    Loading,
+    Partial,
+    Complete,
+    Stale,
+    Failed,
+}
+
 pub(crate) struct Sessions {
+    pending_list: Option<u64>,
+    stale: bool,
+    read_mode: Option<agentstudio_gateway_contract::session_list_wire::DirectoryRead>,
+    changed: Vec<ListedSession>,
     pub list: SessionListViewState,
     list_generation: u64,
     switch_number: u64,
@@ -31,6 +44,10 @@ impl Default for Sessions {
     fn default() -> Self {
         Self {
             list: SessionListViewState::Idle,
+            pending_list: None,
+            stale: false,
+            read_mode: None,
+            changed: Vec::new(),
             list_generation: 0,
             switch_number: 0,
             focus: None,
@@ -46,10 +63,15 @@ impl Sessions {
     pub fn refresh(&mut self, arguments: SessionListArguments, started_at_ms: u64) -> DriveEffect {
         self.list_generation += 1;
         let generation = self.list_generation;
-        self.list = SessionListViewState::Loading {
-            generation,
-            started_at_ms,
-        };
+        self.pending_list = Some(generation);
+        self.read_mode = arguments.directory_read;
+        self.changed.clear();
+        if !matches!(self.list, SessionListViewState::Loaded { .. }) {
+            self.list = SessionListViewState::Loading {
+                generation,
+                started_at_ms,
+            };
+        }
         DriveEffect::ListSessions {
             generation,
             arguments,
@@ -58,8 +80,33 @@ impl Sessions {
     }
 
     pub fn listed(&mut self, generation: u64, reply: Result<SessionListReply, String>) {
-        if !matches!(self.list, SessionListViewState::Loading { generation: current, .. } if current == generation)
+        if self.pending_list != Some(generation) {
+            return;
+        }
+        self.pending_list = None;
+        let mode = self.read_mode.take();
+        self.stale = (mode.is_some() || !self.changed.is_empty())
+            && reply.is_err()
+            && matches!(&self.list, SessionListViewState::Loaded { sessions, .. } if !sessions.is_empty());
+        if self.stale {
+            self.changed.clear();
+            return;
+        }
+        // The picker validates the generation it painted. An unchanged background
+        // reply acknowledges a request without replacing the displayed directory.
+        if mode.is_some()
+            && self.changed.is_empty()
+            && let Ok(next) = &reply
+            && let SessionListViewState::Loaded {
+                sessions,
+                partial,
+                workspace_filter_applied,
+                ..
+            } = &mut self.list
+            && *sessions == next.sessions
+            && *workspace_filter_applied == next.workspace_filter_applied
         {
+            *partial = next.partial;
             return;
         }
         self.list = match reply {
@@ -79,6 +126,51 @@ impl Sessions {
                 message,
             },
         };
+        for row in std::mem::take(&mut self.changed) {
+            self.upsert(row);
+        }
+    }
+
+    pub fn accepted_directory_read(&self, generation: u64) -> bool {
+        self.list_generation == generation
+            && self.pending_list.is_none()
+            && !self.stale
+            && matches!(self.list, SessionListViewState::Loaded { .. })
+    }
+
+    pub fn directory_state(&self) -> DirectoryState {
+        match self.list {
+            SessionListViewState::Idle | SessionListViewState::Loading { .. } => {
+                DirectoryState::Loading
+            }
+            SessionListViewState::Error { .. } => DirectoryState::Failed,
+            SessionListViewState::Loaded { .. } if self.stale => DirectoryState::Stale,
+            SessionListViewState::Loaded { partial: true, .. } => DirectoryState::Partial,
+            SessionListViewState::Loaded { .. } => DirectoryState::Complete,
+        }
+    }
+    pub fn upsert(&mut self, row: ListedSession) {
+        if !matches!(self.list, SessionListViewState::Loaded { .. }) {
+            self.list = SessionListViewState::Loaded {
+                generation: self.list_generation.saturating_sub(1),
+                sessions: vec![],
+                partial: true,
+                workspace_filter_applied: None,
+            };
+        }
+        if let SessionListViewState::Loaded { sessions, .. } = &mut self.list {
+            if self.pending_list.is_some() {
+                self.changed.push(row.clone());
+            }
+            if let Some(old) = sessions
+                .iter_mut()
+                .find(|r| r.machine_id == row.machine_id && r.session_id == row.session_id)
+            {
+                *old = row;
+            } else {
+                sessions.insert(0, row);
+            }
+        }
     }
 
     pub fn switch(&mut self, target: SessionRef) -> Option<DriveEffect> {

@@ -463,7 +463,7 @@ async fn status_after_router_loss_uses_the_original_id_and_never_resubmits() {
             }))])
             .chain(stream::pending())
             .boxed();
-        t.restore_follow(gen_id, &target, &mut stream, &Arc::new(Default::default()))
+        t.restore_follow(gen_id, &target, &mut stream, &Arc::default(), None)
             .await
             .unwrap();
         tokio::task::yield_now().await;

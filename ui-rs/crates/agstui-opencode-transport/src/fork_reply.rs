@@ -22,7 +22,7 @@ impl SwitchboardTransport {
                     agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
                 )
             })?;
-        if self.refresh_sessions().await
+        if self.upsert_fork(parent, id)
             && let Ok((target, session)) = self.listed(id)
             && target.endpoint == parent.endpoint
         {

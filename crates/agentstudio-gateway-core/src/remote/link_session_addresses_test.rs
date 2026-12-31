@@ -187,3 +187,43 @@ fn a_filtered_list_updates_what_it_names_and_keeps_the_rest() {
         Some(1)
     );
 }
+
+#[test]
+fn loading_is_not_denial_and_a_late_walk_cannot_undo_a_fork_or_archive() {
+    let table = ReplaceableLinkSessions::default();
+    table.start_loading();
+    table.begin_walk();
+    let parent = target("parent");
+    let child = target("child");
+    assert!(matches!(
+        table.resolve(&parent),
+        Err(SessionSourceError::Unavailable)
+    ));
+    let id = summary(MACHINE, "parent", 1).central_session_id;
+    table.upsert_created(parent.clone(), machine(), Some(id.clone()));
+    table.record_ending(
+        &parent,
+        &json!({"kind":"forked","child":{"sessionId":"child","centralSessionId":id}}),
+        123,
+    );
+    table.record_ending(&parent, &json!({"kind":"archived"}), 124);
+    table.replace_from_machines(&routes(), |m| m == &machine(), &[], true, Some(vec![]));
+    assert_eq!(table.resolve(&child).unwrap().history, 1);
+    assert_eq!(table.central_session_id(&child), Some(id));
+    let (rows, state) = table.cached();
+    assert_eq!(state, DirectoryLoadState::Complete);
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .any(|r| r.session_id == "parent" && r.session_state.as_deref() == Some("ended"))
+    );
+    table.begin_walk();
+    table.replace_from_machines(&routes(), |m| m == &machine(), &[], true, Some(vec![]));
+    assert_eq!(table.lookup_state(&child), AddressLookup::Denied);
+    table.replace_from_machines(&routes(), |m| m == &machine(), &[], false, Some(vec![]));
+    assert_eq!(table.lookup_state(&child), AddressLookup::Denied);
+    assert_eq!(
+        table.lookup_state(&target("unknown")),
+        AddressLookup::DirectoryLoading
+    );
+}

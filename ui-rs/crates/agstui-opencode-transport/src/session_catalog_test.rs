@@ -124,7 +124,7 @@ async fn the_focused_listing_names_the_mac_of_a_duplicated_id() {
 async fn composer_waits_for_focus_but_not_for_a_directory_refresh() {
     let (transport, _) = setup_with_backend(Backend::default());
     crate::opencode_transport::tests::open(&transport).await;
-    let navigation = transport.session_navigation.lock().await;
+    let navigation = transport.list_refresh_lock.lock().await;
     assert!(
         !transport
             .lock()

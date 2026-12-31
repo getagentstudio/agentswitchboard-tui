@@ -29,7 +29,11 @@ const OTHER_SESSIONS_REQUEST: &str = "01938a3e-7c2d-7a11-8b22-3344556678b9";
 fn source_for(
     central: &crate::remote::central_person_link::tests::FakePersonCentral,
 ) -> CentralPersonLinkApprovalSource {
-    CentralPersonLinkApprovalSource::new(Arc::new(person_client(central)), MACHINE.parse().unwrap())
+    CentralPersonLinkApprovalSource::new(
+        Arc::new(person_client(central)),
+        MACHINE.parse().unwrap(),
+        Default::default(),
+    )
 }
 
 #[tokio::test]
@@ -187,6 +191,7 @@ async fn the_waiting_list_is_centrals_for_this_session_with_always_only_where_ke
     let source = CentralPersonLinkApprovalSource::new(
         Arc::new(person_client(&central)),
         MACHINE.parse().unwrap(),
+        Default::default(),
     );
 
     // Act
@@ -240,6 +245,7 @@ async fn the_same_answer_twice_is_one_decision_and_a_second_client_first_is_alre
     let source = CentralPersonLinkApprovalSource::new(
         Arc::new(person_client(&central)),
         MACHINE.parse().unwrap(),
+        Default::default(),
     );
     let session = screen_session("s-forty");
 
@@ -286,6 +292,7 @@ async fn a_session_central_does_not_list_is_unavailable_and_a_bad_operation_neve
     let source = CentralPersonLinkApprovalSource::new(
         Arc::new(person_client(&central)),
         MACHINE.parse().unwrap(),
+        Default::default(),
     );
 
     // Act
@@ -311,4 +318,60 @@ async fn a_session_central_does_not_list_is_unavailable_and_a_bad_operation_neve
     ));
     assert!(matches!(bad_operation, ApprovalDecideReply::Invalid { .. }));
     assert_eq!(state.lock().unwrap().applied_decisions, 0);
+}
+
+#[tokio::test]
+async fn approval_open_uses_shared_central_session_id() {
+    use crate::remote::link_session_addresses::ReplaceableLinkSessions;
+    use crate::remote::person_link_session_list::PersonLinkSessionList;
+    use crate::session::gateway_scope::{GatewayScope, SessionRoutes};
+    use agentstudio_link_quiche::ManualLinkClock;
+    use central_link_protocol::CentralCall;
+    for created in [true, false] {
+        let central = stand_in_central(two_waiting()).await;
+        let addresses = ReplaceableLinkSessions::default();
+        let target = screen_session("s-forty");
+        let client = Arc::new(person_client(&central));
+        let machine: workspace_ids::MachineId = MACHINE.parse().unwrap();
+        let source = CentralPersonLinkApprovalSource::new(
+            client.clone(),
+            machine.clone(),
+            addresses.clone(),
+        );
+        if created {
+            addresses.upsert_created(
+                target.clone(),
+                machine,
+                Some(CENTRAL_SESSION.parse().unwrap()),
+            );
+        } else {
+            let routes = SessionRoutes {
+                scope: GatewayScope::Endpoint(target.endpoint.clone()),
+                session_endpoints: Default::default(),
+            };
+            let list = PersonLinkSessionList::new(
+                client,
+                addresses.clone(),
+                routes,
+                machine,
+                Arc::new(ManualLinkClock::at_unix_ms(1)),
+            );
+            bounded("prime directory", list.initial_refresh())
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            addresses.central_session_id(&target).unwrap().to_string(),
+            CENTRAL_SESSION
+        );
+        let prior = central.calls().len();
+        let rows = bounded("read approvals", source.list_waiting_approvals(&target))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(
+            &central.calls()[prior..],
+            [CentralCall::ListPersonApprovals(_)]
+        ));
+    }
 }
