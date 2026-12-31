@@ -218,12 +218,22 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             .transpose()
             .map_err(|_| CentralListError::MalformedReply)?;
         let unfiltered = title_contains.is_none();
+        let had_complete_walk = self.addresses.load_state().has_complete_walk();
+        let known_addresses = if catchup {
+            self.addresses.known_addresses()
+        } else {
+            HashSet::new()
+        };
         let mut collected = Vec::new();
         let mut seen_addresses = HashSet::new();
         let mut seen_cursors = Vec::new();
         let mut cursor = None;
         let mut reached_end = false;
-        let page_limit = if catchup { 1 } else { MAX_SESSION_PAGES };
+        let page_limit = if catchup && known_addresses.is_empty() && !had_complete_walk {
+            1
+        } else {
+            MAX_SESSION_PAGES
+        };
         for page_index in 0..page_limit {
             let page_result = tokio::select! {
                 biased;
@@ -242,14 +252,27 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
                 other => CentralListError::Unreachable(other.to_string()),
             })?;
+            let mut page_overlaps_known = false;
             for summary in page.sessions {
                 let address = &summary.read_address;
-                if self.keeps_machine(&address.machine_id)
-                    && seen_addresses
+                if self.keeps_machine(&address.machine_id) {
+                    if catchup
+                        && known_addresses.contains(&(
+                            address.machine_id.clone(),
+                            address.session_id.as_str().to_owned(),
+                        ))
+                    {
+                        page_overlaps_known = true;
+                    }
+                    if seen_addresses
                         .insert((address.machine_id.clone(), address.session_id.clone()))
-                {
-                    collected.push(summary);
+                    {
+                        collected.push(summary);
+                    }
                 }
+            }
+            if catchup && !known_addresses.is_empty() && page_overlaps_known {
+                break;
             }
             let Some(next) = page.next else {
                 reached_end = true;

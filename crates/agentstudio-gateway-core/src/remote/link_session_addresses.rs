@@ -375,6 +375,25 @@ impl ReplaceableLinkSessions {
             .unwrap_or_else(PoisonError::into_inner);
         (directory.rows.clone(), directory.state)
     }
+    pub(super) fn known_addresses(&self) -> HashSet<(MachineId, String)> {
+        let directory = self
+            .directory
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut known: HashSet<_> = directory
+            .sessions
+            .iter()
+            .filter_map(|(target, addressed)| {
+                Some((addressed.machine_id.clone()?, target.session_id.clone()))
+            })
+            .collect();
+        for row in &directory.rows {
+            if let Ok(machine_id) = row.machine_id.parse() {
+                known.insert((machine_id, row.session_id.clone()));
+            }
+        }
+        known
+    }
 }
 
 impl Directory {

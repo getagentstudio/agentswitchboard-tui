@@ -186,6 +186,13 @@ fn a_filtered_list_updates_what_it_names_and_keeps_the_rest() {
             .map(|link| link.history),
         Some(1)
     );
+    assert_eq!(
+        table.known_addresses(),
+        HashSet::from([
+            (machine(), "s-forty".to_owned()),
+            (machine(), "s-quiet".to_owned()),
+        ])
+    );
 }
 
 #[test]

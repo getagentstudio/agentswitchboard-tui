@@ -1,5 +1,5 @@
 use crate::attached_session::Attachment;
-use crate::opencode_route_table::{json_response, refusal};
+use crate::opencode_route_table::json_response;
 use agstui_projection::ChatState;
 
 use crate::session_folder::UNREPORTED_FOLDER;
@@ -28,6 +28,7 @@ use url::Url;
 
 #[path = "sessions/session_directory.rs"]
 mod session_directory;
+pub use session_directory::LaunchLookup;
 #[path = "transport_screen.rs"]
 mod transport_screen;
 pub(crate) use transport_screen::{Screen, StatusCheck, TabActivity};
@@ -186,8 +187,21 @@ impl SwitchboardTransport {
         id: &str,
         navigation: FocusNavigation,
     ) -> bool {
+        self.focus_with_navigation_reason(id, navigation)
+            .await
+            .is_ok()
+    }
+
+    pub(crate) async fn focus_with_navigation_reason(
+        &self,
+        id: &str,
+        navigation: FocusNavigation,
+    ) -> Result<(), String> {
         let _request = self.focus_lock.lock().await;
-        self.focus(id, &navigation).await.is_ok()
+        self.focus_checked(id, &navigation)
+            .await
+            .map(|_| ())
+            .map_err(|(_, reason)| reason)
     }
 
     pub(crate) async fn wait_for_focus(&self, id: &str) {
@@ -407,8 +421,19 @@ impl SwitchboardTransport {
         self.lock().listed_info(session)
     }
 
+    #[cfg(test)]
     async fn focus(&self, id: &str, navigation: &FocusNavigation) -> Reply {
-        let (target, session) = self.listed(id)?;
+        self.focus_checked(id, navigation)
+            .await
+            .map_err(|(status, reason)| crate::opencode_route_table::refusal(status, &reason))
+    }
+
+    async fn focus_checked(
+        &self,
+        id: &str,
+        navigation: &FocusNavigation,
+    ) -> Result<Response, (u16, String)> {
+        let (target, session) = self.listed_reason(id)?;
         const MAX_FOCUS_CATCHUP: usize = 3;
         let mut effect = {
             let mut state = self.lock();
@@ -420,7 +445,7 @@ impl SwitchboardTransport {
                     .as_ref()
                     .is_some_and(|(target, seq)| target == id && *seq == navigation.sequence)
             {
-                return Err(refusal(409, "focus unavailable"));
+                return Err((409, "focus unavailable".into()));
             }
             // Reopening an accepted session must not hide its approvals.
             if state.focused.as_ref() == Some(&target)
@@ -439,16 +464,17 @@ impl SwitchboardTransport {
         };
         for attempt in 0..MAX_FOCUS_CATCHUP {
             let Some(DriveEffect::FocusSession { arguments, budget }) = effect.take() else {
-                return Err(refusal(409, "focus unavailable"));
+                return Err((409, "focus unavailable".into()));
             };
             let switch_number = arguments.switch_number;
-            let result = run_with_budget(
+            let raw_result = run_with_budget(
                 self.clock.as_ref(),
                 budget,
                 self.backend.focus_session(arguments),
             )
-            .await
-            .map_err(|error| error.to_string());
+            .await;
+            let failure_reason = raw_result.as_ref().err().map(focus_failure_reason);
+            let result = raw_result.map_err(|error| error.to_string());
             let accepted = {
                 let mut state = self.lock();
                 state.core.apply(DriveEvent::FocusAnswered {
@@ -458,7 +484,7 @@ impl SwitchboardTransport {
                 if state.core.active_focus() != Some(&target)
                     || state.core.focus_result() != Some(&result)
                 {
-                    return Err(refusal(409, "focus unavailable"));
+                    return Err((409, "focus unavailable".into()));
                 }
                 match result {
                     Ok(reply) if reply.accepted && reply.current_switch_number == switch_number => {
@@ -491,7 +517,9 @@ impl SwitchboardTransport {
                     _ => {
                         drop(state);
                         self.notify_change();
-                        return Err(refusal(409, "focus unavailable"));
+                        let reason = failure_reason
+                            .unwrap_or_else(|| "focus was not accepted by the gateway".into());
+                        return Err((409, reason));
                     }
                 }
             };
@@ -503,7 +531,32 @@ impl SwitchboardTransport {
                 ));
             }
         }
-        Err(refusal(409, "focus unavailable"))
+        Err((409, "focus was not accepted by the gateway".into()))
+    }
+}
+
+fn focus_failure_reason(error: &agstui_driving_core::BackendError) -> String {
+    match error {
+        agstui_driving_core::BackendError::TimedOut { .. } => "focus timed out".into(),
+        agstui_driving_core::BackendError::Transport { message } => {
+            let trimmed = message.trim();
+            if trimmed == "login-required" {
+                agstui_projection::router_reason_words::LOGIN_REQUIRED.into()
+            } else if trimmed.starts_with('{') {
+                agstui_projection::router_reason_words::request_reason(trimmed)
+            } else {
+                let clean = agstui_projection::SanitizedText::sanitize(trimmed)
+                    .as_str()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if clean.is_empty() {
+                    "focus unavailable".into()
+                } else {
+                    clean
+                }
+            }
+        }
     }
 }
 impl Transport for SwitchboardTransport {

@@ -89,12 +89,36 @@ pub fn run_with_query(
 
 pub(crate) enum InitialView {
     Route(Route),
-    Choose(String),
-    Missing,
+    Choose {
+        query: String,
+        notice: Option<String>,
+    },
 }
 impl From<Route> for InitialView {
     fn from(route: Route) -> Self {
         Self::Route(route)
+    }
+}
+
+enum NameMatch {
+    Unique(String),
+    Multiple,
+    NoneConfirmed,
+    Incomplete,
+}
+
+async fn refresh_for_launch(transport: &SwitchboardTransport) -> bool {
+    if transport.directory_partial() {
+        transport.finish_initial_directory().await
+    } else {
+        transport.catchup_sessions().await
+    }
+}
+
+fn choose_notice(query: String, notice: String) -> InitialView {
+    InitialView::Choose {
+        query,
+        notice: Some(notice),
     }
 }
 
@@ -107,30 +131,32 @@ async fn initial_route(
     let mut id = options.session.map(|id| id.to_string());
     transport.set_launch_machine(id.clone(), machine.clone());
     if !transport.refresh_sessions().await {
+        let detail = transport
+            .session_list_error()
+            .unwrap_or_else(|| "could not reach the gateway".into());
+        if let Some(id) = id {
+            return choose_notice(
+                String::new(),
+                format!("Could not load sessions to open {id}: {detail}"),
+            );
+        }
+        if let Some(query) = query {
+            return choose_notice(
+                String::new(),
+                format!("Could not load sessions to find \"{query}\": {detail}"),
+            );
+        }
         return Route::Home.into();
     }
-    if (id
-        .as_ref()
-        .is_some_and(|session| transport.session_machine(session).is_none())
-        || query.is_some())
-        && transport.directory_partial()
-    {
-        transport.finish_initial_directory().await;
-        if let Some(id) = &id
-            && transport.directory_partial()
-            && transport.session_machine(id).is_none()
-        {
-            return InitialView::Choose(id.clone());
-        }
-    }
     if let Some(query) = query {
+        let refreshed = refresh_for_launch(transport).await;
         let selection = transport.read_chat(|core, _, _, _, _, _| {
             use agstui_driving_core::SessionListViewState;
             let SessionListViewState::Loaded {
                 sessions, partial, ..
             } = core.session_list()
             else {
-                return Err(InitialView::Choose(query.clone()));
+                return NameMatch::Incomplete;
             };
             let needle = query.to_lowercase();
             let mut found = sessions.iter().filter(|row| {
@@ -141,23 +167,92 @@ async fn initial_route(
                             .contains(&needle))
             });
             match (found.next(), found.next()) {
-                (Some(row), None) if !partial => Ok(row.session_id.clone()),
-                (None, _) if !partial => Err(InitialView::Missing),
-                _ => Err(InitialView::Choose(query.clone())),
+                (Some(row), None) if !partial && refreshed => {
+                    NameMatch::Unique(row.session_id.clone())
+                }
+                (None, _) if !partial && refreshed => NameMatch::NoneConfirmed,
+                (None, _) => NameMatch::Incomplete,
+                _ => NameMatch::Multiple,
             }
         });
         match selection {
-            Ok(found) => id = Some(found),
-            Err(view) => return view,
+            NameMatch::Unique(found) => id = Some(found),
+            NameMatch::Multiple => {
+                return InitialView::Choose {
+                    query,
+                    notice: None,
+                };
+            }
+            NameMatch::NoneConfirmed => {
+                let scope = transport.checked_machines_label(machine.as_deref());
+                return choose_notice(
+                    String::new(),
+                    format!("No matching session found for \"{query}\" on {scope}."),
+                );
+            }
+            NameMatch::Incomplete => {
+                let scope = transport.checked_machines_label(machine.as_deref());
+                return choose_notice(
+                    String::new(),
+                    format!(
+                        "Could not finish loading sessions on {scope} to find \"{query}\". Choose from the list or retry."
+                    ),
+                );
+            }
         }
-        transport.set_launch_machine(id.clone(), machine);
+        transport.set_launch_machine(id.clone(), machine.clone());
+    } else if let Some(requested_id) = &id {
+        use agstui_opencode_transport::LaunchLookup;
+        let mut refreshed = true;
+        if transport.lookup_launch_session(requested_id, machine.as_deref()) != LaunchLookup::Found
+        {
+            refreshed = refresh_for_launch(transport).await;
+        }
+        match transport.lookup_launch_session(requested_id, machine.as_deref()) {
+            LaunchLookup::Found => {}
+            LaunchLookup::Ambiguous { machines } => {
+                return choose_notice(
+                    requested_id.clone(),
+                    format!(
+                        "Session {requested_id} exists on multiple Macs ({machines}). Choose from the list."
+                    ),
+                );
+            }
+            LaunchLookup::OnOtherMachine { requested, other } => {
+                let notice = if !refreshed || transport.directory_partial() {
+                    format!(
+                        "Could not finish loading sessions on {requested} to find {requested_id}; it is on {other}. Choose from the list or retry."
+                    )
+                } else {
+                    format!(
+                        "Session {requested_id} was not found on {requested}; it is on {other}."
+                    )
+                };
+                return choose_notice(String::new(), notice);
+            }
+            LaunchLookup::Missing { scope } => {
+                let notice = if !refreshed || transport.directory_partial() {
+                    format!(
+                        "Could not finish loading sessions on {scope} to find {requested_id}. Choose from the list or retry."
+                    )
+                } else {
+                    format!("Session {requested_id} was not found on {scope}.")
+                };
+                return choose_notice(String::new(), notice);
+            }
+        }
     }
-    if let Some(id) = id
-        && transport
-            .open_session_with_navigation(&id, transport.begin_focus_navigation(&id))
+    if let Some(id) = id {
+        return match transport
+            .open_session_with_reason(&id, transport.begin_focus_navigation(&id))
             .await
-    {
-        return Route::Session { id: id.into() }.into();
+        {
+            Ok(()) => Route::Session { id: id.into() }.into(),
+            Err(reason) => choose_notice(
+                String::new(),
+                format!("Could not open session {id}: {reason}"),
+            ),
+        };
     }
     Route::Home.into()
 }

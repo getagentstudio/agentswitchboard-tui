@@ -11,8 +11,20 @@ async fn reconnect_and_picker_open_at_most_one_catchup_page() {
     let central = central_listing(vec![
         page(vec![summary(1, MACHINE, "first")], true),
         page(vec![summary(2, MACHINE, "tail")], false),
-        page(vec![summary(3, MACHINE, "elsewhere")], true),
-        page(vec![summary(4, MACHINE, "another")], true),
+        page(
+            vec![
+                summary(3, MACHINE, "elsewhere"),
+                summary(1, MACHINE, "first"),
+            ],
+            true,
+        ),
+        page(
+            vec![
+                summary(4, MACHINE, "another"),
+                summary(3, MACHINE, "elsewhere"),
+            ],
+            true,
+        ),
         // An interrupted membership walk must not borrow the cached completeness.
         page(vec![summary(5, MACHINE, "first")], true),
         page(vec![summary(5, MACHINE, "first")], true),
@@ -147,7 +159,10 @@ async fn fresh_screen_keeps_the_complete_tail_and_fetches_new_chats_after_an_out
         first_page(),
         last_page(),
         Err(LinkCallRefusal::CentralFault),
-        Ok(page(vec![summary(3, MACHINE, "new")], true)),
+        Ok(page(
+            vec![summary(3, MACHINE, "new"), summary(1, MACHINE, "first")],
+            true,
+        )),
     ])
     .await;
     let read = |mode| list.directory(mode, CancellationToken::new());
@@ -315,3 +330,6 @@ async fn failed_startup_retries_once_for_concurrent_readers_and_finds_the_tail()
     assert_eq!(read(DirectoryRead::AwaitInitial).await.unwrap(), full);
     assert_eq!(central.calls().len(), 5);
 }
+
+#[path = "catchup_overlap_test.rs"]
+mod catchup_overlap;

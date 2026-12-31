@@ -179,6 +179,13 @@ impl SwitchboardTransport {
         self.listed_on(&self.lock(), id)
     }
 
+    pub(crate) fn listed_reason(
+        &self,
+        id: &str,
+    ) -> Result<(SessionRef, ListedSession), (u16, String)> {
+        self.listed_on_reason(&self.lock(), id)
+    }
+
     /// Resolves `session` only on `machine`, so a session with the same ID on another Mac is
     /// never opened in its place. Other sessions resolve as listed.
     pub fn with_launch_machine(mut self, session: Option<String>, machine: Option<String>) -> Self {
@@ -200,8 +207,17 @@ impl SwitchboardTransport {
         state: &Screen,
         id: &str,
     ) -> Result<(SessionRef, ListedSession), Response> {
+        self.listed_on_reason(state, id)
+            .map_err(|(status, reason)| refusal(status, &reason))
+    }
+
+    pub(crate) fn listed_on_reason(
+        &self,
+        state: &Screen,
+        id: &str,
+    ) -> Result<(SessionRef, ListedSession), (u16, String)> {
         let SessionListViewState::Loaded { sessions, .. } = state.core.session_list() else {
-            return Err(refusal(409, "session list unavailable"));
+            return Err((409, "session list unavailable".into()));
         };
         let pinned = self.pinned_machine(id);
         let mut matches = sessions
@@ -209,19 +225,19 @@ impl SwitchboardTransport {
             .filter(|s| s.session_id == id && pinned.is_none_or(|m| s.machine_id == m));
         let session = matches
             .next()
-            .ok_or_else(|| refusal(404, "unknown session"))?;
+            .ok_or_else(|| (404, "unknown session".into()))?;
         if matches.next().is_some() {
-            return Err(refusal(409, "ambiguous session"));
+            return Err((409, "ambiguous session".into()));
         }
         let target = SessionRef {
             session_id: id.into(),
             endpoint: session
                 .endpoint
                 .clone()
-                .ok_or_else(|| refusal(409, "missing session endpoint"))?,
+                .ok_or_else(|| (409, "missing session endpoint".into()))?,
         };
         if !target.is_valid() {
-            return Err(refusal(400, "invalid session reference"));
+            return Err((400, "invalid session reference".into()));
         }
         Ok((target, session.clone()))
     }

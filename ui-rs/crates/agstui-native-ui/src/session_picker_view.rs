@@ -26,7 +26,7 @@ use std::{
 #[path = "sessions/session_picker_empty.rs"]
 mod session_picker_empty;
 
-const KEY: &str = "switchboard.agstui/switchboard.sessions";
+pub(crate) const KEY: &str = "switchboard.agstui/switchboard.sessions";
 struct Picker {
     root: View,
     body: View,
@@ -41,6 +41,7 @@ struct Picker {
     rows: RefCell<Vec<Row>>,
     page: Cell<usize>,
     retry: Cell<bool>,
+    error_notice: Option<String>,
     activity: RefCell<ViewportActivity>,
 }
 
@@ -118,7 +119,7 @@ pub(super) fn install(
     handle: PluginHandle,
     transport: Arc<SwitchboardTransport>,
     clock: Arc<dyn LinkClock>,
-) -> impl Fn(&Rc<Tui>, &str) + use<> {
+) -> impl Fn(&Rc<Tui>, &str, Option<String>) + use<> {
     let current = Rc::new(RefCell::new(None::<Rc<Picker>>));
     let open = current.clone();
     let window = tui.weak();
@@ -186,7 +187,7 @@ pub(super) fn install(
     tui.app.on_resize(move |_, _, _| resize());
     tui.app
         .on_message(move |_, _: &crate::desktop_actions::Refresh| repaint());
-    move |ui, query| {
+    move |ui, query, error_notice| {
         let theme = ui.page();
         let app = &ui.app;
         let input = Input::new(app)
@@ -240,6 +241,7 @@ pub(super) fn install(
             rows: RefCell::default(),
             page: Cell::new(1),
             retry: Cell::new(false),
+            error_notice,
             activity: RefCell::default(),
         });
         let weak = Rc::downgrade(&picker);
@@ -432,8 +434,21 @@ impl Picker {
             );
         }
         self.body.add(&tabs);
-        let page = usize::from(height).saturating_sub(4 + usize::from(notice.is_some())) / 3;
+        let error_lines = self.error_notice.as_deref().map_or(0, |text| {
+            text.chars().count().div_ceil(width.max(1)).max(1) + 1
+        });
+        let page =
+            usize::from(height).saturating_sub(4 + usize::from(notice.is_some()) + error_lines) / 3;
         self.page.set(page.max(1));
+        if let Some(error_text) = self.error_notice.as_deref() {
+            self.body.add(
+                &Text::new(app, error_text)
+                    .fg(theme.text.feedback.error.base)
+                    .wrap(WrapMode::Word)
+                    .width(Length::percent(100.0))
+                    .margin_edge(Edge::Bottom, 1),
+            );
+        }
         if let Some(text) = notice {
             self.body.add(
                 &Text::new(app, truncate_width(&text, width))
