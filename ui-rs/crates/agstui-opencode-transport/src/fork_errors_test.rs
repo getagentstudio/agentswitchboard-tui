@@ -18,7 +18,7 @@ async fn assert_fork_error(transport: SwitchboardTransport, reason: &str) {
 }
 
 #[tokio::test]
-async fn fork_errors_distinguish_an_unknown_outcome_from_an_unlisted_child() {
+async fn fork_errors_distinguish_an_unknown_outcome_from_an_invalid_child() {
     for (ending, reason) in [
         (
             json!({"kind":"mayHaveHappened"}),
@@ -41,7 +41,7 @@ async fn fork_errors_distinguish_an_unknown_outcome_from_an_unlisted_child() {
             "It may have been sent. Look at the session before you send it again.",
         ),
         (
-            json!({"kind":"forked","child":{"sessionId":"missing"}}),
+            json!({"kind":"forked","child":{"sessionId":"bad\0id"}}),
             "Fork created, refresh sessions to open it",
         ),
     ] {
@@ -104,5 +104,29 @@ async fn only_a_definite_refusal_restores_the_side_command_once_to_its_parent() 
             assert!(matches!(outcome, crate::SideQuestion::Unknown));
         }
         assert!(source.take_undelivered("ses_demo").is_none());
+    }
+}
+
+#[tokio::test]
+async fn fork_and_side_zero_list_calls_and_immediate_focus() {
+    for side in [false, true] {
+        let (transport, backend) = ready(
+            "forkSession",
+            json!({"kind":"forked","child":{"sessionId":"new-child"}}),
+        )
+        .await;
+        let reads = backend.directory_reads.load(Ordering::SeqCst);
+        let parent = transport.lock().focused.clone().unwrap();
+        if side {
+            transport.ask_side_question(&parent, "question").await;
+        } else {
+            let (status, _) = action(&transport, "POST", "/fork", json!({})).await;
+            assert_eq!(status, 200);
+        }
+        assert_eq!(backend.directory_reads.load(Ordering::SeqCst), reads);
+        let (child, row) = transport.listed("new-child").unwrap();
+        assert_eq!(child.endpoint, parent.endpoint);
+        assert_eq!(row.session_state.as_deref(), Some("active"));
+        assert!(transport.open_session("new-child").await);
     }
 }

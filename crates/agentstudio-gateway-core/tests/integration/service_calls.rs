@@ -440,3 +440,104 @@ async fn session_list_names_login_required_in_existing_unavailable_reply() {
         json!({"mcpResult":"error","kind":"unavailable","message":"login-required"})
     );
 }
+
+#[tokio::test]
+async fn invalid_recovery_page_is_refused_before_read_or_cache() {
+    use agentstudio_gateway_contract::session_read_wire::{
+        GatewayCounters, ORDINARY_PAGE_MESSAGE_LIMIT, PageSelector, ReadPageArguments,
+        RecoveryObservation,
+    };
+    let gateway = GatewayService::new(
+        Source,
+        GatewayScope::Single(target()),
+        ReadLimits::CANDIDATE,
+        Arc::new(Clock::default()),
+    );
+    let valid = ReadPageArguments {
+        target: target(),
+        selector: PageSelector::Newest,
+        message_limit: 10,
+        max_bytes: 400 * 1024,
+    };
+    for page in [
+        ReadPageArguments {
+            target: SessionRef {
+                session_id: "s-b".into(),
+                ..target()
+            },
+            ..valid.clone()
+        },
+        ReadPageArguments {
+            selector: PageSelector::OlderThan {
+                pin_id: "pin".into(),
+                before: DecimalPosition(9),
+            },
+            ..valid.clone()
+        },
+        ReadPageArguments {
+            message_limit: 0,
+            ..valid.clone()
+        },
+        ReadPageArguments {
+            message_limit: ORDINARY_PAGE_MESSAGE_LIMIT + 1,
+            ..valid.clone()
+        },
+        ReadPageArguments {
+            max_bytes: 0,
+            ..valid
+        },
+    ] {
+        let recovery = RecoveryObservation {
+            observe: observation(),
+            page,
+        };
+        let mut request = call(
+            "events_observe",
+            serde_json::value::to_raw_value(&recovery).unwrap(),
+        );
+        request.accepts_event_stream = true;
+        let answer = gateway
+            .dispatch_tool_call(request, CancellationToken::new())
+            .await;
+        assert!(
+            matches!(answer, Outcome::Refusal(EnvelopeCode::InvalidFrame)),
+            "{:?}",
+            recovery.page
+        );
+    }
+    let stats = call(
+        "gateway_stats",
+        serde_json::value::to_raw_value(&json!({})).unwrap(),
+    );
+    let Outcome::UnaryJson { body } = gateway
+        .dispatch_tool_call(stats, CancellationToken::new())
+        .await
+    else {
+        panic!("missing stats")
+    };
+    let doc: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let counters: GatewayCounters =
+        serde_json::from_value(doc["result"]["structuredContent"].clone()).unwrap();
+    assert_eq!(counters.page_requests_total, 0);
+    assert_eq!(counters.source_reads_total, 0);
+    assert_eq!(counters.sessions_cached, 0);
+}
+
+#[tokio::test]
+async fn directory_read_rejects_a_title_filter_before_listing() {
+    let central = CentralCounter::default();
+    let gateway = service(Arc::default()).with_central_session_list(central.clone());
+    let arguments = json!({"directoryRead":"catchup","titleFilter":"daily"});
+    let request = call(
+        "session_list",
+        serde_json::value::to_raw_value(&arguments).unwrap(),
+    );
+    let answer = gateway
+        .dispatch_tool_call(request, CancellationToken::new())
+        .await;
+    assert!(matches!(
+        answer,
+        Outcome::Refusal(EnvelopeCode::InvalidFrame)
+    ));
+    assert_eq!(central.0.load(Ordering::SeqCst), 0);
+}

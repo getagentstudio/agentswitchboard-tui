@@ -31,7 +31,7 @@ async fn reconnect_keeps_search_window_while_new_rows_arrive() {
         .unwrap();
     b.newest_order.store(20, SeqCst);
     let (_tx, mut stream) = follow(true);
-    t.restore_follow(generation, &target, &mut stream, &Arc::default())
+    t.restore_follow(generation, &target, &mut stream, &Arc::default(), None)
         .await
         .unwrap();
     assert!(!t.take_history_replacement("ses_demo"));
@@ -78,7 +78,7 @@ async fn lost_during_change_returns_unconfirmed_and_recovers_after_the_write() {
     assert!(matches!(poll!(&mut change),std::task::Poll::Ready(r) if r.status==400));
     assert_eq!(t.mode_wait_line(), Some("Mode not confirmed"));
     let (_tx, mut stream) = follow(false);
-    t.restore_follow(generation, &target, &mut stream, &Arc::default())
+    t.restore_follow(generation, &target, &mut stream, &Arc::default(), None)
         .await
         .unwrap();
     tokio::task::yield_now().await;

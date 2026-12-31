@@ -27,12 +27,24 @@ pub(super) async fn serve_tabs(
         let Ok(rpc) = serde_json::from_slice::<serde_json::Value>(&request[offset + 4..]) else {
             continue;
         };
+        let mut rpc = rpc;
+        let recovery = rpc["params"]["arguments"].get("page").cloned();
+        if recovery.is_some() {
+            assert_eq!(rpc["params"]["name"], "events_observe");
+            rpc["params"]["arguments"] = rpc["params"]["arguments"]["observe"].take();
+        }
         requests.remove(&id);
         for _ in 0..crate::shell_schedule::turns() {
             tokio::task::yield_now().await;
         }
         let (reply, paused) = {
             let mut calls = calls.lock().unwrap();
+            if rpc["params"]["name"] == "session_list"
+                && rpc["params"]["arguments"]["directoryRead"] == "membership"
+            {
+                assert!(rpc["params"]["arguments"].get("titleFilter").is_none());
+                calls.renewal.membership_checks += 1;
+            }
             let reply = if calls.central_down && rpc["params"]["name"] == "events_observe" {
                 let error = json!({"mcpResult":"error","kind":"unavailable","message":"Central could not be reached"});
                 let body=json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"content":[{"type":"text","text":error.to_string()}],"structuredContent":error,"isError":true}}).to_string();
@@ -77,6 +89,25 @@ pub(super) async fn serve_tabs(
                     reply
                 }
             };
+            let reply = if let Some(page) = &recovery
+                && reply.contains("text/event-stream")
+            {
+                let page_rpc =
+                    json!({"id":rpc["id"],"params":{"name":"session_read_page","arguments":page}});
+                let response = if calls.renewal.running {
+                    super::renewal_shell::running_reply(&page_rpc, &mut calls).unwrap()
+                } else {
+                    tab_response(&page_rpc, &mut calls)
+                };
+                let wire: serde_json::Value =
+                    serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+                let data = wire["result"]["structuredContent"].to_string();
+                let event = format!("event: recoveryEnd\ndata: {}\n\n", json!(data));
+                let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+                format!("{head}\r\n\r\n{:x}\r\n{event}\r\n{body}", event.len())
+            } else {
+                reply
+            };
             let paused = match rpc["params"]["name"].as_str() {
                 Some("session_command_submit")
                     if calls.actions.last().is_some_and(|a| {
@@ -88,7 +119,12 @@ pub(super) async fn serve_tabs(
                 Some("session_create") => calls.hold_create.take(),
                 Some("session_start_options") => calls.hold_options.take(),
                 Some("session_focus") => calls.hold_focus.take(),
-                Some("session_read_page") if calls.reopened => calls.hold_reopen_page.take(),
+                Some("session_read_page" | "events_observe")
+                    if calls.reopened
+                        && (recovery.is_some() || rpc["params"]["name"] == "session_read_page") =>
+                {
+                    calls.hold_reopen_page.take()
+                }
                 _ => None,
             };
             (reply, paused)

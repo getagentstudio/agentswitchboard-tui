@@ -41,6 +41,7 @@ fn list_failures_stay_visible_and_generations_are_per_session() {
     assert_eq!(
         core.approvals(&target()).unwrap().state,
         List::Unavailable {
+            approvals_unreadable_since_ms: None,
             generation: 2,
             reason: "offline".into()
         }
@@ -61,6 +62,7 @@ fn list_failures_stay_visible_and_generations_are_per_session() {
     assert_eq!(
         core.approvals(&target()).unwrap().state,
         List::Unavailable {
+            approvals_unreadable_since_ms: None,
             generation: 3,
             reason: "hidden".into()
         }

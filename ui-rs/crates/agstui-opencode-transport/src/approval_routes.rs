@@ -79,28 +79,7 @@ fn fresh_approval_items<'a>(
         .ok_or_else(|| form_error(409, words::QUESTION_STALE))
 }
 
-/// Whether the request still offers what the answer picks.
-fn answer_offered(offer: &GatewayWaitingApproval, answer: &GatewayApprovalAnswer) -> bool {
-    match (offer, answer) {
-        (
-            GatewayWaitingApproval::ProviderApproval { options, .. }
-            | GatewayWaitingApproval::ProviderToolRequest { options, .. },
-            GatewayApprovalAnswer::Approval { option_id },
-        ) => {
-            *option_id != 0
-                && options
-                    .iter()
-                    .filter(|option| option.id == *option_id)
-                    .count()
-                    == 1
-        }
-        (
-            GatewayWaitingApproval::ProviderQuestion { .. },
-            GatewayApprovalAnswer::Question { .. },
-        ) => true,
-        _ => false,
-    }
-}
+use crate::approval_reads::answer_offered;
 
 fn form_error(status: u16, message: &str) -> adapter_api::transport::Response {
     json_response(status, json!({"message":message}))
@@ -120,25 +99,16 @@ impl SwitchboardTransport {
         use std::time::Duration;
         const PAUSES: [u64; 5] = [1, 2, 4, 8, 15];
         let mut retry: Option<(ApprovalBaseline, usize)> = None;
-        let mut pause = 1;
+        let mut failures = 0;
         loop {
             if retry.as_ref().is_some_and(|(_, i)| *i >= PAUSES.len()) {
                 retry = None;
             }
-            let timer = if retry.is_none() && self.requests_unreadable() {
-                let deadline = self.clock.now().after(Duration::from_secs(pause));
-                tokio::select! {
-                    biased;
-                    ()=wake.notified()=>false,
-                    ()=self.clock.sleep_until(deadline)=>{
-                        if !self.requests_unreadable(){continue;}
-                        pause=(pause*2).min(30);
-                        true
-                    }
-                }
-            } else if let Some((_, index)) = &retry
-                && let Some(seconds) = PAUSES.get(*index)
-            {
+            let delay = retry
+                .as_ref()
+                .map(|(_, i)| *i)
+                .or_else(|| self.requests_unreadable().then_some(failures));
+            let timer = if let Some(seconds) = delay.and_then(|i| PAUSES.get(i)) {
                 let deadline = self.clock.now().after(Duration::from_secs(*seconds));
                 tokio::select! {
                     biased;
@@ -164,10 +134,29 @@ impl SwitchboardTransport {
                 let _ = wake.notified().now_or_never();
                 let trigger = active.pending_approval_read.take();
                 // A failed manual read wakes this loop only to arm its backoff.
+                if !timer {
+                    failures = 0;
+                }
                 if !timer && trigger.is_none() {
+                    retry = None;
+                    continue;
+                }
+                if timer
+                    && trigger.is_none()
+                    && retry.is_none()
+                    && !matches!(
+                        state
+                            .focused
+                            .as_ref()
+                            .and_then(|t| state.core.approvals(t))
+                            .map(|s| &s.state),
+                        Some(ApprovalListState::Unavailable { .. })
+                    )
+                {
                     continue;
                 }
                 if let Some(ApprovalTrigger::Hint(before)) = trigger {
+                    failures = 0;
                     // During a repeat, either request could explain the next change.
                     let baseline = if retry.is_some() {
                         ApprovalBaseline::NotKnown
@@ -194,7 +183,20 @@ impl SwitchboardTransport {
             };
             let _ = self.read_approvals(kind, revision).await;
             if !self.requests_unreadable() {
-                pause = 1;
+                failures = 0;
+            } else if timer {
+                failures = retry.as_ref().map_or(failures + 1, |(_, index)| *index);
+                if failures >= PAUSES.len() {
+                    self.update_screen(|state| {
+                        if state.generation == generation
+                            && let Some(target) = state.focused.clone()
+                        {
+                            state
+                                .core
+                                .exhaust_approval_retries(&target, self.clock.now_unix_ms());
+                        }
+                    });
+                }
             }
             if let Some((before, _)) = &retry
                 && approval_list_changed(&self.lock(), before)

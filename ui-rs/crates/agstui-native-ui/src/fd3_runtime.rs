@@ -67,6 +67,15 @@ pub fn run_with_query(
         }
     })?;
     let transport = Arc::new(transport);
+    if options.session.is_none() && transport.directory_partial() {
+        let directory = transport.clone();
+        app.spawn(
+            async move {
+                directory.finish_initial_directory().await;
+            },
+            |_, ()| {},
+        );
+    }
     let resume = ResumeReport::new(
         transport.clone(),
         launch_cwd,
@@ -99,6 +108,20 @@ async fn initial_route(
     transport.set_launch_machine(id.clone(), machine.clone());
     if !transport.refresh_sessions().await {
         return Route::Home.into();
+    }
+    if (id
+        .as_ref()
+        .is_some_and(|session| transport.session_machine(session).is_none())
+        || query.is_some())
+        && transport.directory_partial()
+    {
+        transport.finish_initial_directory().await;
+        if let Some(id) = &id
+            && transport.directory_partial()
+            && transport.session_machine(id).is_none()
+        {
+            return InitialView::Choose(id.clone());
+        }
     }
     if let Some(query) = query {
         let selection = transport.read_chat(|core, _, _, _, _, _| {

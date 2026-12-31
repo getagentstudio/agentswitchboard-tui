@@ -9,6 +9,7 @@ pub(super) struct Script {
     pub(super) running: bool,
     pub(super) end: Option<&'static str>,
     pub(super) removed: bool,
+    pub(super) membership_checks: usize,
     pub(super) refuse_next: bool,
 }
 
@@ -127,6 +128,7 @@ fn exercise(refused: bool, removed: bool, running: bool) {
                         assert!(removed);
                         assert_eq!(draft(), "send once");
                         assert_eq!(observations, 1);
+                        assert_eq!(calls.lock().unwrap().renewal.membership_checks, 1);
                         if checked {
                             cx.quit();
                             return;

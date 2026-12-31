@@ -500,7 +500,11 @@ async fn start_scope_is_checked_before_the_central_call() {
             ReadLimits::CANDIDATE,
             clock.clone(),
         )
-        .with_workspace_ext_source(LinkWorkspaceExtSource(client.clone(), machine.clone()));
+        .with_workspace_ext_source(LinkWorkspaceExtSource(
+            client.clone(),
+            machine.clone(),
+            Default::default(),
+        ));
         async move {
             let raw = args.to_string();
             let request = GatewayToolCall {

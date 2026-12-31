@@ -344,7 +344,17 @@ pub(crate) fn install(
         let handle = handle.clone();
         let clock = clock.clone();
         match action {
-            PluginAction::ShowSessions => show_sessions(&tui, ""),
+            PluginAction::ShowSessions => {
+                show_sessions(&tui, "");
+                if handle.has_session_directory() {
+                    tui.app.spawn(
+                        async move {
+                            transport.catchup_sessions().await;
+                        },
+                        move |_, ()| handle.state().refresh(),
+                    );
+                }
+            }
             PluginAction::OpenQuestion { parent, question } => {
                 crate::fork_question::send(&tui, transport, handle, parent, question)
             }

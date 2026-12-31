@@ -534,7 +534,7 @@ async fn return_preserves_history_and_publishes_the_missed_row() {
         b.newest_order.store(newest, SeqCst);
         let (_tx, mut stream) = follow(false);
         source
-            .restore_follow(generation, &target, &mut stream, &Arc::default())
+            .restore_follow(generation, &target, &mut stream, &Arc::default(), None)
             .await
             .unwrap();
         assert_eq!(source.take_history_replacement("ses_demo"), newest == 15);
@@ -572,7 +572,7 @@ async fn return_retries_failed_choices_without_another_list() {
     let requests = b.approval_calls.load(SeqCst);
     let (_tx, mut stream) = follow(false);
     source
-        .restore_follow(generation, &target, &mut stream, &Arc::default())
+        .restore_follow(generation, &target, &mut stream, &Arc::default(), None)
         .await
         .unwrap();
     for attempt in 1..=4 {

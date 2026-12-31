@@ -21,7 +21,7 @@ async fn a_new_router_run_explains_a_vanished_request_only_when_the_turn_stopped
             .unwrap();
         let (_tx, mut stream) = follow(true);
         source
-            .restore_follow(generation, &target, &mut stream, &Arc::default())
+            .restore_follow(generation, &target, &mut stream, &Arc::default(), None)
             .await
             .unwrap();
         assert_eq!(
@@ -45,7 +45,7 @@ async fn a_new_router_run_explains_a_vanished_request_only_when_the_turn_stopped
             .push_back(Some(answer(false)));
         let (_tx, mut stream) = follow(running);
         source
-            .restore_follow(generation, &target, &mut stream, &Arc::default())
+            .restore_follow(generation, &target, &mut stream, &Arc::default(), None)
             .await
             .unwrap();
         assert_eq!(

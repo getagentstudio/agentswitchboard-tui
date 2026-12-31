@@ -141,7 +141,7 @@ impl SwitchboardTransport {
                 notice: Some(message),
             }
         };
-        if !self.refresh_sessions().await || !self.can_open_fork(&child) {
+        if !self.upsert_fork(parent, id) {
             return unsent();
         }
         let rename = self

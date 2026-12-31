@@ -389,3 +389,14 @@ async fn reopening_needs_no_fresh_page_and_a_matching_ended_status_restarts_the_
     assert_eq!(t.may_follow(generation, &target), Some(true));
     assert_eq!(b.commands.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn archive_zero_list_calls() {
+    let (t, backend) = ready("archiveSession", json!({"kind":"archived"})).await;
+    let reads = backend.directory_reads.load(Ordering::SeqCst);
+    assert_eq!(action(&t, "POST", "/archive", json!({})).await.0, 200);
+    let (target, row) = t.listed("ses_demo").unwrap();
+    assert_eq!(row.session_state.as_deref(), Some("ended"));
+    assert!(t.chat_archived(&target));
+    assert_eq!(backend.directory_reads.load(Ordering::SeqCst), reads);
+}

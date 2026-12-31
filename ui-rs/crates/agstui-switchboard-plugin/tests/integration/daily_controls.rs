@@ -112,7 +112,6 @@ fn unserved_side_question_has_no_command() {
 }
 #[test]
 fn confirmed_actions_survive_revocation_without_affecting_another_tab() {
-    use agstui_switchboard_plugin::PluginAction;
     use opencode_plugin_abi::Action;
     use std::sync::{
         Arc,
@@ -171,9 +170,6 @@ fn confirmed_actions_survive_revocation_without_affecting_another_tab() {
             let toasts = host.toasts.take().unwrap();
             let messages: Vec<_> = toasts.iter().map(|t| t.message.as_str()).collect();
             assert_eq!(messages, if navigate { vec![] } else { vec![notice] });
-            if field == "archived" {
-                assert!(matches!(rx.try_recv(), Ok(PluginAction::RefreshSessions)));
-            }
             assert!(rx.try_recv().is_err());
             let closed = host.closed_tabs.take();
             if !navigate && field == "archived" {
@@ -187,8 +183,7 @@ fn confirmed_actions_survive_revocation_without_affecting_another_tab() {
 }
 
 #[test]
-fn only_confirmed_archive_refreshes_the_picker_and_close_stays_reloadable() {
-    use agstui_switchboard_plugin::PluginAction;
+fn confirmed_archive_uses_no_refresh_and_close_stays_reloadable() {
     use opencode_plugin_abi::Action;
     let mut host = Desktop::default();
     host.route = Route::Session {
@@ -232,7 +227,10 @@ fn only_confirmed_archive_refreshes_the_picker_and_close_stays_reloadable() {
     for reply in registry.replies() {
         reply(&host, RequestId(2), Ok(json!({"data":{"archived":true}})))
     }
-    assert!(matches!(rx.try_recv(), Ok(PluginAction::RefreshSessions)));
+    assert!(
+        rx.try_recv().is_err(),
+        "archive must not reload the directory"
+    );
     assert_eq!(
         host.toasts.borrow().as_ref().unwrap()[1].message,
         "Archived."

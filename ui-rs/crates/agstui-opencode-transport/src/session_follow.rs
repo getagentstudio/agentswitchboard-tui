@@ -74,7 +74,11 @@ impl SwitchboardTransport {
         if self.with_projection(|p| p.revoked()) != Some(true) {
             return Ok(());
         }
-        self.refresh_sessions().await;
+        // R72: only daemon revocation warrants a complete walk. Neither cached nor
+        // partial rows prove loss of membership (R54).
+        if !self.verify_membership().await {
+            return Err("membership unknown".into());
+        }
         let mut state = self.lock();
         if state.generation != generation || state.focused.as_ref() != Some(target) {
             return Err("session changed".into());
@@ -119,19 +123,37 @@ impl SwitchboardTransport {
         }
         let wake = std::sync::Arc::new(tokio::sync::Notify::new());
         let subscribe = async {
-            let mut stream = run_with_budget(
-                self.clock.as_ref(),
-                METADATA_CALL_BUDGET,
-                self.backend.observe(target.clone()),
-            )
-            .await
-            .map_err(|e| {
-                self.note_follow_failure(generation, &e);
-                e.to_string()
-            })?;
+            let returning = retrying || silent;
+            let read = async {
+                if returning {
+                    use agentstudio_gateway_contract::session_read_wire::{
+                        PageSelector, ReadPageArguments,
+                    };
+                    self.backend
+                        .observe_return(ReadPageArguments {
+                            target: target.clone(),
+                            selector: PageSelector::Newest,
+                            message_limit: self.limits.page_message_limit(),
+                            max_bytes: self.limits.page_max_bytes(),
+                        })
+                        .await
+                } else {
+                    self.backend
+                        .observe(target.clone())
+                        .await
+                        .map(|stream| (stream, None))
+                }
+            };
+            let (mut stream, baseline) =
+                run_with_budget(self.clock.as_ref(), METADATA_CALL_BUDGET, read)
+                    .await
+                    .map_err(|e| {
+                        self.note_follow_failure(generation, &e);
+                        e.to_string()
+                    })?;
 
             if retrying || silent {
-                self.restore_follow(generation, &target, &mut stream, &wake)
+                self.restore_follow(generation, &target, &mut stream, &wake, baseline)
                     .await?;
             }
             Ok::<_, String>(stream)

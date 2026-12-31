@@ -120,14 +120,28 @@ impl SessionSource for LinkSessionSource {
         request: ObserveArguments,
         cancellation: CancellationToken,
     ) -> Result<ObservationStream, SessionSourceError> {
+        self.observe_with_page(request, cancellation, None).await
+    }
+    async fn observe_with_page(
+        &self,
+        request: ObserveArguments,
+        cancellation: CancellationToken,
+        baseline: Option<&mut Option<crate::session::session_source::SourcePage>>,
+    ) -> Result<ObservationStream, SessionSourceError> {
         use futures_util::StreamExt;
         // A standalone source represents a single screen. Its next watch
         // explicitly replaces its previous watch (R6).
         let Some(open) = &self.2 else {
-            return self.0.observe(request, cancellation).await;
+            return self
+                .0
+                .observe_with_page(request, cancellation, baseline)
+                .await;
         };
         if let Ok(permit) = self.1.clone().try_acquire_owned() {
-            let stream = self.0.observe(request, cancellation).await?;
+            let stream = self
+                .0
+                .observe_with_page(request, cancellation, baseline)
+                .await?;
             return Ok(Box::pin(stream.map(move |event| {
                 let _keep = &permit;
                 event
@@ -138,7 +152,11 @@ impl SessionSource for LinkSessionSource {
             ()=cancellation.cancelled()=>return Err(SessionSourceError::Unavailable),
             result=open()=>result?,
         };
-        let stream = link.source.0.observe(request, cancellation).await?;
+        let stream = link
+            .source
+            .0
+            .observe_with_page(request, cancellation, baseline)
+            .await?;
         Ok(Box::pin(stream.map(move |event| {
             let _keep = (&link.source, &link.lifetime);
             event

@@ -64,6 +64,14 @@ pub trait GatewayBackendPort: Send + Sync {
     fn search(&self, args: SearchArguments) -> BoxFuture<'_, Result<SearchReply, BackendError>>;
     fn observe(&self, target: SessionRef)
     -> BoxFuture<'_, Result<ObservationStream, BackendError>>;
+    /// Reopen a follow and transfer its exact page cut when the backend reads
+    /// one. A stream-only source still needs the ordinary page operation.
+    fn observe_return(
+        &self,
+        args: ReadPageArguments,
+    ) -> BoxFuture<'_, Result<(ObservationStream, Option<ReadPageReply>), BackendError>> {
+        Box::pin(async move { self.observe(args.target).await.map(|stream| (stream, None)) })
+    }
     fn focus_session(
         &self,
         args: SessionFocusArguments,

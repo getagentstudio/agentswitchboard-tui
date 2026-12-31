@@ -168,6 +168,7 @@ async fn approval_listing_never_turns_a_refused_upgrade_into_an_empty_list() {
     let source = CentralPersonLinkApprovalSource::new(
         Arc::new(reader),
         "01938a3e-7c2d-7a11-8b22-334455667741".parse().unwrap(),
+        Default::default(),
     );
     let result = source
         .list_waiting_approvals(&super::service_calls::target())

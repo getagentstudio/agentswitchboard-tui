@@ -101,6 +101,17 @@ fn exercise_navigation(case: Case) {
         let mut phase = 0;
         let mut answer = Some(resume);
         let mut picked = None;
+        // A render can see the transport close before PromptWait receives its
+        // Refresh. Check the failure reason on the first frame after that message.
+        let relay_refreshed = Rc::new(Cell::new(false));
+        let acknowledged = relay_refreshed.clone();
+        let relay = source.clone();
+        tui.app
+            .on_message(move |_, _: &crate::desktop_actions::Refresh| {
+                if relay.relay_is_closed() {
+                    acknowledged.set(true);
+                }
+            });
         let settled = Rc::new(Cell::new(false));
         tui.app.on_headless_frame(move |cx, frame| {
             let ui = weak.upgrade().unwrap();
@@ -285,7 +296,10 @@ fn exercise_navigation(case: Case) {
                     assert!(!home);
                     &[]
                 }
-                3 if (session || case == Case::MissingMac) && !screen.contains("Waiting for ") => {
+                3 if (session || case == Case::MissingMac)
+                    && (case != Case::LostRelay || relay_refreshed.get())
+                    && !screen.contains("Waiting for ") =>
+                {
                     assert_eq!(editor_state(&ui).unwrap().0, "go");
                     let reason = ui
                         .toasts

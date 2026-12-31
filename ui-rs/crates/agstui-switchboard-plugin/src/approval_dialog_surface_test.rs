@@ -70,6 +70,7 @@ fn persistent_decision_requires_explicit_permission_at_display_and_dispatch() {
         .as_mut()
         .unwrap()
         .state = ApprovalListState::Unavailable {
+        approvals_unreadable_since_ms: None,
         generation: 2,
         reason: "offline".into(),
     };

@@ -38,6 +38,7 @@ async fn pending_start_notices_belong_to_one_subscription_and_the_same_focus() {
         });
         open(&client).await;
         client.show_home();
+        let reads = peer.directory_reads.load(Ordering::SeqCst);
         let create = json!({"id":"ses_local","agent":"Claude · Code","model":{"providerID":"claude","id":"a"}});
         assert_eq!(send(&client, "session", Some(create)).await.status, 200);
         let first = send(
@@ -47,6 +48,7 @@ async fn pending_start_notices_belong_to_one_subscription_and_the_same_focus() {
         )
         .await;
         assert_eq!(first.status, 200);
+        assert_eq!(peer.directory_reads.load(Ordering::SeqCst), reads);
         assert!(matches!(
             client.lock().selection.provisional,
             Some(ProvisionalTab::AwaitingEvents(_))

@@ -96,8 +96,11 @@ fn list(
     Result<Vec<GatewayWaitingApproval>, ApprovalSourceError>,
 ) {
     let history = History::with_approval_pages(pages);
-    let source =
-        CentralPersonLinkApprovalSource::new(history.client.clone(), MACHINE.parse().unwrap());
+    let source = CentralPersonLinkApprovalSource::new(
+        history.client.clone(),
+        MACHINE.parse().unwrap(),
+        Default::default(),
+    );
     let start = history.now();
     let result = source
         .list_waiting_approvals(&target("seen"))

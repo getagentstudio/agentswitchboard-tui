@@ -137,6 +137,7 @@ fn unreadable_list_never_triggers_desktop_attention() {
     let host = Notified::default();
     let mut screen = session("one", &["a"]);
     screen.approvals.as_mut().unwrap().state = ApprovalListState::Unavailable {
+        approvals_unreadable_since_ms: None,
         generation: 1,
         reason: "timeout".into(),
     };

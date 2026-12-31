@@ -88,7 +88,13 @@ fn approval(active: &ActiveSession) -> Option<String> {
     let item = match &active.approvals.as_ref()?.state {
         ApprovalListState::Ready { items, .. } => items.first()?,
         ApprovalListState::Unavailable { reason, .. } if reason != NO_APPROVAL_SOURCE => {
-            return Some("Approvals unavailable".into());
+            return Some(
+                active
+                    .approvals
+                    .as_ref()?
+                    .retry_notice()
+                    .unwrap_or_else(|| "Approvals unavailable".into()),
+            );
         }
         _ => return None,
     };

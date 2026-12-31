@@ -68,6 +68,7 @@ struct LocalFrameSchemas {
     session_settings_change: Routed<client::SettingsChangeResponse>,
     session_attachment_stage: Routed<StageResponse>,
     session_attachment_finalize: Routed<CommandResponse>,
+    recovery_observation: agentstudio_gateway_contract::session_read_wire::RecoveryObservation,
     session_list_arguments: SessionListArguments,
     session_list_reply: SessionListReply,
     read_page_arguments: ReadPageArguments,

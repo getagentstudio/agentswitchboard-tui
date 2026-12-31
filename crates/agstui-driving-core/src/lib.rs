@@ -14,6 +14,7 @@ pub use paging::transcript_paging;
 pub use transcript_paging::TranscriptPaging;
 mod session_key;
 mod session_state;
+pub use session_state::DirectoryState;
 pub mod writing_book;
 
 pub use backend_port::{

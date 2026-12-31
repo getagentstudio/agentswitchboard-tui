@@ -325,3 +325,11 @@ pub struct GatewayCounters {
 #[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayStatsArguments {}
+
+/// Opt-in local observation that returns the assembled page from the follow's cut.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryObservation {
+    pub observe: crate::session_contract::ObserveArguments,
+    pub page: ReadPageArguments,
+}

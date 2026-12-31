@@ -302,7 +302,19 @@ impl SwitchboardTransport {
             state.selection.alias = Some((input.id.clone(), target.clone()));
         }
         let id = &target.session_id;
-        if !self.refresh_sessions().await {
+        self.insert_session(
+            agentstudio_gateway_contract::session_list_wire::ListedSession {
+                machine_id: args.target_machine_id,
+                workspace_id: args.workspace_id,
+                session_id: id.clone(),
+                endpoint: Some(target.endpoint.clone()),
+                title: String::new(),
+                session_state: None,
+                registered_at_ms: None,
+                machine_label: None,
+            },
+        );
+        if !self.listed(id).is_ok_and(|(listed, _)| listed == target) {
             return Err(denied(words::START_UNKNOWN));
         }
         // Reserve under the same lock as show_home. A later return to Home
