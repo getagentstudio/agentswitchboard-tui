@@ -29,10 +29,10 @@ Take each enrolled Mac where `agstui` is installed, secondary Macs first.
 
 ## 4. Read-only smoke
 
-Use the owner's running production Router and signed-in identity. On each Mac, whoever installed shows:
+Use the owner's running production Router and signed-in identity. Show:
 
-- the login works: `agstui` connects with that identity and asks for no new login;
-- the programs that answer are the ones just installed: each running process runs from this version's folder. A link or `--version` doesn't prove it, because an older process can keep answering after the switch;
+- the login works, with no new login asked for;
+- the app's running programs come from this version's folder, with no older one still answering;
 - traffic in both directions (`rxbytes > 0` and `txbytes > 0`);
 - the `gateway.sock` bind at `0600`;
 - the session list and one opened session in `agstui`;
