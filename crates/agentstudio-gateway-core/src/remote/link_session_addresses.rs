@@ -386,7 +386,9 @@ impl Directory {
             }
         }
         self.rows = rows;
-        self.state = if complete {
+        // A one-page merge changes the rows it saw, not the coverage already
+        // established by the initial walk. Only the walk above may evict unseen rows.
+        self.state = if complete || self.state == DirectoryLoadState::Complete {
             DirectoryLoadState::Complete
         } else {
             DirectoryLoadState::Partial

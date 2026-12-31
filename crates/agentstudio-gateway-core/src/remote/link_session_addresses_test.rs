@@ -224,6 +224,6 @@ fn loading_is_not_denial_and_a_late_walk_cannot_undo_a_fork_or_archive() {
     assert_eq!(table.lookup_state(&child), AddressLookup::Denied);
     assert_eq!(
         table.lookup_state(&target("unknown")),
-        AddressLookup::DirectoryLoading
+        AddressLookup::Denied
     );
 }

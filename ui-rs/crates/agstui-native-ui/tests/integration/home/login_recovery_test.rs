@@ -28,6 +28,7 @@ struct SignIn {
     signed_in: AtomicBool,
     lists: AtomicUsize,
     timers: AtomicUsize,
+    reads: std::sync::Mutex<Vec<Value>>,
     clock: ManualLinkClock,
 }
 
@@ -62,6 +63,11 @@ impl relay_server::Script for Directory {
         let endpoint = json!({"endpointId":"antigravity-local","serviceId":"00000000-0000-0000-0000-000000000001"});
         match name {
             "session_list" => {
+                self.state
+                    .reads
+                    .lock()
+                    .ok()?
+                    .push(args["directoryRead"].clone());
                 self.state.lists.fetch_add(1, SeqCst);
                 if !self.state.signed_in.load(SeqCst) {
                     let message = match self.startup {
@@ -73,10 +79,15 @@ impl relay_server::Script for Directory {
                         json!({"mcpResult":"error","kind":"unavailable","message":message}),
                     );
                 }
+                let title = if args["directoryRead"] == "catchup" {
+                    "Updated chat"
+                } else {
+                    "Recovered chat"
+                };
                 Some(
                     json!({"machines":[{"machineId":"desktop","thisMac":true,"endpoints":[endpoint],"reachable":true}],
                     "sessions":[{"sessionId":SESSION,"machineId":"desktop",
-                    "title":"Recovered chat","workspaceId":WORKSPACE,"endpoint":endpoint}]}),
+                    "title":title,"workspaceId":WORKSPACE,"endpoint":endpoint}]}),
                 )
             }
             "session_start_options" => {
@@ -201,6 +212,10 @@ fn picker_retries_once_per_deadline_and_stops_after_login() {
             3 if screen.contains("Recovered chat") => {
                 assert!(!screen.contains("signed out") && !screen.contains("sign-in"));
                 assert_eq!(lists, 3);
+                assert_eq!(
+                    *state.reads.lock().unwrap(),
+                    ["cached", "awaitInitial", "awaitInitial"]
+                );
                 state.clock.advance(Duration::from_secs(30));
             }
             4 => {
@@ -354,3 +369,41 @@ fn link_up_revives_the_picker_and_home_with_working_shift_tab() {
 
 #[path = "destination_choices_test.rs"]
 mod destination_choices;
+
+#[test]
+fn opening_sessions_after_recovery_keeps_a_complete_nonmatching_search() {
+    let mut phase = 0;
+    exercise(Startup::SignedOut, move |ui, screen, state| {
+        if phase >= 1 {
+            assert!(!screen.contains("Partial list"), "{screen}");
+            assert!(!screen.contains("Session may still be loading"), "{screen}");
+        }
+        match phase {
+            0 if screen.contains(SIGNED_OUT) => {
+                state.signed_in.store(true, SeqCst);
+                press_key(&ui.app, "r");
+            }
+            1 if screen.contains("Recovered chat") => press_key(&ui.app, "escape"),
+            2 if !ui.dialogs.is_open() => {
+                let weak = ui.weak();
+                ui.app.defer(move |_| {
+                    weak.upgrade()
+                        .unwrap()
+                        .keymap
+                        .dispatch("switchboard.sessions", None);
+                });
+            }
+            3 if screen.contains("Updated chat") => press_key(&ui.app, "z"),
+            4 if screen.contains("No matching sessions") => {
+                assert_eq!(
+                    *state.reads.lock().unwrap(),
+                    ["cached", "awaitInitial", "catchup"]
+                );
+                return true;
+            }
+            _ => return false,
+        }
+        phase += 1;
+        false
+    });
+}

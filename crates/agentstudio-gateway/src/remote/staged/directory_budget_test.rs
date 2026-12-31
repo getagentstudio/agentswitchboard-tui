@@ -9,6 +9,9 @@ async fn reconnect_and_picker_open_at_most_one_catchup_page() {
         page(vec![summary(2, MACHINE, "tail")], false),
         page(vec![summary(3, MACHINE, "elsewhere")], true),
         page(vec![summary(4, MACHINE, "another")], true),
+        // An interrupted membership walk must not borrow the cached completeness.
+        page(vec![summary(5, MACHINE, "first")], true),
+        page(vec![summary(5, MACHINE, "first")], true),
         page(vec![summary(5, MACHINE, "first")], true),
         page(vec![summary(6, MACHINE, "last")], false),
     ])
@@ -38,13 +41,21 @@ async fn reconnect_and_picker_open_at_most_one_catchup_page() {
     for (expected, id) in [(3, "elsewhere"), (4, "another")] {
         let list = read(DirectoryRead::Catchup).await.unwrap();
         assert_eq!(central.calls().len(), expected);
-        assert!(list.partial);
+        assert!(
+            !list.partial,
+            "a catch-up must keep the completed directory"
+        );
+        assert!(!read(DirectoryRead::Cached).await.unwrap().partial);
         assert_eq!(list.sessions[0].session_id, id);
         assert!(list.sessions.iter().any(|s| s.session_id == "tail"));
     }
+    let interrupted = read(DirectoryRead::Membership).await.unwrap();
+    assert!(interrupted.partial);
+    assert!(interrupted.sessions.iter().any(|s| s.session_id == "tail"));
+    assert_eq!(central.calls().len(), 6);
     let verified = read(DirectoryRead::Membership).await.unwrap();
     assert!(!verified.partial);
-    assert_eq!(central.calls().len(), 6);
+    assert_eq!(central.calls().len(), 8);
     assert_eq!(
         verified
             .sessions
@@ -53,4 +64,95 @@ async fn reconnect_and_picker_open_at_most_one_catchup_page() {
             .collect::<Vec<_>>(),
         ["first", "last"]
     );
+}
+
+#[tokio::test]
+async fn failed_startup_retries_once_for_concurrent_readers_and_finds_the_tail() {
+    use agentstudio_gateway_contract::session_list_wire::DirectoryRead;
+    use agentstudio_gateway_core::remote::central_session_list::{
+        CentralListError, CentralSessionListSource,
+    };
+    use central_link_protocol::LinkCallRefusal;
+    use tokio_util::sync::CancellationToken;
+    let replies = Mutex::new(
+        [
+            Err(LinkCallRefusal::CentralFault),
+            Err(LinkCallRefusal::NotPermitted),
+            Ok(page(vec![summary(1, MACHINE, "first")], true)),
+            Ok(page(vec![summary(1, MACHINE, "first")], true)),
+            Ok(page(vec![summary(2, MACHINE, "tail")], false)),
+        ]
+        .into_iter(),
+    );
+    let central = FakePersonCentral::start(
+        Arc::new(move |call| {
+            let CentralCall::ListPersonSessions(request) = call else {
+                panic!("unexpected RPC")
+            };
+            match replies.lock().unwrap().next().expect("unexpected page") {
+                Err(reason) => TypedCallResult::Refused { reason },
+                Ok(body) => TypedCallResult::Answered {
+                    reply: ListPersonSessionsRpc::reply(Envelope {
+                        target: request.target.clone(),
+                        body,
+                    }),
+                },
+            }
+        }),
+        Some(LINK_SUBPROTOCOL),
+        AfterReply::KeepOpen,
+    )
+    .await;
+    let clock = Arc::new(ManualLinkClock::at_unix_ms(1));
+    let client = Arc::new(crate::desktop_central_transport::desktop_client(
+        central.settings(),
+        clock.clone(),
+    ));
+    let list = PersonLinkSessionList::new(
+        client,
+        Default::default(),
+        machine_routes(),
+        MACHINE.parse().unwrap(),
+        clock,
+    );
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    assert_eq!(
+        list.initial_refresh().await,
+        Err(CentralListError::Refused("central-fault"))
+    );
+    assert_eq!(
+        read(DirectoryRead::Cached).await,
+        Err(CentralListError::Refused("central-fault"))
+    );
+    assert_eq!(central.calls().len(), 1);
+    assert_eq!(
+        read(DirectoryRead::AwaitInitial).await,
+        Err(CentralListError::Refused("not-permitted"))
+    );
+    assert_eq!(
+        read(DirectoryRead::Cached).await,
+        Err(CentralListError::Refused("not-permitted"))
+    );
+    assert_eq!(central.calls().len(), 2);
+    let partial = read(DirectoryRead::Catchup).await.unwrap();
+    assert!(partial.partial);
+    assert_eq!(partial.sessions.len(), 1);
+    assert_eq!(central.calls().len(), 3);
+    let (first, second) = tokio::join!(
+        read(DirectoryRead::AwaitInitial),
+        read(DirectoryRead::AwaitInitial)
+    );
+    let full = first.unwrap();
+    assert_eq!(second.unwrap(), full);
+    assert!(!full.partial);
+    assert_eq!(
+        full.sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "tail"]
+    );
+    assert_eq!(read(DirectoryRead::Cached).await.unwrap(), full);
+    assert_eq!(read(DirectoryRead::AwaitInitial).await.unwrap(), full);
+    assert_eq!(central.calls().len(), 5);
 }

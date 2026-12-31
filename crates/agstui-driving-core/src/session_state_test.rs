@@ -259,6 +259,14 @@ fn directory_state_machine_hegel_properties() {
         "superseded",
         "race",
         "recovered",
+        "legacy",
+        "cached",
+        "await initial",
+        "catchup",
+        "membership",
+        "timeout",
+        "explicit error",
+        "complete catchup",
     ]);
     hegel::Hegel::new(|tc| {
         let clock = ManualLinkClock::new();
@@ -267,7 +275,13 @@ fn directory_state_machine_hegel_properties() {
         let mut generation = 0;
         let mut rows = Vec::<ListedSession>::new();
         for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(24)) {
-            let background = tc.draw(gs::booleans());
+            let mode = tc.draw(gs::sampled_from(vec![
+                None,
+                Some(DirectoryRead::Cached),
+                Some(DirectoryRead::AwaitInitial),
+                Some(DirectoryRead::Catchup),
+                Some(DirectoryRead::Membership),
+            ]));
             let previous = expected;
             let overlap = tc.draw(gs::booleans());
             for _ in 0..=usize::from(overlap) {
@@ -276,7 +290,7 @@ fn directory_state_machine_hegel_properties() {
                 ));
                 generation += 1;
                 let arguments = SessionListArguments {
-                    directory_read: background.then_some(DirectoryRead::Catchup),
+                    directory_read: mode,
                     ..Default::default()
                 };
                 let effect = core.apply(Event::RequestSessionList {
@@ -339,7 +353,10 @@ fn directory_state_machine_hegel_properties() {
                 rows.insert(0, row);
             }
             let saved = core.session_list().clone();
-            let partial = tc.draw(gs::booleans());
+            // This is the gateway's merged directory, including any unseen tail.
+            let preserves_complete =
+                mode == Some(DirectoryRead::Catchup) && previous == State::Complete;
+            let partial = !preserves_complete && tc.draw(gs::booleans());
             let reply = SessionListReply {
                 machines: None,
                 workspaces: None,
@@ -355,7 +372,9 @@ fn directory_state_machine_hegel_properties() {
                 assert_eq!(core.session_list(), &saved);
                 reached.mark("superseded");
             }
-            if tc.draw(gs::booleans()) {
+            let success = tc.draw(gs::booleans());
+            let timeout = tc.draw(gs::booleans());
+            if success {
                 core.apply(Event::SessionListAnswered {
                     generation,
                     reply: Ok(reply),
@@ -371,8 +390,16 @@ fn directory_state_machine_hegel_properties() {
                     State::Complete
                 };
             } else {
-                core.apply(Event::SessionListTimedOut { generation });
-                if (background || changed.is_some()) && !rows.is_empty() {
+                let failure = if timeout {
+                    Event::SessionListTimedOut { generation }
+                } else {
+                    Event::SessionListAnswered {
+                        generation,
+                        reply: Err("offline".into()),
+                    }
+                };
+                core.apply(failure);
+                if (mode.is_some() || changed.is_some()) && !rows.is_empty() {
                     expected = State::Stale;
                 } else {
                     expected = State::Failed;
@@ -383,9 +410,34 @@ fn directory_state_machine_hegel_properties() {
             match core.session_list() {
                 View::Loaded { sessions, .. } => assert_eq!(sessions, &rows),
                 View::Error {
-                    generation: failed, ..
-                } => assert_eq!(*failed, generation),
+                    generation: failed,
+                    message,
+                } => {
+                    assert_eq!(*failed, generation);
+                    assert_eq!(
+                        message,
+                        if timeout {
+                            "session list timed out"
+                        } else {
+                            "offline"
+                        }
+                    );
+                }
                 _ => panic!("request did not settle"),
+            }
+            assert_eq!(core.accepted_directory_read(generation), success);
+            reached.mark(match mode {
+                None => "legacy",
+                Some(DirectoryRead::Cached) => "cached",
+                Some(DirectoryRead::AwaitInitial) => "await initial",
+                Some(DirectoryRead::Catchup) => "catchup",
+                Some(DirectoryRead::Membership) => "membership",
+            });
+            if !success {
+                reached.mark(if timeout { "timeout" } else { "explicit error" });
+            }
+            if success && preserves_complete {
+                reached.mark("complete catchup");
             }
             let saved = core.session_list().clone();
             core.apply(Event::SessionListTimedOut { generation });

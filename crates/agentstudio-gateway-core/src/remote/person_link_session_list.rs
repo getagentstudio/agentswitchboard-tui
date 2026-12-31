@@ -11,7 +11,7 @@ use crate::{
 };
 use agentstudio_link_core::LinkClock;
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::session::gateway_scope::SessionEndpointResolver;
@@ -59,7 +59,8 @@ pub struct PersonLinkSessionList<T: CentralEndpointTarget = PersonLinkUrl> {
     local: bool,
     clock: Arc<dyn LinkClock>,
     walk: tokio::sync::Mutex<()>,
-    initial: tokio::sync::OnceCell<Result<(), CentralListError>>,
+    initial: tokio::sync::OnceCell<()>,
+    initial_error: Mutex<Option<CentralListError>>,
 }
 
 /// Which machines' sessions the list keeps. Any other machine's are dropped unread.
@@ -112,6 +113,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         addresses.start_loading();
         Self {
             initial: Default::default(),
+            initial_error: Default::default(),
             walk: Default::default(),
             client,
             addresses,
@@ -161,9 +163,16 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
 
     pub async fn initial_refresh(&self) -> Result<(), CentralListError> {
         self.initial
-            .get_or_init(|| async { self.refresh(None).await.map(|_| ()) })
+            .get_or_try_init(|| async {
+                let result = self.refresh(None).await.map(|_| ());
+                *self
+                    .initial_error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = result.as_ref().err().cloned();
+                result
+            })
             .await
-            .clone()
+            .copied()
     }
 
     pub async fn refresh_catchup_page(&self) -> Result<SessionListReply, CentralListError> {
@@ -257,7 +266,13 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 complete,
                 Some(rows),
             );
-            self.cached_reply(refresh_deadline).await
+            let mut reply = self.cached_reply(refresh_deadline).await?;
+            // A truncated membership walk cannot prove removal even when the
+            // directory shown to the picker was complete before the request.
+            if !catchup && !reached_end {
+                reply.partial = true;
+            }
+            Ok(reply)
         } else {
             self.addresses.replace_from_machines(
                 self.routes.as_ref(),
@@ -347,11 +362,15 @@ impl<T: CentralEndpointTarget> CentralSessionListSource for PersonLinkSessionLis
                         if mode == DirectoryRead::AwaitInitial && self.initial.get().is_none() {
                             self.initial_refresh().await?;
                         }
-                        if let Some(Err(error)) = self.initial.get()
-                            && self.addresses.load_state()
-                                == super::link_session_addresses::DirectoryLoadState::Failed
+                        if self.addresses.load_state()
+                            == super::link_session_addresses::DirectoryLoadState::Failed
+                            && let Some(error) = self
+                                .initial_error
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .clone()
                         {
-                            return Err(error.clone());
+                            return Err(error);
                         }
                         self.cached_reply(self.clock.now()).await
                     }

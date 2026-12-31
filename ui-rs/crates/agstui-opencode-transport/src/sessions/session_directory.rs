@@ -17,13 +17,16 @@ enum DirectoryRead {
 
 impl SwitchboardTransport {
     pub(crate) async fn sessions(&self) -> Reply {
-        let retry = matches!(
-            self.lock().core.directory_state(),
-            agstui_driving_core::DirectoryState::Failed
-                | agstui_driving_core::DirectoryState::Stale
-        );
-        self.read_directory(if retry { Mode::Catchup } else { Mode::Cached })
-            .await
+        use agstui_driving_core::DirectoryState;
+        let mode = match self.lock().core.directory_state() {
+            // After a failed cold start there is no full directory to catch up.
+            DirectoryState::Failed => Mode::AwaitInitial,
+            DirectoryState::Stale => Mode::Catchup,
+            DirectoryState::Loading | DirectoryState::Partial | DirectoryState::Complete => {
+                Mode::Cached
+            }
+        };
+        self.read_directory(mode).await
     }
     pub fn directory_partial(&self) -> bool {
         matches!(
