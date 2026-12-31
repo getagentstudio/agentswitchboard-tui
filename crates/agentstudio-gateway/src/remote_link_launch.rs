@@ -244,6 +244,7 @@ pub(crate) async fn serve_remote_link(
     if matches!(&live_peer, ActivePeer::Broker { .. }) {
         server = server.with_local_activity();
     }
+    let _initial_directory;
     let refresh = match mode {
         TicketMode::Central(reader) => {
             // Approvals are listed and answered as the signed-in person over the same
@@ -251,10 +252,11 @@ pub(crate) async fn serve_remote_link(
             server = server.with_approval_source(CentralPersonLinkApprovalSource::new(
                 reader.client.clone(),
                 central_machine_id.clone(),
+                addresses.clone(),
             ));
             let list = PersonLinkSessionList::new(
                 reader.client.clone(),
-                addresses,
+                addresses.clone(),
                 routes.clone(),
                 central_machine_id.clone(),
                 clock.clone(),
@@ -263,20 +265,23 @@ pub(crate) async fn serve_remote_link(
                 ActivePeer::Broker { .. } => list,
                 ActivePeer::Static(_) => list.remote_peer(),
             };
-            // Once now, so a target is readable before the screen lists anything.
-            match list.refresh(None).await {
-                Ok(listed) => eprintln!(
-                    "gateway-session-list-read sessions={}",
-                    listed.sessions.len()
-                ),
-                Err(error) => eprintln!("gateway-session-list-unread reason={error}"),
-            }
+            let list = Arc::new(list);
+            let loading = list.clone();
+            let (settled, readiness) = tokio::sync::oneshot::channel();
+            _initial_directory = OwnedTask(tokio::spawn(async move {
+                if let Err(error) = loading.initial_refresh().await {
+                    eprintln!("gateway-session-list-unread reason={error}");
+                }
+                let _ = settled.send(());
+            }));
             server = server
+                .with_directory_readiness(readiness)
                 .with_central_session_list(list)
                 .with_workspace_ext_source(
                     crate::remote::person_link_session_create::LinkWorkspaceExtSource(
                         reader.client.clone(),
                         central_machine_id,
+                        addresses,
                     ),
                 );
             let (refresh_now, refresh_rings) = mpsc::channel(1);

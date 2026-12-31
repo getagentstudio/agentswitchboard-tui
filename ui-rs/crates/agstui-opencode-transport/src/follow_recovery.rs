@@ -118,6 +118,7 @@ impl SwitchboardTransport {
         target: &SessionRef,
         stream: &mut ObservationStream,
         wake: &Arc<Notify>,
+        baseline: Option<agentstudio_gateway_contract::session_read_wire::ReadPageReply>,
     ) -> Result<(), String> {
         let (revision, was_revoked) = {
             let mut state = self.lock();
@@ -158,9 +159,14 @@ impl SwitchboardTransport {
                 break;
             }
         }
-        let page = events
-            .during(METADATA_CALL_BUDGET, self.backend.read_page(args))
-            .await?;
+        let page = match baseline {
+            Some(page) => page,
+            None => {
+                events
+                    .during(METADATA_CALL_BUDGET, self.backend.read_page(args))
+                    .await?
+            }
+        };
         let delta = events
             .projection
             .publish(ticket.clone(), page)
@@ -262,7 +268,10 @@ impl SwitchboardTransport {
         let owner = self.clone();
         let chat = target.clone();
         tokio::spawn(async move {
-            let _ = tokio::join!(owner.sessions(), owner.return_choices(chat, revision));
+            let _ = tokio::join!(
+                owner.catchup_sessions(),
+                owner.return_choices(chat, revision)
+            );
         });
         Ok(())
     }

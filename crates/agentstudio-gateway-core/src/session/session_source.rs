@@ -170,6 +170,17 @@ pub trait SessionSource: Send + Sync {
         request: ObserveArguments,
         cancellation: CancellationToken,
     ) -> impl Future<Output = Result<ObservationStream, SessionSourceError>> + Send;
+    /// Transfer the pinned source page to the local assembler when the caller
+    /// requests a reconnect baseline. Sources without a page still emit their cut.
+    fn observe_with_page(
+        &self,
+        request: ObserveArguments,
+        cancellation: CancellationToken,
+        _baseline: Option<&mut Option<SourcePage>>,
+    ) -> impl Future<Output = Result<ObservationStream, SessionSourceError>> + Send {
+        self.observe(request, cancellation)
+    }
+
     /// Read one page of saved items. A cancelled read ends with `Cancelled` and never
     /// returns a page.
     fn read_page(
@@ -254,6 +265,16 @@ impl<S: SessionSource> SessionSource for std::sync::Arc<S> {
         cancellation: CancellationToken,
     ) -> Result<ObservationStream, SessionSourceError> {
         self.as_ref().observe(request, cancellation).await
+    }
+    async fn observe_with_page(
+        &self,
+        request: ObserveArguments,
+        cancellation: CancellationToken,
+        baseline: Option<&mut Option<crate::session::session_source::SourcePage>>,
+    ) -> Result<ObservationStream, SessionSourceError> {
+        self.as_ref()
+            .observe_with_page(request, cancellation, baseline)
+            .await
     }
     async fn read_page(
         &self,

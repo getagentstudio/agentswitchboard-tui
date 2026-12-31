@@ -66,10 +66,22 @@ impl JsonSchema for TitleFilter {
     }
 }
 
+/// Local directory reads. Only membership verification needs a fresh, exhaustive walk.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectoryRead {
+    Cached,
+    AwaitInitial,
+    Catchup,
+    Membership,
+}
+
 /// The arguments of the `session_list` tool.
 #[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionListArguments {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_read: Option<DirectoryRead>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_filter: Option<TitleFilter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

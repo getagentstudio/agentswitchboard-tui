@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 pub struct LinkWorkspaceExtSource<T: CentralEndpointTarget = PersonLinkUrl>(
     pub Arc<CentralPersonLinkClient<T>>,
     pub workspace_ids::MachineId,
+    pub super::link_session_addresses::ReplaceableLinkSessions,
 );
 
 fn request_for(args: SessionCreateArguments) -> Option<Request> {
@@ -141,12 +142,15 @@ impl<T: CentralEndpointTarget> SessionWorkspaceExtSource for LinkWorkspaceExtSou
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Reply> {
         Box::pin(async move {
+            let requested = args.endpoint.clone();
             let Some(body) = request_for(args) else {
                 return Reply::Refused {
                     reason: Reason::InvalidArguments,
                     detail: "Invalid remote session arguments".into(),
                 };
             };
+            let workspace = body.workspace_id.as_ref().map(ToString::to_string);
+            let machine = body.target_machine_id.clone();
             let request = CreateSessionRpc::request(Envelope {
                 target: self.0.organization().clone(),
                 body,
@@ -156,7 +160,32 @@ impl<T: CentralEndpointTarget> SessionWorkspaceExtSource for LinkWorkspaceExtSou
                     .filter(|r| &r.target == self.0.organization())
                     .map_or_else(
                         || unavailable(SendPhase::Attempted),
-                        |r| local_reply(r.body),
+                        |r| {
+                            // A reply for another machine cannot grant a local read address.
+                            if let RemoteReply::Created { target, .. } = &r.body
+                                && target.machine_id != machine
+                            {
+                                return Reply::NotKnown;
+                            }
+                            let reply = local_reply(r.body);
+                            if let Reply::Created {
+                                target,
+                                central_session_id,
+                                ..
+                            } = &reply
+                                && target.endpoint == requested
+                                && let Ok(central_id) = central_session_id.parse()
+                            {
+                                self.2.record_created(
+                                    target.clone(),
+                                    machine,
+                                    Some(central_id),
+                                    workspace,
+                                    None,
+                                );
+                            }
+                            reply
+                        },
                     ),
                 Err(phase) => unavailable(phase),
             }

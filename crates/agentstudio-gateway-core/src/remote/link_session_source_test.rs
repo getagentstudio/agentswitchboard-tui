@@ -45,6 +45,10 @@ impl ScriptedLink {
     }
 
     fn with_limits(limits: FollowQueueLimits) -> Self {
+        Self::with_target(limits, target())
+    }
+
+    pub(super) fn with_target(limits: FollowQueueLimits, session: SessionRef) -> Self {
         let (sent, commands) = mpsc::channel(64);
         let (outputs, handed_on) = mpsc::channel(64);
         let handed_on = stream::unfold(handed_on, |mut handed_on| async move {
@@ -55,7 +59,7 @@ impl ScriptedLink {
                 let _ = sent.try_send(command);
             }),
             handed_on,
-            Arc::new(FixedLinkSessions::new([(target(), link_session())])),
+            Arc::new(FixedLinkSessions::new([(session, link_session())])),
         );
         Self {
             source: Arc::new(source.with_follow_queue_limits(limits)),
@@ -64,7 +68,7 @@ impl ScriptedLink {
         }
     }
 
-    async fn next_command(&mut self) -> GatewayCommand {
+    pub(super) async fn next_command(&mut self) -> GatewayCommand {
         self.commands.recv().await.unwrap()
     }
 

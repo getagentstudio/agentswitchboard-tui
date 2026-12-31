@@ -85,10 +85,12 @@ pub(super) async fn answer_session_control<Source: SessionSource + 'static>(
             let Some(session_list) = session_list else {
                 return refusal(EnvelopeCode::ScopeDenied);
             };
-            match session_list
-                .list(arguments.title_filter.as_ref(), cancellation)
-                .await
-            {
+            let read = match (arguments.directory_read, arguments.title_filter.as_ref()) {
+                (Some(_), Some(_)) => return refusal(EnvelopeCode::InvalidFrame),
+                (Some(mode), None) => session_list.directory(mode, cancellation),
+                (None, filter) => session_list.list(filter, cancellation),
+            };
+            match read.await {
                 Ok(reply) => {
                     let mut list = scope.filter_list(reply, arguments.workspace_id.as_deref());
                     if !context.directory {

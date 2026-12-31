@@ -123,6 +123,7 @@ impl UnixAccept for UnixListener {
 pub const MAX_CONCURRENT_GATEWAY_CONNECTIONS: usize = 32;
 pub struct GatewayServer<Source> {
     listener: UnixListener,
+    directory_settled: Option<tokio::sync::oneshot::Receiver<()>>,
     socket: OwnedSocket,
     peer_auth: Arc<dyn LocalClientAuthenticator>,
     service: GatewayService<Source>,
@@ -300,16 +301,36 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         flock(&socket.directory, FlockOperation::Unlock).map_err(io::Error::from)?;
         Ok(Self {
             listener,
+            directory_settled: None,
             socket,
             peer_auth: Arc::new(GatewayPeerAuth::LauncherOnly),
             service: GatewayService::new(source, scope, read_limits, clock)
                 .with_diagnostics(Arc::new(crate::desktop_diagnostics::StderrDiagnosticSink)),
         })
     }
+    /// Clients can connect immediately. Existing operators also need a signal
+    /// that reads no longer race the initial directory walk.
+    pub(crate) fn with_directory_readiness(
+        mut self,
+        settled: tokio::sync::oneshot::Receiver<()>,
+    ) -> Self {
+        self.directory_settled = Some(settled);
+        self
+    }
+
     pub async fn serve(self, stop: CancellationToken) -> Result<(), GatewayError> {
         eprintln!("gateway-peer-auth={}", self.peer_auth.label());
+        let serving = serve_accept_loop(self.listener, self.service, self.peer_auth, stop);
+        tokio::pin!(serving);
+        if let Some(settled) = self.directory_settled {
+            eprintln!("gateway-listening socket={}", self.socket.path.display());
+            tokio::select! {
+                result=&mut serving=>return result,
+                _=settled=>{}
+            }
+        }
         eprintln!("gateway-ready socket={}", self.socket.path.display());
-        serve_accept_loop(self.listener, self.service, self.peer_auth, stop).await
+        serving.await
     }
 }
 

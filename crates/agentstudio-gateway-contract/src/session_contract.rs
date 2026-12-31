@@ -45,7 +45,7 @@ pub struct InspectArguments {
     pub target: SessionRef,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ObserveArguments {
     pub target: SessionRef,

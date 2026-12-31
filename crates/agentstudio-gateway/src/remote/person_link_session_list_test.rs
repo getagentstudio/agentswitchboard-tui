@@ -106,7 +106,28 @@ mod staged {
         )
         .await
         .unwrap();
-        let reply = bounded("empty list", list.refresh(None)).await.unwrap();
+        use agentstudio_gateway_contract::session_list_wire::DirectoryRead;
+        use agentstudio_gateway_core::remote::central_session_list::CentralSessionListSource;
+        use tokio_util::sync::CancellationToken;
+        let mut initial = Box::pin(list.initial_refresh());
+        assert!(futures_util::poll!(&mut initial).is_pending());
+        let cold = list
+            .directory(DirectoryRead::Cached, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(cold.partial);
+        assert_eq!(cold.machines.unwrap()[0].machine_id, MACHINE);
+        assert_eq!(
+            cold.workspaces.unwrap()[0].workspace_id,
+            "01938a3e-7c2d-7a11-8b22-334455667755"
+        );
+        bounded("initial walk", initial).await.unwrap();
+        let reply = bounded(
+            "empty list",
+            list.directory(DirectoryRead::Cached, CancellationToken::new()),
+        )
+        .await
+        .unwrap();
         assert!(reply.sessions.is_empty());
         let machines = reply.machines.unwrap();
         assert_eq!(machines.len(), 1);
@@ -522,4 +543,7 @@ mod staged {
         assert!(addresses.link_session(&target("b")).is_some());
         assert!(addresses.link_session(&target("stale")).is_some());
     }
+
+    #[path = "directory_budget_test.rs"]
+    mod directory_budget;
 }

@@ -74,6 +74,7 @@ const LIST_WITH_FILTER: &str = r#"{"jsonrpc":"2.0","id":"list","method":"tools/c
 async fn the_session_list_is_answered_from_central_with_its_filter() {
     // Arrange
     let (central, mut paths) = stand_in_central().await;
+    let (settled, readiness) = tokio::sync::oneshot::channel();
     let (_directory, socket) = private_socket();
     let stop = CancellationToken::new();
     let server = GatewayServer::bind_for_endpoint(
@@ -84,11 +85,14 @@ async fn the_session_list_is_answered_from_central_with_its_filter() {
     .await
     .unwrap()
     .with_fixture_peer()
+    .with_directory_readiness(readiness)
     .with_central_session_list(CentralSessionListClient::new(central));
     let serving = tokio::spawn(server.serve(stop.clone()));
 
     // Act
+    // Socket service must not wait for the initial directory signal.
     let response = exchange(&socket, LIST_WITH_FILTER).await;
+    settled.send(()).unwrap();
 
     // Assert
     assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");

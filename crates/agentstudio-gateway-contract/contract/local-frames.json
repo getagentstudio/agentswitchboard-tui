@@ -120,6 +120,9 @@
     "read_page_reply": {
       "$ref": "#/$defs/ReadPageReply"
     },
+    "recovery_observation": {
+      "$ref": "#/$defs/RecoveryObservation"
+    },
     "search_arguments": {
       "$ref": "#/$defs/SearchArguments"
     },
@@ -231,6 +234,7 @@
     "session_settings_change",
     "session_attachment_stage",
     "session_attachment_finalize",
+    "recovery_observation",
     "session_list_arguments",
     "session_list_reply",
     "read_page_arguments",
@@ -2104,6 +2108,16 @@
       "minLength": 1,
       "pattern": "^(0|[1-9][0-9]*)$"
     },
+    "DirectoryRead": {
+      "description": "Local directory reads. Only membership verification needs a fresh, exhaustive walk.",
+      "type": "string",
+      "enum": [
+        "cached",
+        "awaitInitial",
+        "catchup",
+        "membership"
+      ]
+    },
     "EndReason": {
       "description": "Why an observation ended. The last five are a live follow's honest endings (R6, R15,\nR54): each says something different about what the screen holds, so none stands in\nfor another.",
       "oneOf": [
@@ -3489,6 +3503,52 @@
       "additionalProperties": false,
       "required": [
         "items"
+      ]
+    },
+    "ObserveArguments": {
+      "type": "object",
+      "properties": {
+        "afterSequence": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "epoch": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "maxBytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "maxEvents": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "timeoutSeconds",
+        "maxEvents",
+        "maxBytes"
       ]
     },
     "OrderedRecord": {
@@ -5139,6 +5199,23 @@
         }
       ]
     },
+    "RecoveryObservation": {
+      "description": "Opt-in local observation that returns the assembled page from the follow's cut.",
+      "type": "object",
+      "properties": {
+        "observe": {
+          "$ref": "#/$defs/ObserveArguments"
+        },
+        "page": {
+          "$ref": "#/$defs/ReadPageArguments"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "observe",
+        "page"
+      ]
+    },
     "RequestId": {
       "description": "One idempotent caller-supplied request or operation identifier.",
       "type": "string",
@@ -6150,6 +6227,16 @@
       "description": "The arguments of the `session_list` tool.",
       "type": "object",
       "properties": {
+        "directoryRead": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectoryRead"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "titleFilter": {
           "anyOf": [
             {

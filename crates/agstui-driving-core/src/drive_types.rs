@@ -91,6 +91,7 @@ pub enum ApprovalListState {
     Unavailable {
         generation: u64,
         reason: String,
+        approvals_unreadable_since_ms: Option<u64>,
     },
 }
 
@@ -103,6 +104,32 @@ pub struct ApprovalSlot {
 }
 
 impl ApprovalSlot {
+    pub fn retries_exhausted(&self) -> bool {
+        matches!(
+            self.state,
+            ApprovalListState::Unavailable {
+                approvals_unreadable_since_ms: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub fn retry_notice(&self) -> Option<String> {
+        let ApprovalListState::Unavailable {
+            approvals_unreadable_since_ms: Some(ms),
+            ..
+        } = self.state
+        else {
+            return None;
+        };
+        let minutes = ms / 60_000;
+        Some(format!(
+            "Can't read approvals since {:02}:{:02}Z · /approvals",
+            minutes / 60 % 24,
+            minutes % 60
+        ))
+    }
+
     pub fn fresh_items(&self) -> Option<&[GatewayWaitingApproval]> {
         match &self.state {
             ApprovalListState::Ready { generation, items }

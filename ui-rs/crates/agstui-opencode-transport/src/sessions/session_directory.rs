@@ -1,6 +1,10 @@
-//! Serialize directory reads with focus changes and publish only the accepted generation.
+//! Serialize directory reads independently of focus and publish only the accepted generation.
 use super::{Reply, SwitchboardTransport};
 use crate::opencode_route_table::{json_response, refusal};
+use agentstudio_gateway_contract::{
+    session_contract::SessionRef,
+    session_list_wire::{DirectoryRead as Mode, ListedSession},
+};
 use agstui_driving_core::{DriveEffect, DriveEvent, SessionListViewState, run_with_budget};
 use agstui_projection::{AvailabilityEvent, router_reason_words::request_reason};
 use serde_json::json;
@@ -12,8 +16,70 @@ enum DirectoryRead {
 }
 
 impl SwitchboardTransport {
+    fn directory_mode(&self, ready: Mode) -> Mode {
+        use agstui_driving_core::DirectoryState;
+        match self.lock().core.directory_state() {
+            DirectoryState::Failed
+            | DirectoryState::Partial
+            | DirectoryState::Stale {
+                was_complete: false,
+            } => Mode::AwaitInitial,
+            DirectoryState::Stale { was_complete: true } => Mode::Catchup,
+            DirectoryState::Loading | DirectoryState::Complete => ready,
+        }
+    }
+
     pub(crate) async fn sessions(&self) -> Reply {
-        let _refresh = self.session_navigation.lock().await;
+        self.read_directory(self.directory_mode(Mode::Cached)).await
+    }
+
+    pub fn directory_partial(&self) -> bool {
+        matches!(
+            self.lock().core.directory_state(),
+            agstui_driving_core::DirectoryState::Partial
+        )
+    }
+
+    pub async fn finish_initial_directory(&self) -> bool {
+        self.read_directory(Mode::AwaitInitial).await.is_ok()
+    }
+    pub async fn catchup_sessions(&self) -> bool {
+        self.read_directory(self.directory_mode(Mode::Catchup))
+            .await
+            .is_ok()
+    }
+    pub(crate) async fn verify_membership(&self) -> bool {
+        self.read_directory(Mode::Membership).await.is_ok()
+    }
+
+    pub(crate) fn upsert_fork(&self, parent: &SessionRef, id: &str) -> bool {
+        let Ok((listed, mut row)) = self.listed(&parent.session_id) else {
+            return false;
+        };
+        let child = SessionRef {
+            endpoint: parent.endpoint.clone(),
+            session_id: id.into(),
+        };
+        if &listed != parent || !child.is_valid() || child == *parent {
+            return false;
+        }
+        row.session_id = id.into();
+        row.title.clear();
+        self.insert_session(row);
+        self.can_open_fork(&child)
+    }
+
+    pub(crate) fn insert_session(&self, mut row: ListedSession) {
+        row.registered_at_ms = Some(self.clock.now_unix_ms());
+        row.session_state = Some("active".into());
+        self.update_screen(|state| {
+            state.core.upsert_session(row);
+            state.directory_dirty = true;
+        });
+    }
+
+    async fn read_directory(&self, mode: Mode) -> Reply {
+        let _refresh = self.list_refresh_lock.lock().await;
         let read = match self.lock().core.session_list() {
             SessionListViewState::Idle => DirectoryRead::Initial,
             SessionListViewState::Error { .. } | SessionListViewState::Loading { .. } => {
@@ -29,7 +95,10 @@ impl SwitchboardTransport {
             .lock()
             .core
             .apply(DriveEvent::RequestSessionList {
-                arguments: self.list_arguments(),
+                arguments: agentstudio_gateway_contract::session_list_wire::SessionListArguments {
+                    directory_read: Some(mode),
+                    ..self.list_arguments()
+                },
                 now_ms: self.clock.now_unix_ms(),
             })
             .pop()
@@ -57,15 +126,12 @@ impl SwitchboardTransport {
                 reply: reply.map_err(|e| request_reason(&e.to_string())),
             });
             let SessionListViewState::Loaded {
-                sessions,
-                partial,
-                generation: current,
-                ..
+                sessions, partial, ..
             } = state.core.session_list()
             else {
                 return Err(refusal(502, "session list unavailable"));
             };
-            if *current != generation {
+            if !state.core.accepted_directory_read(generation) {
                 return Err(refusal(409, "superseded list"));
             }
             if !matches!(read, DirectoryRead::Refresh) {

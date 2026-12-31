@@ -31,6 +31,9 @@ impl Picker {
             }
             List::Loading { .. } => "Loading sessions…",
             List::Idle | List::Error { .. } => "Sessions unavailable · Press r to retry",
+            List::Loaded { partial: true, .. } if !self.query.borrow().is_empty() => {
+                "Partial list · Session may still be loading"
+            }
             List::Loaded { .. } if self.query.borrow().is_empty() => "No sessions",
             List::Loaded { .. } => "No matching sessions",
         };

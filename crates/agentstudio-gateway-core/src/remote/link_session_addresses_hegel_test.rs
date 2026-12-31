@@ -187,3 +187,187 @@ fn a_session_only_the_config_named_has_a_link_address_and_no_machine() {
     assert_eq!(machine, MACHINES[0].parse().unwrap());
     assert_eq!(link.history, 8);
 }
+
+#[test]
+fn directory_coverage_and_confirmations_survive_one_page_merges() {
+    use agentstudio_link_core::LinkClock;
+    use agentstudio_test_support::ManualLinkClock;
+    use serde_json::json;
+    let mut reached = ReachTracker::new(&[
+        "cold catchup",
+        "complete catchup",
+        "stale_complete_catchup_restores_complete",
+        "stale_partial_catchup_stays_partial",
+        "full",
+        "failed",
+        "stale",
+        "created",
+        "forked",
+        "archived",
+        "evicted",
+        "late walk",
+    ]);
+    hegel::Hegel::new(|tc| {
+        let table = ReplaceableLinkSessions::default();
+        table.start_loading();
+        let clock = ManualLinkClock::new();
+        let machine = tc.draw(gs::integers::<usize>().max_value(1));
+        let id = MACHINES[machine].parse::<MachineId>().unwrap();
+        let parent = target(machine, 0);
+        let child = target(machine, 1);
+        let unknown = target(machine, 2);
+        let mut coverage = DirectoryLoadState::Loading;
+        let mut present = [false; 2];
+        let mut removed = [false; 2];
+        let mut archived = false;
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(20)) {
+            let prior = coverage;
+            let mutation = tc.draw(gs::integers::<u8>().max_value(3));
+            let fail = tc.draw(gs::booleans());
+            let complete = tc.draw(gs::booleans());
+            let mut protected = [false; 2];
+            let mut marks = Vec::new();
+            table.begin_walk();
+            match mutation {
+                1 if !present[0] => {
+                    let central = summary(1, MACHINES[machine], SESSIONS[0]).central_session_id;
+                    table.upsert_created(parent.clone(), id.clone(), Some(central.clone()));
+                    assert_eq!(table.central_session_id(&parent), Some(central));
+                    protected[0] = true;
+                    marks.push("created");
+                }
+                2 if present[0] && !archived && !present[1] => {
+                    let central = summary(2, MACHINES[machine], SESSIONS[1]).central_session_id;
+                    let fork = json!({
+                        "kind":"forked",
+                        "child":{"sessionId":child.session_id, "centralSessionId":central}
+                    });
+                    table.record_ending(&parent, &fork, clock.now_unix_ms());
+                    assert_eq!(table.central_session_id(&child), Some(central));
+                    protected[1] = true;
+                    marks.push("forked");
+                }
+                3 if present[0] => {
+                    table.record_ending(&parent, &json!({"kind":"archived"}), clock.now_unix_ms());
+                    archived = true;
+                    protected[0] = true;
+                    marks.push("archived");
+                }
+                _ => {}
+            }
+            for index in 0..2 {
+                if protected[index] {
+                    present[index] = true;
+                    removed[index] = false;
+                }
+            }
+            // The remote snapshot predates this step's confirmations. It omits
+            // both local sessions. Only a complete walk can prove eviction.
+            if fail {
+                table.fail_walk();
+                coverage = match prior {
+                    DirectoryLoadState::Complete => {
+                        DirectoryLoadState::Stale { was_complete: true }
+                    }
+                    DirectoryLoadState::Stale { .. } => prior,
+                    _ if present.contains(&true) => DirectoryLoadState::Stale {
+                        was_complete: false,
+                    },
+                    _ => DirectoryLoadState::Failed,
+                };
+                marks.push(if coverage == DirectoryLoadState::Failed {
+                    "failed"
+                } else {
+                    "stale"
+                });
+            } else {
+                table.replace_from_machines(&routes(), |_| true, &[], complete, Some(vec![]));
+                if complete {
+                    for index in 0..2 {
+                        if present[index] && !protected[index] {
+                            present[index] = false;
+                            removed[index] = true;
+                            marks.push("evicted");
+                        }
+                    }
+                    archived &= present[0];
+                    coverage = DirectoryLoadState::Complete;
+                    marks.push("full");
+                    if protected.contains(&true) {
+                        marks.push("late walk");
+                    }
+                } else {
+                    coverage = match prior {
+                        DirectoryLoadState::Stale { was_complete: true } => {
+                            marks.push("stale_complete_catchup_restores_complete");
+                            DirectoryLoadState::Complete
+                        }
+                        DirectoryLoadState::Stale {
+                            was_complete: false,
+                        } => {
+                            marks.push("stale_partial_catchup_stays_partial");
+                            DirectoryLoadState::Partial
+                        }
+                        DirectoryLoadState::Complete => {
+                            marks.push("complete catchup");
+                            DirectoryLoadState::Complete
+                        }
+                        DirectoryLoadState::Loading
+                        | DirectoryLoadState::Failed
+                        | DirectoryLoadState::Partial => {
+                            marks.push("cold catchup");
+                            DirectoryLoadState::Partial
+                        }
+                    };
+                }
+            }
+            let (rows, state) = table.cached();
+            assert_eq!(state, coverage);
+            let absent = if coverage == DirectoryLoadState::Complete {
+                AddressLookup::Denied
+            } else {
+                AddressLookup::DirectoryLoading
+            };
+            assert_eq!(table.lookup_state(&unknown), absent);
+            assert_eq!(rows.len(), present.iter().filter(|p| **p).count());
+            for (index, session) in [&parent, &child].into_iter().enumerate() {
+                let expected = if present[index] {
+                    let row = rows
+                        .iter()
+                        .find(|r| {
+                            r.session_id == session.session_id && r.machine_id == MACHINES[machine]
+                        })
+                        .unwrap();
+                    assert_eq!(row.endpoint.as_ref(), Some(&session.endpoint));
+                    assert_eq!(
+                        row.session_state.as_deref(),
+                        Some(if archived && index == 0 {
+                            "ended"
+                        } else {
+                            "active"
+                        })
+                    );
+                    AddressLookup::Known(LinkSessionRef {
+                        session_id: session.session_id.clone(),
+                        history: 1,
+                    })
+                } else if removed[index] {
+                    AddressLookup::Denied
+                } else {
+                    absent.clone()
+                };
+                assert_eq!(table.lookup_state(session), expected);
+            }
+            for mark in marks {
+                reached.mark(mark);
+            }
+        }
+    })
+    .settings(campaign_settings(
+        "directory coverage and confirmations",
+        1000,
+    ))
+    .run();
+    eprintln!("{reached:?}");
+    reached.assert_all_reached();
+}

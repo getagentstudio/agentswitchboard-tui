@@ -99,7 +99,12 @@ impl<S: SessionSource> MultiMachineLinkRouter<S> {
         let (machine_id, _) = self
             .addresses
             .machine_and_link_session(target)
-            .ok_or(SessionSourceError::Denied)?;
+            .ok_or_else(|| match self.addresses.lookup_state(target) {
+                super::link_session_addresses::AddressLookup::DirectoryLoading => {
+                    SessionSourceError::Unavailable
+                }
+                _ => SessionSourceError::Denied,
+            })?;
         self.link_of_machine(&machine_id)
     }
 
@@ -139,8 +144,16 @@ impl<S: SessionSource> SessionSource for MultiMachineLinkRouter<S> {
         request: ObserveArguments,
         cancellation: CancellationToken,
     ) -> Result<ObservationStream, SessionSourceError> {
+        self.observe_with_page(request, cancellation, None).await
+    }
+    async fn observe_with_page(
+        &self,
+        request: ObserveArguments,
+        cancellation: CancellationToken,
+        baseline: Option<&mut Option<crate::session::session_source::SourcePage>>,
+    ) -> Result<ObservationStream, SessionSourceError> {
         self.link_of_session(&request.target)?
-            .observe(request, cancellation)
+            .observe_with_page(request, cancellation, baseline)
             .await
     }
 

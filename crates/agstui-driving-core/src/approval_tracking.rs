@@ -55,7 +55,18 @@ impl Approvals {
         }
         slot.state = match reply {
             SessionApprovalsReply::Unavailable { reason } => {
-                ApprovalListState::Unavailable { generation, reason }
+                let approvals_unreadable_since_ms = match slot.state {
+                    ApprovalListState::Unavailable {
+                        approvals_unreadable_since_ms,
+                        ..
+                    } => approvals_unreadable_since_ms,
+                    _ => None,
+                };
+                ApprovalListState::Unavailable {
+                    generation,
+                    reason,
+                    approvals_unreadable_since_ms,
+                }
             }
             SessionApprovalsReply::Ready { mut items } => {
                 items.retain(|item| !slot.terminally_decided.contains(item.request_id()));

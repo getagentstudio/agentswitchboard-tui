@@ -230,7 +230,18 @@ fn exercise(fault: Fault, running: bool, drafting: bool) {
                             || text.contains("Refreshing approvals"),
                         "{text}"
                     );
+                    assert!(
+                        text.contains("Can't read approvals since") && text.contains("/approvals"),
+                        "{text}"
+                    );
                     history.lock().unwrap().outage.as_mut().unwrap().away = false;
+                    let retry = source.clone();
+                    cx.app().spawn(
+                        async move {
+                            retry.refresh_approvals().await;
+                        },
+                        |_, ()| {},
+                    );
                     phase = 6;
                     cx.app().request_redraw();
                 }

@@ -187,3 +187,101 @@ fn a_filtered_list_updates_what_it_names_and_keeps_the_rest() {
         Some(1)
     );
 }
+
+#[test]
+fn loading_is_not_denial_and_a_late_walk_cannot_undo_a_fork_or_archive() {
+    let table = ReplaceableLinkSessions::default();
+    table.start_loading();
+    table.begin_walk();
+    let parent = target("parent");
+    let child = target("child");
+    assert!(matches!(
+        table.resolve(&parent),
+        Err(SessionSourceError::Unavailable)
+    ));
+    let id = summary(MACHINE, "parent", 1).central_session_id;
+    table.upsert_created(parent.clone(), machine(), Some(id.clone()));
+    table.record_ending(
+        &parent,
+        &json!({"kind":"forked","child":{"sessionId":"child","centralSessionId":id}}),
+        123,
+    );
+    table.record_ending(&parent, &json!({"kind":"archived"}), 124);
+    table.replace_from_machines(&routes(), |m| m == &machine(), &[], true, Some(vec![]));
+    assert_eq!(table.resolve(&child).unwrap().history, 1);
+    assert_eq!(table.central_session_id(&child), Some(id));
+    let (rows, state) = table.cached();
+    assert_eq!(state, DirectoryLoadState::Complete);
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .any(|r| r.session_id == "parent" && r.session_state.as_deref() == Some("ended"))
+    );
+    table.begin_walk();
+    table.replace_from_machines(&routes(), |m| m == &machine(), &[], true, Some(vec![]));
+    assert_eq!(table.lookup_state(&child), AddressLookup::Denied);
+    table.replace_from_machines(&routes(), |m| m == &machine(), &[], false, Some(vec![]));
+    assert_eq!(table.lookup_state(&child), AddressLookup::Denied);
+    assert_eq!(
+        table.lookup_state(&target("unknown")),
+        AddressLookup::Denied
+    );
+}
+
+#[tokio::test]
+async fn first_page_waits_for_a_published_address_and_honours_cancellation() {
+    use crate::ports::task_spawner::tests::TestSpawner;
+    use crate::remote::link_session_source::LinkSessionSource;
+    use crate::session::session_source::{
+        SessionSource, SourcePageRequest, SourcePageSelector, SourceReadError,
+    };
+    use agentstudio_link_core::GatewayCommand;
+    use tokio_util::sync::CancellationToken;
+    let table = Arc::new(ReplaceableLinkSessions::default());
+    table.start_loading();
+    let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+    let source = LinkSessionSource::<TestSpawner>::new(
+        Arc::new(move |command| {
+            let _ = tx.send(command);
+        }),
+        futures_util::stream::pending(),
+        table.clone(),
+    );
+    let request = |id| SourcePageRequest {
+        target: target(id),
+        selector: SourcePageSelector::Newest,
+        item_limit: 10,
+        max_bytes: 4096,
+    };
+    let cancel = CancellationToken::new();
+    let mut cancelled = Box::pin(source.read_page(request("cancelled"), cancel.clone()));
+    assert!(futures_util::poll!(&mut cancelled).is_pending());
+    cancel.cancel();
+    assert!(matches!(cancelled.await, Err(SourceReadError::Cancelled)));
+
+    let mut waiting = Box::pin(source.read_page(request("first"), CancellationToken::new()));
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    assert!(commands.try_recv().is_err());
+    table.upsert_created(target("other"), machine(), None);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    assert!(commands.try_recv().is_err());
+    table.replace_from_summaries(&routes(), &machine(), &[summary(MACHINE, "first", 7)], true);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    let GatewayCommand::RequestPage(page) = commands.try_recv().unwrap() else {
+        panic!("missing page")
+    };
+    assert_eq!(
+        page.session,
+        LinkSessionRef {
+            session_id: "first".into(),
+            history: 7
+        }
+    );
+    assert!(commands.try_recv().is_err());
+    assert!(matches!(
+        source
+            .read_page(request("absent"), CancellationToken::new())
+            .await,
+        Err(SourceReadError::Source(SessionSourceError::Denied))
+    ));
+}

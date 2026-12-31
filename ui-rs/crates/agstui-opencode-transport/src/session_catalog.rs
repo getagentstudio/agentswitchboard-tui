@@ -134,6 +134,16 @@ impl SwitchboardTransport {
             return false;
         };
         state.core.apply_confirmed_title(target, &title);
+        // The first prompt names the provisional chat. Its creation event carries
+        // this title, so never send a rename for an id the host has not seen.
+        if state
+            .selection
+            .alias
+            .as_ref()
+            .is_some_and(|(_, created)| created == target)
+        {
+            return true;
+        }
         self.emit(
             "session.renamed",
             serde_json::json!({"sessionID":target.session_id,"title":title}),

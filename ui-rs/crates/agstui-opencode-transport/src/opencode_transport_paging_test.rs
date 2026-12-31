@@ -20,6 +20,8 @@ use futures_util::{FutureExt, StreamExt, stream};
 
 #[path = "live_transcript_test.rs"]
 mod live_transcript;
+#[path = "sessions/reconnect_baseline_test.rs"]
+mod reconnect_baseline;
 
 const PAGE: &str = "session/ses_demo/message";
 
