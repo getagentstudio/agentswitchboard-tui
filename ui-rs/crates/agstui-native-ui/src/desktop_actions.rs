@@ -349,6 +349,7 @@ pub(crate) fn install(
         let clock = clock.clone();
         match action {
             PluginAction::ShowSessions => {
+                crate::toast_notices::dismiss(&tui);
                 show_sessions(&tui, "", None);
                 if handle.has_session_directory() {
                     tui.app.spawn(

@@ -37,6 +37,7 @@ struct LaunchScript {
     cached_sessions: Vec<Value>,
     catchup_sessions: Vec<Value>,
     fail_list: bool,
+    fail_catchup: bool,
     focus_error: Option<Value>,
     reads: Vec<Value>,
     focused: Vec<String>,
@@ -48,6 +49,7 @@ impl LaunchScript {
             cached_sessions,
             catchup_sessions,
             fail_list: false,
+            fail_catchup: false,
             focus_error: None,
             reads: Vec::new(),
             focused: Vec::new(),
@@ -65,7 +67,7 @@ impl relay_server::Script for LaunchScript {
             "session_list" => {
                 let mode = args["directoryRead"].clone();
                 self.reads.push(mode.clone());
-                if self.fail_list {
+                if self.fail_list || (self.fail_catchup && mode == "catchup") {
                     return Some(json!({
                         "mcpResult": "error",
                         "kind": "unavailable",
@@ -267,9 +269,12 @@ fn missing_id_and_wrong_machine_render_notice_and_offer_session_list() {
             if !flat.contains("was not found") || !flat.contains("Daily Lead") {
                 return false;
             }
-            assert!(flat.contains(MISSING_SESSION), "{text}");
-            assert!(flat.contains("studio-mac"), "{text}");
-            assert!(flat.contains("remote-mac"), "{text}");
+            assert!(
+                flat.contains(&format!(
+                    "Session {MISSING_SESSION} was not found on studio-mac, remote-mac."
+                )),
+                "{text}"
+            );
             assert!(ui.dialogs.is_open());
             assert!(ui.toasts.current().is_some());
             assert!(matches!(&*ui.route(), Route::Home));
@@ -303,9 +308,12 @@ fn missing_id_and_wrong_machine_render_notice_and_offer_session_list() {
             if !flat.contains("was not found") || !flat.contains("Daily Lead") {
                 return false;
             }
-            assert!(flat.contains(NEW_SESSION), "{text}");
-            assert!(flat.contains("studio-mac"), "{text}");
-            assert!(flat.contains("remote-mac"), "{text}");
+            assert!(
+                flat.contains(&format!(
+                    "Session {NEW_SESSION} was not found on studio-mac; it is on remote-mac."
+                )),
+                "{text}"
+            );
             assert!(ui.dialogs.is_open());
             assert!(ui.toasts.current().is_some());
             assert!(matches!(&*ui.route(), Route::Home));
@@ -387,4 +395,79 @@ fn failed_open_and_failed_initial_list_render_real_reason_with_picker() {
         assert_eq!(reads, ["cached"]);
         assert!(focused.is_empty());
     }
+}
+
+#[test]
+fn failed_catchup_during_launch_shows_incomplete_notice_instead_of_false_missing() {
+    // Missing ID when warm catch-up fails -> must NOT claim "was not found"; must say could not finish loading.
+    let mut script = LaunchScript::warm_complete(vec![row(SESSION, MAC_A, "Daily Lead")], vec![]);
+    script.fail_catchup = true;
+    let (reads, focused) = drive_launch(
+        script,
+        CliOptions {
+            session: Some(MISSING_SESSION.parse().unwrap()),
+            workspace: Some(WORKSPACE.parse().unwrap()),
+            machine: None,
+        },
+        None,
+        |ui, text| {
+            let flat = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace("- ", "-");
+            if !flat.contains("Could not finish loading sessions") || !flat.contains("Daily Lead") {
+                return false;
+            }
+            assert!(
+                flat.contains(&format!(
+                    "Could not finish loading sessions on studio-mac, remote-mac to find {MISSING_SESSION}. Choose from the list or retry."
+                )),
+                "{text}"
+            );
+            assert!(!flat.contains("was not found"), "{text}");
+            assert!(ui.dialogs.is_open());
+            assert!(ui.toasts.current().is_some());
+            assert!(matches!(&*ui.route(), Route::Home));
+            true
+        },
+    );
+    assert_eq!(reads, ["cached", "catchup"]);
+    assert!(focused.is_empty());
+
+    // 0-match name query when warm catch-up fails -> must NOT claim "No matching session found".
+    let mut script = LaunchScript::warm_complete(vec![row(SESSION, MAC_A, "Daily Lead")], vec![]);
+    script.fail_catchup = true;
+    let (reads, focused) = drive_launch(
+        script,
+        CliOptions {
+            session: None,
+            workspace: Some(WORKSPACE.parse().unwrap()),
+            machine: None,
+        },
+        Some("nonexistent".into()),
+        |ui, text| {
+            let flat = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace("- ", "-");
+            if !flat.contains("Could not finish loading sessions") || !flat.contains("Daily Lead") {
+                return false;
+            }
+            assert!(
+                flat.contains(
+                    "Could not finish loading sessions on studio-mac, remote-mac to find \"nonexistent\". Choose from the list or retry."
+                ),
+                "{text}"
+            );
+            assert!(!flat.contains("No matching session found"), "{text}");
+            assert!(ui.dialogs.is_open());
+            assert!(ui.toasts.current().is_some());
+            assert!(matches!(&*ui.route(), Route::Home));
+            true
+        },
+    );
+    assert_eq!(reads, ["cached", "catchup"]);
+    assert!(focused.is_empty());
 }
