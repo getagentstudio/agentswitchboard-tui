@@ -131,26 +131,37 @@ async fn initial_route(
     let machine = options.machine.map(|id| id.to_string());
     let mut id = options.session.map(|id| id.to_string());
     transport.set_launch_machine(id.clone(), machine.clone());
+    let mut initial_retried = false;
     if !transport.refresh_sessions().await {
-        let detail = transport
-            .session_list_error()
-            .unwrap_or_else(|| "could not reach the gateway".into());
-        if let Some(id) = id {
-            return choose_notice(
-                String::new(),
-                format!("Could not load sessions to open {id}: {detail}"),
-            );
+        let recovered =
+            (id.is_some() || query.is_some()) && transport.finish_initial_directory().await;
+        if recovered {
+            initial_retried = true;
+        } else {
+            let detail = transport
+                .session_list_error()
+                .unwrap_or_else(|| "could not reach the gateway".into());
+            if let Some(id) = id {
+                return choose_notice(
+                    String::new(),
+                    format!("Could not load sessions to open {id}: {detail}"),
+                );
+            }
+            if let Some(query) = query {
+                return choose_notice(
+                    String::new(),
+                    format!("Could not load sessions to find \"{query}\": {detail}"),
+                );
+            }
+            return Route::Home.into();
         }
-        if let Some(query) = query {
-            return choose_notice(
-                String::new(),
-                format!("Could not load sessions to find \"{query}\": {detail}"),
-            );
-        }
-        return Route::Home.into();
     }
     if let Some(query) = query {
-        let refreshed = refresh_for_launch(transport).await;
+        let refreshed = if initial_retried && !transport.directory_partial() {
+            true
+        } else {
+            refresh_for_launch(transport).await
+        };
         let selection = transport.read_chat(|core, _, _, _, _, _| {
             use agstui_driving_core::SessionListViewState;
             let SessionListViewState::Loaded {
@@ -214,6 +225,7 @@ async fn initial_route(
         use agstui_opencode_transport::LaunchLookup;
         let mut refreshed = true;
         if transport.lookup_launch_session(requested_id, machine.as_deref()) != LaunchLookup::Found
+            && !(initial_retried && !transport.directory_partial())
         {
             refreshed = refresh_for_launch(transport).await;
         }

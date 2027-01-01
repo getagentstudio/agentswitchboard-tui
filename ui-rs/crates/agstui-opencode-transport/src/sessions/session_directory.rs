@@ -153,6 +153,13 @@ impl SwitchboardTransport {
         )
     }
 
+    pub fn directory_failed(&self) -> bool {
+        matches!(
+            self.lock().core.directory_state(),
+            agstui_driving_core::DirectoryState::Failed
+        )
+    }
+
     pub async fn finish_initial_directory(&self) -> bool {
         self.read_directory(Mode::AwaitInitial).await.is_ok()
     }
@@ -347,3 +354,7 @@ impl SwitchboardTransport {
         response
     }
 }
+
+#[cfg(test)]
+#[path = "session_directory_test.rs"]
+mod tests;

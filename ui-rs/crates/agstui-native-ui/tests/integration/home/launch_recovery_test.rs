@@ -161,6 +161,33 @@ fn retry_after_failed_initial_load_clears_error_banner() {
             phase += 1;
             false
         });
-    assert_eq!(reads, ["cached", "awaitInitial"]);
+    assert_eq!(reads, ["cached", "awaitInitial", "awaitInitial"]);
     assert!(focused.is_empty());
+}
+
+#[test]
+fn sticky_failed_initial_load_recovers_via_await_initial_for_id_and_name() {
+    // Case A: --session <id> when Cached returns sticky startup error, AwaitInitial recovers.
+    let mut script = LaunchScript::warm_complete(vec![row(SESSION, MAC_A, "Daily Lead")], vec![]);
+    script.fail_cached_only = true;
+    let (reads, focused) = drive_launch(
+        script,
+        opts(Some(SESSION), None),
+        None,
+        |ui, _| matches!(&*ui.route(), Route::Session { id } if id.as_str() == SESSION),
+    );
+    assert_eq!(reads, ["cached", "awaitInitial"]);
+    assert_eq!(focused, [SESSION]);
+
+    // Case B: start-by-name when Cached returns sticky startup error, AwaitInitial recovers.
+    let mut script = LaunchScript::warm_complete(vec![row(SESSION, MAC_A, "Daily Lead")], vec![]);
+    script.fail_cached_only = true;
+    let (reads, focused) = drive_launch(
+        script,
+        opts(None, None),
+        Some("Daily Lead".into()),
+        |ui, _| matches!(&*ui.route(), Route::Session { id } if id.as_str() == SESSION),
+    );
+    assert_eq!(reads, ["cached", "awaitInitial"]);
+    assert_eq!(focused, [SESSION]);
 }

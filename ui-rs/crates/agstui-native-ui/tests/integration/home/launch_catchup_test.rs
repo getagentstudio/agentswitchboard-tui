@@ -66,6 +66,7 @@ struct LaunchScript {
     catchup_sessions: Vec<Value>,
     followup_sessions: Option<Vec<Value>>,
     fail_list: Arc<AtomicBool>,
+    fail_cached_only: bool,
     fail_catchup: bool,
     catchup_partial: bool,
     catchup_calls: usize,
@@ -81,6 +82,7 @@ impl LaunchScript {
             catchup_sessions,
             followup_sessions: None,
             fail_list: Arc::new(AtomicBool::new(false)),
+            fail_cached_only: false,
             fail_catchup: false,
             catchup_partial: false,
             catchup_calls: 0,
@@ -101,7 +103,10 @@ impl relay_server::Script for LaunchScript {
             "session_list" => {
                 let mode = args["directoryRead"].clone();
                 self.reads.push(mode.clone());
-                if self.fail_list.load(SeqCst) || (self.fail_catchup && mode == "catchup") {
+                if self.fail_list.load(SeqCst)
+                    || (self.fail_cached_only && mode == "cached")
+                    || (self.fail_catchup && mode == "catchup")
+                {
                     return Some(json!({
                         "mcpResult": "error", "kind": "unavailable",
                         "message": "Central could not be reached"
@@ -372,7 +377,7 @@ fn failed_open_and_failed_initial_list_render_real_reason_with_picker() {
             assert!(matches!(&*ui.route(), Route::Home));
             true
         });
-        assert_eq!(reads, ["cached"]);
+        assert_eq!(reads, ["cached", "awaitInitial"]);
         assert!(focused.is_empty());
     }
 }

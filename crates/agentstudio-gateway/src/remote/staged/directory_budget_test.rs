@@ -331,5 +331,42 @@ async fn failed_startup_retries_once_for_concurrent_readers_and_finds_the_tail()
     assert_eq!(central.calls().len(), 5);
 }
 
+#[tokio::test]
+async fn failed_initial_refresh_recovers_via_await_initial_and_clears_initial_error() {
+    use DirectoryRead::*;
+    let (central, list) = scripted_directory(vec![
+        Err(LinkCallRefusal::CentralFault),
+        first_page(),
+        last_page(),
+    ])
+    .await;
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    assert_eq!(
+        list.initial_refresh().await,
+        Err(CentralListError::Refused("central-fault"))
+    );
+    assert_eq!(
+        read(Cached).await,
+        Err(CentralListError::Refused("central-fault"))
+    );
+    assert_eq!(central.calls().len(), 1);
+
+    let recovered = read(AwaitInitial).await.unwrap();
+    assert!(!recovered.partial);
+    assert_eq!(
+        recovered
+            .sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "tail"]
+    );
+    assert_eq!(central.calls().len(), 3);
+
+    // Subsequent Cached read sees the cleared error and loaded sessions with 0 extra Central calls.
+    assert_eq!(read(Cached).await.unwrap(), recovered);
+    assert_eq!(central.calls().len(), 3);
+}
+
 #[path = "catchup_overlap_test.rs"]
 mod catchup_overlap;
