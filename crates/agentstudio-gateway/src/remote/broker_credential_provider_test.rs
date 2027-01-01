@@ -1,7 +1,9 @@
 use super::*;
 use agentstudio_link_quiche::ManualLinkClock;
 use agentstudio_router_broker::{
-    broker_wire::read_control, fresh_id, peer_transport::FixtureUidAuthenticator,
+    broker_wire::read_control,
+    fresh_id,
+    peer_transport::{FixtureUidAuthenticator, PERSON_LOGIN_READY_FILENAME},
 };
 use std::os::unix::fs::PermissionsExt;
 use tokio::net::{UnixListener, UnixStream};
@@ -9,6 +11,7 @@ use tokio::net::{UnixListener, UnixStream};
 /// A provider dialing a real socket whose broker answers only when the test says so.
 struct HeldBroker {
     _root: tempfile::TempDir,
+    marker_path: PathBuf,
     listener: UnixListener,
     clock: ManualLinkClock,
     url: PersonLinkUrl,
@@ -27,13 +30,16 @@ impl HeldBroker {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
         };
         private(root.path(), 0o700);
-        let path = root.path().canonicalize().unwrap().join("mint.sock");
+        let canonical = root.path().canonicalize().unwrap();
+        let path = canonical.join("mint.sock");
+        let marker_path = canonical.join(PERSON_LOGIN_READY_FILENAME);
         let listener = UnixListener::bind(&path).unwrap();
         private(&path, 0o600);
         let clock = ManualLinkClock::at_unix_ms(1_796_691_000_000);
         let organization = fresh_id(1);
         Self {
             _root: root,
+            marker_path: marker_path.clone(),
             listener,
             url: PersonLinkUrl::parse(&format!("{origin}/v1/organizations/{organization}/ws/cli"))
                 .unwrap(),
@@ -46,6 +52,8 @@ impl HeldBroker {
                 person_id: fresh_id(2),
                 target_machine_id: fresh_id(3),
                 clock: Arc::new(clock.clone()),
+                marker_path: Some(marker_path),
+                login_pause: None,
             },
             clock,
         }
@@ -203,10 +211,145 @@ async fn a_sixteen_second_mint_and_a_one_second_upgrade_end_in_an_issued_ticket(
 fn bounds_the_broker_cooldown() {
     for (given, expected) in [(0, 1), (550, 550), (u64::MAX, 300_000)] {
         assert_eq!(
-            refusal(Reason::RateLimited, Some(given)),
+            refusal(Reason::RateLimited, Some(given), None),
             Failure::RateLimited {
                 retry_after_ms: expected
             }
         );
     }
+}
+
+#[tokio::test]
+async fn login_required_captures_pre_attempt_marker_baseline_inside_acquire() {
+    let mut broker = HeldBroker::new();
+    let u1 = fresh_id(1_796_691_000_000);
+    let u2 = fresh_id(1_796_691_005_000);
+    std::fs::write(&broker.marker_path, u1.to_string()).unwrap();
+
+    // Start acquire: samples u1 right before dialing mint.sock.
+    let mut acquired = broker.provider.acquire(&broker.url, Previous::Initial);
+    let mut peer = tokio::select! {
+        _ = &mut acquired => panic!("settled before broker replied"),
+        peer = take_request(&broker.listener) => peer,
+    };
+
+    // Write u2 while mint.sock is still in flight; refusal MUST still carry u1 so the
+    // pause watcher immediately detects u2 != u1 on pause entry.
+    std::fs::write(&broker.marker_path, u2.to_string()).unwrap();
+    write_control(
+        &mut peer,
+        &MintBearerResponse::Refused {
+            reason: Reason::LoginRequired,
+            retry_after_ms: None,
+            detail: "login required".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        acquired.await.err(),
+        Some(Failure::LoginRequired {
+            marker_at_attempt: Some(u1)
+        })
+    );
+
+    // Next attempt sees u2 when sampled right before mint.sock.
+    let mut acquired_second = broker.provider.acquire(&broker.url, Previous::Initial);
+    let mut peer_second = tokio::select! {
+        _ = &mut acquired_second => panic!("settled before broker replied"),
+        peer = take_request(&broker.listener) => peer,
+    };
+    write_control(
+        &mut peer_second,
+        &MintBearerResponse::Refused {
+            reason: Reason::LoginRequired,
+            retry_after_ms: None,
+            detail: "login required".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        acquired_second.await.err(),
+        Some(Failure::LoginRequired {
+            marker_at_attempt: Some(u2)
+        })
+    );
+}
+
+#[tokio::test]
+async fn marker_written_during_dial_lock_wait_is_sampled_inside_acquire_without_false_wake() {
+    use crate::remote::{
+        central_person_link::PersonLinkError, person_link_settings::PersonLinkSettings,
+    };
+
+    let broker = HeldBroker::new();
+    let u1 = fresh_id(1_796_691_000_000);
+    let u1b = fresh_id(1_796_691_002_000);
+    std::fs::write(&broker.marker_path, u1.to_string()).unwrap();
+
+    let clock = broker.clock.clone();
+    let client = Arc::new(crate::desktop_central_transport::desktop_client(
+        PersonLinkSettings {
+            url: broker.url,
+            provider: Box::new(broker.provider),
+        },
+        Arc::new(clock),
+    ));
+
+    // Call 1 acquires CentralPersonLinkClient's `dial` mutex and reaches mint.sock.
+    let mut call_one = Box::pin(client.list_person_sessions(None));
+    let mut peer_one = tokio::select! {
+        _ = &mut call_one => panic!("call 1 settled before broker replied"),
+        peer = take_request(&broker.listener) => peer,
+    };
+
+    // Call 2 is queued waiting on `self.dial.lock()` — it has NOT entered acquire yet.
+    let mut call_two = Box::pin(client.list_person_sessions(None));
+    assert!(futures_util::poll!(&mut call_two).is_pending());
+
+    // Write u1b while call 2 is blocked on `dial.lock()`.
+    std::fs::write(&broker.marker_path, u1b.to_string()).unwrap();
+
+    // Refuse call 1 -> carries u1, releases `dial.lock()`.
+    write_control(
+        &mut peer_one,
+        &MintBearerResponse::Refused {
+            reason: Reason::LoginRequired,
+            retry_after_ms: None,
+            detail: "login required".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let err_one = call_one.await.unwrap_err();
+    assert_eq!(
+        err_one,
+        PersonLinkError::Credential(Failure::LoginRequired {
+            marker_at_attempt: Some(u1)
+        })
+    );
+
+    // Call 2 now enters `SignedRouterBrokerProvider::acquire`, sampling u1b right before mint.sock.
+    let mut peer_two = tokio::select! {
+        _ = &mut call_two => panic!("call 2 settled before broker replied"),
+        peer = take_request(&broker.listener) => peer,
+    };
+    write_control(
+        &mut peer_two,
+        &MintBearerResponse::Refused {
+            reason: Reason::LoginRequired,
+            retry_after_ms: None,
+            detail: "login required".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let err_two = call_two.await.unwrap_err();
+    assert_eq!(
+        err_two,
+        PersonLinkError::Credential(Failure::LoginRequired {
+            marker_at_attempt: Some(u1b)
+        })
+    );
 }

@@ -3,6 +3,7 @@
 use super::gateway_link_reconnector::ReconnectTicketSource;
 use super::link_session_addresses::LinkSessionAddresses;
 use super::link_session_source::ObservationLink;
+use super::login_pause::LoginPauseCoordinator;
 use super::machine_link_tasks::{
     MachineLinkRefusal, OwnedTask, keep_link_ticket_fresh, link_session_source, open_machine_link,
 };
@@ -72,6 +73,7 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
                     scope.clone(),
                     expires,
                     link.refresh_requests,
+                    Arc::new(LoginPauseCoordinator::new()),
                 )
             }
             (ReconnectTicketSource::ConfigFile(current), _) => {

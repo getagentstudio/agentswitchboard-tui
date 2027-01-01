@@ -2,6 +2,7 @@
 //! and ticket, so one machine's loss, expiry or withdrawal reaches no other.
 use super::gateway_link_reconnector::ReconnectTicketSource;
 use super::link_session_source::LinkSessionSource;
+use super::login_pause::LoginPauseCoordinator;
 pub use super::machine_link_tasks::MachineLinkRefusal;
 use super::machine_link_tasks::{
     OpenConnection, OwnedTask, keep_link_ticket_fresh, link_session_source, open_machine_link,
@@ -18,7 +19,7 @@ use agentstudio_link_wire::ConnectionNumber;
 use futures_util::Stream;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use workspace_ids::MachineId;
 
 /// One machine's link and everything that keeps it. The tasks are declared before the
@@ -33,8 +34,7 @@ struct MachineLinkSlot {
     _refresher: OwnedTask,
     _refresh_now: mpsc::Sender<()>,
     _handoff: OwnedTask,
-    /// The reconnector runs until this is dropped.
-    _reconnect_wake: watch::Sender<u64>,
+    _login_pause: Arc<LoginPauseCoordinator>,
     _connection: OpenConnection,
 }
 
@@ -135,14 +135,14 @@ impl MultiMachineLinkPool {
             Arc::new(self.router.addresses().clone()),
             self.clock.clone(),
         )));
-        let (reconnect_wake, wake) = watch::channel(0);
+        let login_pause = Arc::new(LoginPauseCoordinator::new());
         let tickets = ReconnectTicketSource::Central {
             client: client.clone(),
             scope: scope.clone(),
         };
-        let reconnector = link
-            .redial
-            .keep_connected(tickets, self.diagnostics.clone(), wake);
+        let reconnector =
+            link.redial
+                .keep_connected(tickets, self.diagnostics.clone(), login_pause.clone());
         let refresher = keep_link_ticket_fresh(
             link.renewal,
             client,
@@ -151,6 +151,7 @@ impl MultiMachineLinkPool {
             scope,
             issued.expires_at_ms,
             link.refresh_requests,
+            login_pause.clone(),
         );
         let slot = MachineLinkSlot {
             opened,
@@ -160,7 +161,7 @@ impl MultiMachineLinkPool {
             _refresher: refresher,
             _refresh_now: link.refresh_now,
             _handoff: link.handoff,
-            _reconnect_wake: reconnect_wake,
+            _login_pause: login_pause,
             _connection: link.open_connection,
         };
         let replaced = slots.by_machine.insert(machine_id.clone(), slot);

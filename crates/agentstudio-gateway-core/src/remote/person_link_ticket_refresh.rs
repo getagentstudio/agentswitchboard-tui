@@ -1,22 +1,26 @@
 //! Keeping the gateway's workspace ticket fresh from Central (`sessions/DEL-23`): before the
 //! ticket on the link expires, ask Central's Person-Link for a new one and present it on the
 //! live connection (`RefreshWorkspaceTicket`), so reads never stop for an expiry. An asked-for
-//! refresh (`SIGHUP`) does the same at once.
+//! refresh (`SIGHUP`) or login wake does the same at once.
 //!
 //! The next ask is due `min(30 s, a quarter of what is left)` before the current ticket's
 //! expiry, on the gateway's one injected clock; a fresh ticket that is already due waits
-//! `RETRY_AFTER`. A refused or failed ask is told on stderr and tried again after `RETRY_AFTER`; the ticket on the link keeps its own expiry, after which
-//! the daemon releases nothing more under it. Each line printed names the event, never the
+//! `RETRY_AFTER`. On `login-required`, renewal pauses under the shared `LoginPauseCoordinator`
+//! (`60 s -> 120 s -> 240 s -> 300 s`), ignores denied-read pulses, preserves pause across
+//! `Offline`, and resumes on one coalesced wake. Each line printed names the event, never the
 //! ticket.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentstudio_link_core::{LinkClock, instant_at_unix_ms};
-use agentstudio_link_wire::WorkspaceTicketBytes;
+use agentstudio_link_core::{LinkClock, LinkInstant, instant_at_unix_ms};
+use agentstudio_link_wire::{ConnectionNumber, WorkspaceTicketBytes};
 use tokio::sync::mpsc;
 
-use super::central_person_link::CentralPersonLinkClient;
+use super::central_person_link::{CentralPersonLinkClient, IssuedWorkspaceTicket};
+use super::login_pause::{
+    LoginPauseCoordinator, LoginPauseStatus, RenewalWakeGuard, RenewalWakeOutcome,
+};
 
 /// The most a refresh is asked for before expiry.
 pub const MAX_REFRESH_LEAD: Duration = Duration::from_secs(30);
@@ -60,32 +64,52 @@ pub struct TicketScope {
 /// The first ticket on a dial belongs to the launcher or reconnector.
 pub enum RenewalEvent {
     Offline,
-    Online,
+    Online(ConnectionNumber),
     Answer(Result<(), agentstudio_link_wire::TicketRefusalReason>),
 }
 
 pub struct RenewalLink {
+    pub initial_connection: ConnectionNumber,
+    pub login_pause: Arc<LoginPauseCoordinator>,
     pub reloads: Option<mpsc::Receiver<()>>,
     pub present: Box<dyn Fn(WorkspaceTicketBytes) + Send>,
     pub events: mpsc::UnboundedReceiver<RenewalEvent>,
 }
 
 struct Renewal {
-    due: u64,
-    issued: Option<super::central_person_link::IssuedWorkspaceTicket>,
+    due: LinkInstant,
+    issued: Option<IssuedWorkspaceTicket>,
     backoff: u64,
-    online: bool,
+    current_connection: Option<ConnectionNumber>,
     outstanding: usize,
     refused: bool,
 }
 
 impl Renewal {
-    fn answer(&mut self, event: RenewalEvent, now: u64) {
+    fn is_online(&self) -> bool {
+        self.current_connection.is_some()
+    }
+
+    fn answer(
+        &mut self,
+        event: RenewalEvent,
+        clock: &dyn LinkClock,
+        login_pause: &LoginPauseCoordinator,
+    ) {
         match event {
-            RenewalEvent::Offline | RenewalEvent::Online => {
-                self.online = matches!(event, RenewalEvent::Online);
+            RenewalEvent::Offline => {
+                // Preserve LoginPauseCoordinator across Offline so reconnect inherits the pause.
+                self.current_connection = None;
                 self.refused = false;
                 self.outstanding = 0;
+            }
+            RenewalEvent::Online(connection) => {
+                self.current_connection = Some(connection);
+                self.refused = false;
+                self.outstanding = 0;
+                if let LoginPauseStatus::Paused { next_probe_at, .. } = login_pause.status() {
+                    self.due = next_probe_at;
+                }
             }
             RenewalEvent::Answer(result) => {
                 // Control replies are ordered. A forced renewal can overtake
@@ -102,12 +126,14 @@ impl Renewal {
                     result,
                     Err(agentstudio_link_wire::TicketRefusalReason::AuthorityUnavailable)
                 ) {
-                    self.due = now.saturating_add(self.backoff * 1000);
+                    self.due = clock.now().after(Duration::from_secs(self.backoff));
                     self.backoff = (self.backoff * 2).min(15);
                     return;
                 }
                 if let Some(ticket) = &self.issued {
-                    self.due = next_refresh_due_unix_ms(now, ticket.expires_at_ms);
+                    let due_ms =
+                        next_refresh_due_unix_ms(clock.now_unix_ms(), ticket.expires_at_ms);
+                    self.due = instant_at_unix_ms(clock, due_ms);
                 }
             }
         }
@@ -116,7 +142,13 @@ impl Renewal {
     }
 }
 
-/// SIGHUP always asks Central. Only a transient refusal can reuse a ticket.
+enum RenewalTrigger {
+    Due,
+    Forced,
+    Wake(RenewalWakeGuard),
+}
+
+/// SIGHUP and login wakes ask Central immediately. Only a transient refusal can reuse a ticket.
 pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarget>(
     client: Arc<CentralPersonLinkClient<T>>,
     diagnostics: Arc<dyn crate::ports::diagnostic_sink::DiagnosticSink>,
@@ -127,48 +159,84 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
     mut link: RenewalLink,
 ) -> impl std::future::Future<Output = ()> {
     use crate::ports::diagnostic_sink::GatewayDiagnostic;
+    let first_due_ms = refresh_due_unix_ms(clock.now_unix_ms(), first_expires_at_ms);
     let mut renewal = Renewal {
-        due: refresh_due_unix_ms(clock.now_unix_ms(), first_expires_at_ms),
+        due: instant_at_unix_ms(clock.as_ref(), first_due_ms),
         issued: None,
         backoff: 1,
-        online: true,
+        current_connection: Some(link.initial_connection),
         outstanding: 0,
         refused: false,
     };
     let mut asked_for = true;
     let mut recovered = client.recoveries();
+    let mut wake_rx = link.login_pause.subscribe_wake();
     let mut next_recovery = clock.now();
     async move {
         loop {
-            let due = clock.sleep_until(instant_at_unix_ms(clock.as_ref(), renewal.due));
-            let forced = tokio::select! {
+            let due = clock.sleep_until(renewal.due);
+            let trigger = tokio::select! {
                 biased;
-                event=link.events.recv()=>{
-                    let Some(event)=event else{return};
+                event = link.events.recv() => {
+                    let Some(event) = event else { return };
                     if let RenewalEvent::Answer(Err(reason)) = &event {
                         diagnostics.emit(GatewayDiagnostic::RefreshRefused(format!("{reason:?}")));
                     }
-                    renewal.answer(event,clock.now_unix_ms());
+                    renewal.answer(event, clock.as_ref(), &link.login_pause);
                     continue;
                 }
-                result=async {
-                    if clock.now()<next_recovery{clock.sleep_until(next_recovery).await;}
+                changed = wake_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let _ = wake_rx.borrow_and_update();
+                    let Some(connection) = renewal.current_connection else {
+                        continue;
+                    };
+                    let Some(guard) = link.login_pause.try_claim_renewal_wake(connection) else {
+                        continue;
+                    };
+                    RenewalTrigger::Wake(guard)
+                }
+                result = async {
+                    if clock.now() < next_recovery {
+                        clock.sleep_until(next_recovery).await;
+                    }
                     recovered.changed().await
-                },if renewal.online=>{
-                    if result.is_err(){return;}
-                    next_recovery=clock.now().after(RETRY_AFTER);
-                    if renewal.refused && renewal.backoff==1 {continue;}
-                    true
+                }, if renewal.is_online() && !link.login_pause.is_paused() => {
+                    if result.is_err() {
+                        return;
+                    }
+                    next_recovery = clock.now().after(RETRY_AFTER);
+                    if renewal.refused && renewal.backoff == 1 {
+                        continue;
+                    }
+                    RenewalTrigger::Forced
                 }
-                Some(())=async { match link.reloads.as_mut(){Some(rx)=>rx.recv().await,None=>std::future::pending().await} },if renewal.online=>true,
-                rang=refresh_now.recv(),if asked_for && renewal.online=>{
-                    if rang.is_none(){asked_for=false;continue;}
-                    // A denied read must not race a pending presentation, restart transient
-                    // backoff, or turn a permanent refusal into a retry. SIGHUP is separate.
-                    if renewal.outstanding>0 || renewal.refused {continue;}
-                    true
+                Some(()) = async {
+                    match link.reloads.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }, if renewal.is_online() => RenewalTrigger::Forced,
+                rang = refresh_now.recv(), if asked_for && renewal.is_online() => {
+                    if rang.is_none() {
+                        asked_for = false;
+                        continue;
+                    }
+                    // A denied read must not bypass LoginPaused, race a pending presentation,
+                    // restart transient backoff, or turn a permanent refusal into a retry.
+                    if link.login_pause.is_paused() || renewal.outstanding > 0 || renewal.refused {
+                        continue;
+                    }
+                    RenewalTrigger::Forced
                 }
-                ()=due,if renewal.online=>false,
+                () = due, if renewal.is_online() => RenewalTrigger::Due,
+            };
+            let forced = matches!(trigger, RenewalTrigger::Forced | RenewalTrigger::Wake(_));
+            let wake_guard = match trigger {
+                RenewalTrigger::Wake(guard) => Some(guard),
+                RenewalTrigger::Due | RenewalTrigger::Forced => None,
             };
             let now = clock.now_unix_ms();
             if forced
@@ -179,24 +247,72 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
                     .is_none_or(|t| now >= t.expires_at_ms)
             {
                 renewal.issued = None;
-                match client
-                    .issue_machine_capability_ticket(
-                        scope.machine_id.clone(),
-                        scope.workspace_ids.clone(),
-                    )
-                    .await
-                {
+                let mut fetch = Box::pin(client.issue_machine_capability_ticket_for_wake(
+                    scope.machine_id.clone(),
+                    scope.workspace_ids.clone(),
+                    wake_guard.as_ref().map(RenewalWakeGuard::attempt_id),
+                ));
+                let fetch_outcome = loop {
+                    tokio::select! {
+                        biased;
+                        event = link.events.recv() => {
+                            let Some(event) = event else {
+                                drop(wake_guard);
+                                return;
+                            };
+                            let is_offline = matches!(event, RenewalEvent::Offline);
+                            if let RenewalEvent::Answer(Err(reason)) = &event {
+                                diagnostics.emit(GatewayDiagnostic::RefreshRefused(format!("{reason:?}")));
+                            }
+                            renewal.answer(event, clock.as_ref(), &link.login_pause);
+                            if is_offline {
+                                break None;
+                            }
+                        }
+                        result = &mut fetch => break Some(result),
+                    }
+                };
+                let Some(result) = fetch_outcome else {
+                    drop(wake_guard);
+                    continue;
+                };
+                match result {
                     Ok(ticket) if ticket.expires_at_ms > clock.now_unix_ms() => {
                         // If this call itself repaired the socket, this ticket is already fresh.
                         recovered.borrow_and_update();
-                        renewal.issued = Some(ticket)
+                        if let Some(guard) = wake_guard {
+                            guard.finish(RenewalWakeOutcome::Succeeded);
+                        } else if link.login_pause.is_paused() {
+                            link.login_pause.clear_pause_for_connection();
+                        }
+                        renewal.issued = Some(ticket);
+                    }
+                    Err(error) if error.is_login_required() => {
+                        let marker_at_attempt = error.login_required_baseline().flatten();
+                        let (entered, due_at) = match wake_guard {
+                            Some(guard) => {
+                                guard.finish_login_required(clock.now(), marker_at_attempt)
+                            }
+                            None => link
+                                .login_pause
+                                .enter_or_advance_pause(clock.now(), marker_at_attempt),
+                        };
+                        recovered.borrow_and_update();
+                        renewal.due = due_at;
+                        if entered {
+                            diagnostics.emit(GatewayDiagnostic::RefreshRefused(error.to_string()));
+                        }
+                        continue;
                     }
                     result => {
+                        if let Some(guard) = wake_guard {
+                            guard.finish(RenewalWakeOutcome::TransientFailure);
+                        }
                         let reason = result.err().map_or_else(
                             || "ticket already expired".to_owned(),
                             |err| err.to_string(),
                         );
-                        renewal.due = clock.now_unix_ms().saturating_add(millis(RETRY_AFTER));
+                        renewal.due = clock.now().after(RETRY_AFTER);
                         diagnostics.emit(GatewayDiagnostic::RefreshRefused(reason));
                         continue;
                     }
@@ -206,7 +322,8 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
                 continue;
             };
             // A missing answer cannot suppress the next ordinary renewal.
-            renewal.due = next_refresh_due_unix_ms(clock.now_unix_ms(), ticket.expires_at_ms);
+            let next_due_ms = next_refresh_due_unix_ms(clock.now_unix_ms(), ticket.expires_at_ms);
+            renewal.due = instant_at_unix_ms(clock.as_ref(), next_due_ms);
             renewal.outstanding = renewal.outstanding.saturating_add(1);
             diagnostics.emit(GatewayDiagnostic::RefreshSent);
             (link.present)(ticket.ticket.clone());

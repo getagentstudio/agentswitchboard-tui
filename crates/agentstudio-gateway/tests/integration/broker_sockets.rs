@@ -64,6 +64,8 @@ async fn remote_mint_is_pinned_and_broker_loss_invalidates_directory()
         person_id: person,
         target_machine_id: remote,
         clock: Arc::new(clock.clone()),
+        marker_path: None,
+        login_pause: None,
     };
     let pinned = PersonLinkUrl::parse(&url)?;
     let credential = provider.acquire(&pinned, Previous::Initial).await?;

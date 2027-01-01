@@ -5,3 +5,7 @@ pub use agentstudio_gateway_core::remote::person_link_ticket_refresh::{
 #[cfg(test)]
 #[path = "person_link_ticket_refresh_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "person_link_ticket_refresh_pause_test.rs"]
+mod pause_tests;

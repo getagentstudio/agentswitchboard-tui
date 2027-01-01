@@ -1,5 +1,6 @@
 use super::*;
 use agentstudio_link_wire::{FollowEnd, TicketRefusalReason};
+
 #[test]
 fn failures_wake_only_the_admitted_link_and_bursts_are_bounded() {
     let clock = Arc::new(agentstudio_link_quiche::ManualLinkClock::at_unix_ms(1000));

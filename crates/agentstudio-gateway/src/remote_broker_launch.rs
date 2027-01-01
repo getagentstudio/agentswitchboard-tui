@@ -2,6 +2,7 @@
 use crate::remote::{
     broker_credential_provider::SignedRouterBrokerProvider,
     broker_peer_directory_feed::{BrokerPeerDirectoryFeed, wait_for_initial_peer},
+    login_pause::LoginPauseCoordinator,
     machine_link_tasks::OwnedTask,
     person_link_settings::{PersonLinkSettings, PersonLinkUrl},
     remote_cli_config::{GatewayLinkMode, RouterBrokerGatewayConfig},
@@ -10,7 +11,7 @@ use agentstudio_link_quiche::{LinkClock, PeerDirectory};
 use agentstudio_router_broker::peer_transport::{
     BrokerEndpoint, BrokerSocketPaths, LocalPeerAuthenticator,
 };
-use std::{io, sync::Arc};
+use std::{io, path::PathBuf, sync::Arc};
 use workspace_capability_ticket::MachineId;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -66,6 +67,7 @@ pub(crate) fn router_socket_paths(
 
 pub(super) struct BrokerLaunch {
     endpoint: BrokerEndpoint,
+    marker_path: PathBuf,
     machine: MachineId,
     clock: Arc<dyn LinkClock>,
 }
@@ -77,11 +79,13 @@ impl BrokerLaunch {
         machine: MachineId,
         clock: Arc<dyn LinkClock>,
         authenticator: Arc<dyn LocalPeerAuthenticator>,
+        login_pause: Arc<LoginPauseCoordinator>,
     ) -> io::Result<(Self, PersonLinkSettings)> {
         let paths = router_socket_paths(
             #[cfg(debug_assertions)]
             broker.router_root.as_deref(),
         )?;
+        let marker_path = paths.person_login_ready();
         let provider = SignedRouterBrokerProvider {
             endpoint: BrokerEndpoint {
                 path: paths.mint,
@@ -90,12 +94,15 @@ impl BrokerLaunch {
             person_id: broker.person_id,
             target_machine_id: uuid::Uuid::from_bytes(*machine.as_bytes()),
             clock: clock.clone(),
+            marker_path: Some(marker_path.clone()),
+            login_pause: Some(login_pause),
         };
         let launch = Self {
             endpoint: BrokerEndpoint {
                 path: paths.broker,
                 authenticator,
             },
+            marker_path,
             machine,
             clock,
         };
@@ -106,6 +113,10 @@ impl BrokerLaunch {
                 provider: Box::new(provider),
             },
         ))
+    }
+
+    pub(super) fn marker_path(&self) -> PathBuf {
+        self.marker_path.clone()
     }
 
     pub(super) async fn subscribe(

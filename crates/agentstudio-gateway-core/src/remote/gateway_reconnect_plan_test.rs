@@ -298,6 +298,27 @@ impl History {
                 }
                 "pending/loss"
             }
+            Event::LinkLostWhilePaused {
+                connection: c,
+                delay,
+            } if !down && c == self.latest => {
+                self.lost = Some(c);
+                if self.admitted {
+                    self.admitted = false;
+                    return (Action::WaitBackoff(delay), "connected/loss_paused");
+                }
+                return (Action::WaitBackoff(delay), "pending/loss_paused");
+            }
+            Event::LoginPausedUntil(delay) if !self.admitted => {
+                return (
+                    Action::WaitBackoff(delay),
+                    if down {
+                        "down/login_paused"
+                    } else {
+                        "pending/login_paused"
+                    },
+                );
+            }
             Event::DialFailed if down => "down/failure",
             Event::DialSucceeded(c) if down && c > self.latest => {
                 self.latest = c;
@@ -345,6 +366,8 @@ impl History {
             Event::DialFailed => 5,
             Event::WakeImmediate => 6,
             Event::BackoffElapsed => 7,
+            Event::LinkLostWhilePaused { .. } => 8,
+            Event::LoginPausedUntil(_) => 9,
         }]
     }
 }
@@ -358,6 +381,8 @@ const CONNECTED_IGNORED: &[&str] = &[
     "connected/failure",
     "connected/wake",
     "connected/elapsed",
+    "connected/stale loss paused",
+    "connected/login paused",
 ];
 const DOWN_IGNORED: &[&str] = &[
     "down/loss",
@@ -365,6 +390,11 @@ const DOWN_IGNORED: &[&str] = &[
     "down/accept",
     "down/refuse",
     "down/timeout",
+    "down/unused_failure",
+    "down/unused_wake",
+    "down/unused_elapsed",
+    "down/loss paused",
+    "down/unused_login_paused",
 ];
 const PENDING_IGNORED: &[&str] = &[
     "pending/stale loss",
@@ -373,6 +403,10 @@ const PENDING_IGNORED: &[&str] = &[
     "pending/stale refuse",
     "pending/stale timeout",
     "pending/failure",
+    "pending/unused_wake",
+    "pending/unused_elapsed",
+    "pending/stale loss paused",
+    "pending/unused_login_paused",
 ];
 
 #[derive(Clone, Copy)]
@@ -419,11 +453,16 @@ fn walk_every_pair_of_events_from_each_recovery_phase() {
         Event::DialFailed,
         Event::WakeImmediate,
         Event::BackoffElapsed,
+        Event::LoginPausedUntil(Duration::from_secs(60)),
     ];
     for number in [0, 1, 2, 3, 4, u64::MAX] {
         let c = ConnectionNumber(number);
         events.extend([
             Event::LinkLost(c),
+            Event::LinkLostWhilePaused {
+                connection: c,
+                delay: Duration::from_secs(40),
+            },
             Event::DialSucceeded(c),
             Event::TicketAccepted(c),
             Event::TicketRefused(c),
@@ -458,7 +497,8 @@ impl RecoveryCampaign {
             4 => ConnectionNumber(case.draw(gs::integers::<u64>())),
             _ => ConnectionNumber(u64::MAX),
         };
-        let event = match case.draw(gs::integers::<u8>().max_value(9)) {
+        let delay = Duration::from_secs(case.draw(gs::integers::<u64>().max_value(300)));
+        let event = match case.draw(gs::integers::<u8>().max_value(11)) {
             0 => Event::LinkLost(latest),
             1 => Event::DialSucceeded(ConnectionNumber(latest.0.saturating_add(1))),
             2 => Event::DialFailed,
@@ -468,7 +508,12 @@ impl RecoveryCampaign {
             6 => Event::WakeImmediate,
             7 => Event::BackoffElapsed,
             8 => Event::LinkLost(number),
-            _ => Event::DialSucceeded(number),
+            9 => Event::DialSucceeded(number),
+            10 => Event::LinkLostWhilePaused {
+                connection: number,
+                delay,
+            },
+            _ => Event::LoginPausedUntil(delay),
         };
         let label = self.comparison.check(event);
         self.reach.borrow_mut().mark(label);
@@ -479,10 +524,28 @@ impl RecoveryCampaign {
 fn hegel_reconnect_machine_invariants() {
     let required = [
         CONNECTED_IGNORED,
-        DOWN_IGNORED,
-        PENDING_IGNORED,
+        &[
+            "down/loss",
+            "down/stale dial",
+            "down/accept",
+            "down/refuse",
+            "down/timeout",
+            "down/loss paused",
+            "down/login_paused",
+        ],
+        &[
+            "pending/stale loss",
+            "pending/dial",
+            "pending/stale accept",
+            "pending/stale refuse",
+            "pending/stale timeout",
+            "pending/failure",
+            "pending/stale loss paused",
+            "pending/login_paused",
+        ],
         &[
             "connected/loss",
+            "connected/loss_paused",
             "down/open",
             "down/failure",
             "down/wake",
@@ -491,6 +554,7 @@ fn hegel_reconnect_machine_invariants() {
             "pending/refuse",
             "pending/timeout",
             "pending/loss",
+            "pending/loss_paused",
             "pending/wake",
             "pending/elapsed",
         ],

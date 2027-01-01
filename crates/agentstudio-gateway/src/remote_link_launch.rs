@@ -31,7 +31,7 @@ use agentstudio_gateway_core::ports::{
     diagnostic_sink::DiagnosticSink, peer_directory::PeerDirectoryPort,
 };
 use agentstudio_router_broker::peer_transport::LocalPeerAuthenticator;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 use crate::approvals::central_approval_source::CentralPersonLinkApprovalSource;
 use crate::remote::central_person_link::CentralPersonLinkClient;
@@ -39,12 +39,14 @@ use crate::remote::central_session_list::CentralSessionListClient;
 use crate::remote::gateway_link_reconnector::ReconnectTicketSource;
 
 use crate::remote::link_session_addresses::{LinkSessionAddresses as _, ReplaceableLinkSessions};
+use crate::remote::login_pause::LoginPauseCoordinator;
 use crate::remote::machine_link_tasks::{
     OwnedTask, keep_link_ticket_fresh, link_session_source, open_machine_link,
 };
 use crate::remote::person_link_session_list::PersonLinkSessionList;
 use crate::remote::person_link_settings::{PersonLinkSettings, PersonLinkUrl};
 use crate::remote::person_link_ticket_refresh::TicketScope;
+use crate::remote::person_login_watch::watch_person_login_ready;
 use crate::remote::remote_cli_config::{
     GatewayLinkMode, GatewayTicketSource, RemoteLinkLaunch, read_remote_link_config,
 };
@@ -140,6 +142,7 @@ pub(crate) async fn serve_remote_link(
         };
         Ok((issued.ticket, TicketMode::Central(reader), tickets))
     };
+    let login_pause = Arc::new(LoginPauseCoordinator::new());
     let directory = QuichePeerDirectoryAdapter(PeerDirectory::new());
     let (live_peer, (ticket, mode, reconnect_tickets)) = match mode {
         GatewayLinkMode::RouterBroker {
@@ -153,11 +156,18 @@ pub(crate) async fn serve_remote_link(
                 machine_id,
                 clock.clone(),
                 broker_authenticator,
+                login_pause.clone(),
             )?;
+            let marker_path = launch.marker_path();
             let tickets = central_ticket(settings, workspace_ids).await?;
             let live = ActivePeer::Broker {
                 broker,
                 _feed: launch.subscribe(&directory.0).await?,
+                _login_watch: OwnedTask(tokio::spawn(watch_person_login_ready(
+                    marker_path,
+                    clock.clone(),
+                    login_pause.clone(),
+                ))),
             };
             (live, tickets)
         }
@@ -200,10 +210,9 @@ pub(crate) async fn serve_remote_link(
     // The link lives as long as this gateway serves.
     let _connection = link.open_connection;
     let _handoff = link.handoff;
-    let (reconnect_wake, wake) = watch::channel(0_u64);
-    let _reconnector = link
-        .redial
-        .keep_connected(reconnect_tickets, diagnostics.clone(), wake);
+    let _reconnector =
+        link.redial
+            .keep_connected(reconnect_tickets, diagnostics.clone(), login_pause.clone());
     let addresses = ReplaceableLinkSessions::new(sessions.readable_sessions());
     let source_outputs = futures_util::stream::unfold(link.outputs, |mut outputs| async move {
         outputs.recv().await.map(|output| (output, outputs))
@@ -284,26 +293,23 @@ pub(crate) async fn serve_remote_link(
                         addresses,
                     ),
                 );
-            let (refresh_now, refresh_rings) = mpsc::channel(1);
-            let mut renewal = link.renewal;
-            renewal.reloads = Some(refresh_rings);
             let (reload_tx, reload_rx) =
                 watch::channel::<PendingProvider>(std::sync::Mutex::new(None));
             let reloader = OwnedTask(tokio::spawn(run_central_bearer_reloader(
                 reader.client.clone(),
                 reload_rx,
-                refresh_now,
-                reconnect_wake.clone(),
+                login_pause.clone(),
             )));
             let workspace_ids = reader.scope.workspace_ids.clone();
             let refreshing = keep_link_ticket_fresh(
-                renewal,
+                link.renewal,
                 reader.client,
                 diagnostics.clone(),
                 clock.clone(),
                 reader.scope,
                 reader.expires_at_ms,
                 link.refresh_requests,
+                login_pause.clone(),
             );
             TicketMode::Central(CentralRefresh {
                 url: reader.url,
@@ -328,7 +334,7 @@ pub(crate) async fn serve_remote_link(
         refresh,
         live_peer,
         gateway,
-        reconnect_wake,
+        login_pause,
         diagnostics,
     }
     .run_reload_loop(server, config, signals)

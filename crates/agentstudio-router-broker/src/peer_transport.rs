@@ -11,6 +11,10 @@ use std::{
 };
 use tokio::net::UnixStream;
 
+/// Non-secret UUIDv7 generation marker written by `codex-router central login`
+/// inside the private `broker/` directory alongside `mint.sock`.
+pub const PERSON_LOGIN_READY_FILENAME: &str = "person-login-ready";
+
 pub struct BrokerSocketPaths {
     pub mint: PathBuf,
     pub broker: PathBuf,
@@ -24,6 +28,11 @@ impl BrokerSocketPaths {
             mcp_session: root.join("mcp-session.sock"),
         }
     }
+
+    pub fn person_login_ready(&self) -> PathBuf {
+        self.mint.with_file_name(PERSON_LOGIN_READY_FILENAME)
+    }
+
     #[cfg(any(test, feature = "fixture-broker"))]
     pub fn fixture(root: &Path) -> io::Result<Self> {
         private_parent(root)?;

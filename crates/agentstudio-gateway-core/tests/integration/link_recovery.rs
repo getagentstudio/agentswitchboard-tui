@@ -7,6 +7,7 @@ use agentstudio_gateway_core::{
         gateway_link_reconnector::{
             LinkLifecycleEvent, ReconnectPorts, ReconnectTicketSource, run_link_reconnector,
         },
+        login_pause::LoginPauseCoordinator,
         person_link_settings::PersonLinkUrl,
     },
 };
@@ -40,10 +41,10 @@ async fn stale_loss_is_ignored_and_ticket_timeout_retries_with_latest_ticket() {
         gateway: Arc::new(Dialer(tx)),
         clock: clock.clone(),
         diagnostics: Arc::new(NoopDiagnosticSink),
+        login_pause: Arc::new(LoginPauseCoordinator::new()),
     };
     let (latest, tickets) = watch::channel(WorkspaceTicketBytes::new(vec![1]).unwrap());
     let (events, rx) = mpsc::unbounded_channel();
-    let (_wake, wakes) = watch::channel(0);
     let machine = MachineId::from_bytes(
         *uuid::Uuid::parse_str("01938a3e-7c2d-7a11-8b22-334455667731")
             .unwrap()
@@ -56,7 +57,6 @@ async fn stale_loss_is_ignored_and_ticket_timeout_retries_with_latest_ticket() {
         ReconnectTicketSource::ConfigFile(tickets),
         ConnectionNumber(1),
         rx,
-        wakes,
     ));
     events
         .send(LinkLifecycleEvent::ConnectionLost(ConnectionNumber(0)))

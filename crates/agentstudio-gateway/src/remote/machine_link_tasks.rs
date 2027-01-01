@@ -15,13 +15,14 @@ use agentstudio_gateway_core::ports::{
     link_dialer::{LinkDialError, LinkDialer},
 };
 use agentstudio_gateway_core::remote::central_person_link::CentralPersonLinkClient;
+use agentstudio_gateway_core::remote::login_pause::LoginPauseCoordinator;
 use agentstudio_gateway_core::remote::person_link_ticket_refresh::{RenewalEvent, RenewalLink};
 use agentstudio_link_quiche::{
     GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs, LinkClock, NegativeControls,
 };
 use agentstudio_link_wire::{ConnectionNumber, WorkspaceTicketBytes};
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 use workspace_capability_ticket::MachineId;
 
 const HANDOFF_QUEUE_CAPACITY: usize = 64;
@@ -179,6 +180,8 @@ async fn open_version(
         refresh_now,
         refresh_requests,
         renewal: RenewalLink {
+            initial_connection: connection,
+            login_pause: Arc::new(LoginPauseCoordinator::new()),
             reloads: None,
             events: answers,
             present: Box::new(move |ticket| {
@@ -201,39 +204,45 @@ async fn open_version(
 }
 
 impl MachineRedial {
-    /// Dials again after each loss, with a new ticket from `tickets`. `wake` asks for one now;
-    /// the task ends once its sender is gone.
+    /// Dials again after each loss, with a new ticket from `tickets`, sharing
+    /// `login_pause` with online ticket renewal, the marker watcher, and SIGHUP.
     pub(crate) fn keep_connected<T: CentralEndpointTarget>(
         self,
         tickets: ReconnectTicketSource<T>,
         diagnostics: Arc<dyn DiagnosticSink>,
-        wake: watch::Receiver<u64>,
+        login_pause: Arc<LoginPauseCoordinator>,
     ) -> OwnedTask {
         OwnedTask(tokio::spawn(run_link_reconnector(
             ReconnectPorts {
                 gateway: self.dialer,
                 clock: self.clock,
                 diagnostics,
+                login_pause,
             },
             self.machine_id,
             tickets,
             self.connection,
             self.lifecycle,
-            wake,
         )))
     }
 }
 
 /// Presents a new ticket on `gateway`'s live connection before each one expires.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "wires explicit handles into keep_ticket_fresh without a service locator"
+)]
 pub(crate) fn keep_link_ticket_fresh<T: CentralEndpointTarget>(
-    renewal: RenewalLink,
+    mut renewal: RenewalLink,
     client: Arc<CentralPersonLinkClient<T>>,
     diagnostics: Arc<dyn DiagnosticSink>,
     clock: Arc<dyn LinkClock>,
     scope: TicketScope,
     first_expires_at_ms: u64,
     refresh_now: mpsc::Receiver<()>,
+    login_pause: Arc<LoginPauseCoordinator>,
 ) -> OwnedTask {
+    renewal.login_pause = login_pause;
     OwnedTask(tokio::spawn(keep_ticket_fresh(
         client,
         diagnostics,
@@ -288,7 +297,9 @@ async fn hand_on_outputs(
             }
             GatewayOutput::WorkspaceTicketAccepted { connection, .. } => {
                 admitted = Some(*connection);
-                first_answer.is_none().then_some(RenewalEvent::Online)
+                first_answer
+                    .is_none()
+                    .then_some(RenewalEvent::Online(*connection))
             }
             GatewayOutput::WorkspaceTicketRefused { connection, reason }
                 if admitted == Some(*connection) =>
@@ -404,3 +415,7 @@ impl RefreshWake {
 #[cfg(test)]
 #[path = "machine_link_tasks_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "machine_link_tasks_pause_test.rs"]
+mod pause_tests;

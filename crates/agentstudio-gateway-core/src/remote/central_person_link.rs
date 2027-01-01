@@ -15,6 +15,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::login_pause::WakeAttemptId;
 use super::person_link_settings::{
     CredentialAcquisitionError, DialAttemptResult, PersonLinkSettings, PersonLinkUrl,
     PersonUpgradeCredentialProvider, ReservedUpgradeCredential, SpentBearerLedger,
@@ -98,6 +99,21 @@ impl From<CentralSocketError> for PersonLinkError {
 }
 
 impl PersonLinkError {
+    /// Returns `Some(marker_at_attempt)` when the failure is a broker/provider
+    /// `login-required` refusal, preserving the pre-attempt wake marker sample.
+    pub fn login_required_baseline(&self) -> Option<Option<uuid::Uuid>> {
+        match self {
+            Self::Credential(CredentialAcquisitionError::LoginRequired { marker_at_attempt }) => {
+                Some(*marker_at_attempt)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_login_required(&self) -> bool {
+        self.login_required_baseline().is_some()
+    }
+
     /// The socket may be gone: the next call opens a new one.
     fn ends_socket(&self) -> bool {
         matches!(
@@ -296,13 +312,14 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         &self,
         dial: &mut DialOwner<T>,
         stage: &DialStageSlot,
+        wake_attempt: Option<WakeAttemptId>,
     ) -> Result<PersonSocket, PersonLinkError> {
         // A cancelled acquisition has no outcome and must not erase the last one.
         let acquire_limit = self
             .clock
             .sleep_until(self.clock.now().after(CREDENTIAL_ACQUIRE_LIMIT));
         let acquired = tokio::select! {
-            acquired = dial.provider.acquire(&self.url, dial.previous) => acquired,
+            acquired = dial.provider.acquire_for_wake(&self.url, dial.previous, wake_attempt) => acquired,
             () = acquire_limit => {
                 return Err(PersonLinkError::DialTimedOut { stage: DialStage::AcquireCredential });
             }
@@ -369,6 +386,18 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         machine_id: workspace_ids::MachineId,
         workspace_ids: Option<Vec<workspace_ids::WorkspaceId>>,
     ) -> Result<IssuedWorkspaceTicket, PersonLinkError> {
+        self.issue_machine_capability_ticket_for_wake(machine_id, workspace_ids, None)
+            .await
+    }
+
+    /// Same as [`Self::issue_machine_capability_ticket`], forwarding `wake_attempt`
+    /// down to the credential provider only when a new dial actually acquires a credential.
+    pub async fn issue_machine_capability_ticket_for_wake(
+        &self,
+        machine_id: workspace_ids::MachineId,
+        workspace_ids: Option<Vec<workspace_ids::WorkspaceId>>,
+        wake_attempt: Option<WakeAttemptId>,
+    ) -> Result<IssuedWorkspaceTicket, PersonLinkError> {
         let request = IssueMachineCapabilityTicketRpc::request(Envelope {
             target: self.organization().clone(),
             body: IssueMachineCapabilityTicket {
@@ -376,7 +405,7 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
                 workspace_ids: workspace_ids.clone(),
             },
         });
-        let reply = self.call(request).await?;
+        let reply = self.call_with_wake(request, wake_attempt).await?;
         let result = IssueMachineCapabilityTicketRpc::take_reply(reply)
             .map(|envelope| envelope.body)
             .ok_or(PersonLinkError::MalformedReply)?;
@@ -431,6 +460,14 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         &self,
         request: CentralCall,
     ) -> Result<CentralCallReply, PersonLinkError> {
+        self.call_with_wake(request, None).await
+    }
+
+    async fn call_with_wake(
+        &self,
+        request: CentralCall,
+        wake_attempt: Option<WakeAttemptId>,
+    ) -> Result<CentralCallReply, PersonLinkError> {
         let mut dial = self.dial.lock().await;
         let cached = self.take_recent_socket(&mut dial);
         let reused = cached.is_some();
@@ -440,12 +477,19 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
                 cached,
                 request.clone(),
                 &mut SendPhase::BeforeSend,
+                wake_attempt,
             )
             .await
         {
             Err(error) if reused && error.ends_socket() => {
-                self.call_on(&mut dial, None, request, &mut SendPhase::BeforeSend)
-                    .await
+                self.call_on(
+                    &mut dial,
+                    None,
+                    request,
+                    &mut SendPhase::BeforeSend,
+                    wake_attempt,
+                )
+                .await
             }
             outcome => outcome,
         }
@@ -464,7 +508,7 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             result = async {
                 let mut dial = self.dial.lock().await;
                 let cached = self.take_recent_socket(&mut dial);
-                self.call_on(&mut dial,cached,request,&mut phase).await
+                self.call_on(&mut dial, cached, request, &mut phase, None).await
             } => result,
         };
         result.map_err(|_| phase)
@@ -488,6 +532,7 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         cached: Option<PersonSocket>,
         request: CentralCall,
         phase: &mut SendPhase,
+        wake_attempt: Option<WakeAttemptId>,
     ) -> Result<CentralCallReply, PersonLinkError> {
         let correlation_id = self.fresh_correlation_id();
         let call = encode_text(
@@ -503,7 +548,7 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             None => {
                 let dial_stage = DialStageSlot::new_acquire();
                 // Boxed: the TLS and WebSocket handshake state is large.
-                let open = Box::pin(self.dial_once(dial, &dial_stage))
+                let open = Box::pin(self.dial_once(dial, &dial_stage, wake_attempt))
                     .await
                     .inspect_err(|_| dial.disconnected = true)?;
                 (open, CALL_LIMIT)
