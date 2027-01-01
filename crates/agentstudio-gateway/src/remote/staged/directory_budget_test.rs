@@ -7,7 +7,7 @@ use central_link_protocol::LinkCallRefusal;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
-async fn reconnect_and_picker_open_at_most_one_catchup_page() {
+async fn reconnect_and_picker_open_one_catchup_page_when_page_one_overlaps() {
     let central = central_listing(vec![
         page(vec![summary(1, MACHINE, "first")], true),
         page(vec![summary(2, MACHINE, "tail")], false),

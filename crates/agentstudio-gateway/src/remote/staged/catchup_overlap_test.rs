@@ -226,6 +226,10 @@ async fn multi_page_catchup_stops_on_repeated_cursor_and_refresh_budget() {
     let read = |mode| list.directory(mode, CancellationToken::new());
     assert!(!read(AwaitInitial).await.unwrap().partial);
     let updated = read(Catchup).await.unwrap();
+    assert!(
+        updated.partial,
+        "repeated-cursor truncated catch-up must report partial=true"
+    );
     assert_eq!(
         central.calls().len(),
         3,
@@ -300,6 +304,10 @@ async fn multi_page_catchup_stops_on_repeated_cursor_and_refresh_budget() {
         .directory(Catchup, CancellationToken::new())
         .await
         .unwrap();
+    assert!(
+        timed.partial,
+        "budget-truncated catch-up must report partial=true"
+    );
     assert_eq!(central.calls().len(), 3);
     let ids: Vec<&str> = timed
         .sessions
@@ -482,9 +490,16 @@ async fn truncated_catchup_does_not_advance_anchor_and_next_catchup_bridges_gap(
 
     let truncated = read(Catchup).await.unwrap();
     assert_eq!(central.calls().len(), 3);
-    assert!(!truncated.partial);
+    assert!(
+        truncated.partial,
+        "truncated catch-up must report partial=true"
+    );
 
     let bridged = read(Catchup).await.unwrap();
+    assert!(
+        !bridged.partial,
+        "subsequent catch-up that bridges must report partial=false"
+    );
     assert_eq!(
         central.calls().len(),
         5,
@@ -499,4 +514,73 @@ async fn truncated_catchup_does_not_advance_anchor_and_next_catchup_bridges_gap(
     assert!(ids.contains(&"missed_p2"), "{ids:?}");
     assert!(ids.contains(&"old_anchor"), "{ids:?}");
     assert!(!ids.contains(&"unwalked_tail"), "{ids:?}");
+}
+
+#[tokio::test]
+async fn page_two_error_preserves_page_one_and_reports_partial() {
+    use DirectoryRead::*;
+    let (central, list) = scripted_directory(vec![
+        Ok(page(vec![summary(1, MACHINE, "old")], false)),
+        // Catch-up #1: Page 1 succeeds with ["wanted", "n1"], Page 2 fails.
+        Ok(page(
+            vec![summary(10, MACHINE, "wanted"), summary(11, MACHINE, "n1")],
+            true,
+        )),
+        Err(LinkCallRefusal::CentralFault),
+        // Catch-up #2: must still walk past "wanted"/"n1" (anchors unchanged) to reach "old".
+        Ok(page(
+            vec![summary(10, MACHINE, "wanted"), summary(11, MACHINE, "n1")],
+            true,
+        )),
+        Ok(page(
+            vec![
+                summary(12, MACHINE, "missed_p2"),
+                summary(1, MACHINE, "old"),
+            ],
+            true,
+        )),
+        Ok(page(vec![summary(99, MACHINE, "unwalked")], false)),
+    ])
+    .await;
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    assert!(!read(AwaitInitial).await.unwrap().partial);
+    assert_eq!(central.calls().len(), 1);
+
+    let first = read(Catchup).await.unwrap();
+    assert_eq!(central.calls().len(), 3);
+    assert!(
+        first.partial,
+        "page-2 errored catch-up must report partial=true"
+    );
+    let first_ids: Vec<&str> = first
+        .sessions
+        .iter()
+        .map(|s| s.session_id.as_str())
+        .collect();
+    assert!(
+        first_ids.contains(&"wanted") && first_ids.contains(&"n1") && first_ids.contains(&"old"),
+        "page 1 rows must be preserved on page 2 error: {first_ids:?}"
+    );
+    let cached = read(Cached).await.unwrap();
+    assert!(
+        cached.sessions.iter().any(|s| s.session_id == "wanted"),
+        "cached directory must keep preserved page 1 rows"
+    );
+
+    let second = read(Catchup).await.unwrap();
+    assert!(!second.partial);
+    assert_eq!(
+        central.calls().len(),
+        5,
+        "page-2 error must not advance anchors; next catch-up must bridge to old"
+    );
+    let second_ids: Vec<&str> = second
+        .sessions
+        .iter()
+        .map(|s| s.session_id.as_str())
+        .collect();
+    assert!(second_ids.contains(&"wanted"), "{second_ids:?}");
+    assert!(second_ids.contains(&"missed_p2"), "{second_ids:?}");
+    assert!(second_ids.contains(&"old"), "{second_ids:?}");
+    assert!(!second_ids.contains(&"unwalked"), "{second_ids:?}");
 }

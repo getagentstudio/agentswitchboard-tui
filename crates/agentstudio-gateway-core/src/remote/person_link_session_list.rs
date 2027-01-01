@@ -246,13 +246,19 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 }
                 result = self.client.list_person_sessions_after(title_contains.clone(), cursor) => result,
             };
-            let page = page_result.map_err(|error| match error {
-                PersonLinkError::Credential(
-                    super::person_link_settings::CredentialAcquisitionError::LoginRequired,
-                ) => CentralListError::Refused("login-required"),
-                PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
-                other => CentralListError::Unreachable(other.to_string()),
-            })?;
+            let page = match page_result {
+                Ok(page) => page,
+                Err(_) if page_index > 0 => break,
+                Err(error) => {
+                    return Err(match error {
+                        PersonLinkError::Credential(
+                            super::person_link_settings::CredentialAcquisitionError::LoginRequired,
+                        ) => CentralListError::Refused("login-required"),
+                        PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
+                        other => CentralListError::Unreachable(other.to_string()),
+                    });
+                }
+            };
             let mut page_overlaps_known = false;
             for summary in page.sessions {
                 let address = &summary.read_address;
@@ -287,6 +293,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             cursor = Some(next);
         }
         let complete = unfiltered && reached_end && !catchup;
+        let catchup_finished = reached_end || bridged_known;
         let rows: Vec<_> = collected
             .iter()
             .map(|summary| {
@@ -300,7 +307,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         if unfiltered {
             let anchors = if complete {
                 CentralAnchorUpdate::Replace
-            } else if reached_end || bridged_known {
+            } else if catchup_finished {
                 CentralAnchorUpdate::Extend
             } else {
                 CentralAnchorUpdate::Keep
@@ -314,9 +321,9 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 anchors,
             );
             let mut reply = self.cached_reply(refresh_deadline).await?;
-            // A truncated membership walk cannot prove removal even when the
-            // directory shown to the picker was complete before the request.
-            if !catchup && !reached_end {
+            // A truncated membership/initial walk cannot prove removal, and a truncated
+            // catch-up cannot prove freshness, even when the cached directory was complete.
+            if (!catchup && !reached_end) || (catchup && !catchup_finished) {
                 reply.partial = true;
             }
             Ok(reply)

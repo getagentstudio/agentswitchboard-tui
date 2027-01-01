@@ -88,6 +88,9 @@ impl DrivingCore {
     pub fn accepted_directory_read(&self, generation: u64) -> bool {
         self.sessions.accepted_directory_read(generation)
     }
+    pub fn applied_truncated_catchup(&self, generation: u64) -> bool {
+        self.sessions.applied_truncated_catchup(generation)
+    }
     pub fn directory_state(&self) -> crate::DirectoryState {
         self.sessions.directory_state()
     }

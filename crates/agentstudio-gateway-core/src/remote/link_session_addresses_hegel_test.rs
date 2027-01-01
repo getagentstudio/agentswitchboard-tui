@@ -383,3 +383,160 @@ fn directory_coverage_and_confirmations_survive_one_page_merges() {
     eprintln!("{reached:?}");
     reached.assert_all_reached();
 }
+
+#[test]
+fn central_confirmed_anchors_exclude_local_and_unbridged_updates() {
+    use agentstudio_link_core::LinkClock;
+    use agentstudio_test_support::ManualLinkClock;
+    use serde_json::json;
+    let mut reached = ReachTracker::new(&[
+        "replace",
+        "replace evicts unseen",
+        "extend",
+        "keep",
+        "unserved ignored",
+        "detached anchor",
+        "local create",
+        "local fork",
+        "local archive",
+        "fail walk",
+        "routed wrapper",
+        "summary wrapper",
+    ]);
+    hegel::Hegel::new(|tc| {
+        let table = ReplaceableLinkSessions::default();
+        table.start_loading();
+        let clock = ManualLinkClock::new();
+        let mut expected = HashSet::<(MachineId, String)>::new();
+        let routes = routes();
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(20)) {
+            let op = tc.draw(gs::integers::<u8>().max_value(5));
+            match op {
+                0..=2 => {
+                    let anchors = match op {
+                        0 => CentralAnchorUpdate::Replace,
+                        1 => CentralAnchorUpdate::Extend,
+                        _ => CentralAnchorUpdate::Keep,
+                    };
+                    let complete = anchors == CentralAnchorUpdate::Replace;
+                    let filtered = anchors == CentralAnchorUpdate::Keep && tc.draw(gs::booleans());
+                    let mut summaries = Vec::new();
+                    let mut served_pairs = HashSet::new();
+                    for _ in 0..tc.draw(gs::integers::<usize>().max_value(5)) {
+                        let machine = tc.draw(gs::integers::<usize>().max_value(UNSERVED));
+                        let session = tc.draw(gs::integers::<usize>().max_value(SESSIONS.len() - 1));
+                        let generation = tc.draw(gs::integers::<usize>().min_value(1).max_value(9));
+                        let mut row = summary(generation, MACHINES[machine], SESSIONS[session]);
+                        let detached = tc.draw(gs::booleans());
+                        if detached {
+                            row.session_state = PersonSessionState::Detached;
+                        }
+                        if machine == UNSERVED {
+                            reached.mark("unserved ignored");
+                        } else {
+                            if detached && anchors != CentralAnchorUpdate::Keep {
+                                reached.mark("detached anchor");
+                            }
+                            served_pairs.insert((
+                                MACHINES[machine].parse().unwrap(),
+                                SESSIONS[session].to_owned(),
+                            ));
+                        }
+                        summaries.push(row);
+                    }
+                    table.begin_walk();
+                    let wrapper = if anchors != CentralAnchorUpdate::Extend {
+                        tc.draw(gs::integers::<u8>().max_value(2))
+                    } else {
+                        0
+                    };
+                    match wrapper {
+                        1 => {
+                            table.replace_from_routed_machines(&routes, &summaries, complete);
+                            reached.mark("routed wrapper");
+                        }
+                        2 => {
+                            let one: MachineId = MACHINES[0].parse().unwrap();
+                            served_pairs.retain(|(m, _)| m == &one);
+                            table.replace_from_summaries(&routes, &one, &summaries, complete);
+                            reached.mark("summary wrapper");
+                        }
+                        _ => {
+                            table.replace_from_machines(
+                                &routes,
+                                |m| routes.serves_machine(m),
+                                &summaries,
+                                complete,
+                                (!filtered).then_some(Vec::new()),
+                                anchors,
+                            );
+                        }
+                    }
+                    match anchors {
+                        CentralAnchorUpdate::Replace => {
+                            if expected.iter().any(|pair| !served_pairs.contains(pair)) {
+                                reached.mark("replace evicts unseen");
+                            }
+                            expected = served_pairs;
+                            reached.mark("replace");
+                        }
+                        CentralAnchorUpdate::Extend => {
+                            if !served_pairs.is_empty() && !expected.is_empty() {
+                                reached.mark("extend");
+                            }
+                            expected.extend(served_pairs);
+                        }
+                        CentralAnchorUpdate::Keep => {
+                            if !served_pairs.is_empty() {
+                                reached.mark("keep");
+                            }
+                        }
+                    }
+                }
+                3 => {
+                    let machine = tc.draw(gs::integers::<usize>().max_value(1));
+                    let session = tc.draw(gs::integers::<usize>().max_value(SESSIONS.len() - 1));
+                    let id = MACHINES[machine].parse::<MachineId>().unwrap();
+                    let central = summary(1, MACHINES[machine], SESSIONS[session]).central_session_id;
+                    table.upsert_created(target(machine, session), id, Some(central));
+                    reached.mark("local create");
+                }
+                4 => {
+                    let machine = tc.draw(gs::integers::<usize>().max_value(1));
+                    let parent = target(machine, 0);
+                    let child = target(machine, 1);
+                    if tc.draw(gs::booleans()) {
+                        let central = summary(2, MACHINES[machine], SESSIONS[1]).central_session_id;
+                        table.record_ending(
+                            &parent,
+                            &json!({"kind":"forked","child":{"sessionId":child.session_id,"centralSessionId":central}}),
+                            clock.now_unix_ms(),
+                        );
+                        if table.link_session(&child).is_some() {
+                            reached.mark("local fork");
+                        }
+                    } else {
+                        table.record_ending(
+                            &parent,
+                            &json!({"kind":"archived"}),
+                            clock.now_unix_ms(),
+                        );
+                        if table.link_session(&parent).is_some() {
+                            reached.mark("local archive");
+                        }
+                    }
+                }
+                _ => {
+                    table.begin_walk();
+                    table.fail_walk();
+                    reached.mark("fail walk");
+                }
+            }
+            assert_eq!(table.known_addresses(), expected);
+        }
+    })
+    .settings(campaign_settings("central confirmed anchors", 1000))
+    .run();
+    eprintln!("{reached:?}");
+    reached.assert_all_reached();
+}

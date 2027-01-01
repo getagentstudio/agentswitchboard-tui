@@ -41,7 +41,8 @@ struct Picker {
     rows: RefCell<Vec<Row>>,
     page: Cell<usize>,
     retry: Cell<bool>,
-    error_notice: Option<String>,
+    awaiting_load: Cell<bool>,
+    error_notice: RefCell<Option<String>>,
     activity: RefCell<ViewportActivity>,
 }
 
@@ -241,7 +242,8 @@ pub(super) fn install(
             rows: RefCell::default(),
             page: Cell::new(1),
             retry: Cell::new(false),
-            error_notice,
+            awaiting_load: Cell::new(false),
+            error_notice: RefCell::new(error_notice),
             activity: RefCell::default(),
         });
         let weak = Rc::downgrade(&picker);
@@ -397,8 +399,14 @@ impl Picker {
             }
             List::Loading { .. } | List::Idle | List::Error { .. } => {}
         }
-        self.retry
-            .set(matches!(screen.sessions, List::Idle | List::Error { .. }));
+        let unavailable = matches!(screen.sessions, List::Idle | List::Error { .. });
+        self.retry.set(unavailable);
+        if matches!(screen.sessions, List::Loaded { .. }) && self.awaiting_load.replace(false) {
+            self.error_notice.borrow_mut().take();
+            crate::toast_notices::dismiss(ui);
+        } else if unavailable {
+            self.awaiting_load.set(true);
+        }
         let tabs = View::new(app).row().height(1).margin_edge(Edge::Bottom, 1);
         for (filter, title) in [
             (Filter::All, "All"),
@@ -434,13 +442,14 @@ impl Picker {
             );
         }
         self.body.add(&tabs);
-        let error_lines = self.error_notice.as_deref().map_or(0, |text| {
+        let error_notice = self.error_notice.borrow().clone();
+        let error_lines = error_notice.as_deref().map_or(0, |text| {
             text.chars().count().div_ceil(width.max(1)).max(1) + 1
         });
         let page =
             usize::from(height).saturating_sub(4 + usize::from(notice.is_some()) + error_lines) / 3;
         self.page.set(page.max(1));
-        if let Some(error_text) = self.error_notice.as_deref() {
+        if let Some(error_text) = error_notice.as_deref() {
             self.body.add(
                 &Text::new(app, error_text)
                     .fg(theme.text.feedback.error.base)

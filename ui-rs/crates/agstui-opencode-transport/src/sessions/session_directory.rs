@@ -287,6 +287,7 @@ impl SwitchboardTransport {
             if let Ok(list) = &mut reply {
                 self.name_list(state, &mut list.sessions);
             }
+            let reply_ok = reply.is_ok();
             state.core.apply(DriveEvent::SessionListAnswered {
                 generation,
                 reply: reply.map_err(|e| request_reason(&e.to_string())),
@@ -297,7 +298,10 @@ impl SwitchboardTransport {
             else {
                 return Err(refusal(502, "session list unavailable"));
             };
-            if !state.core.accepted_directory_read(generation) {
+            let accepted = state.core.accepted_directory_read(generation);
+            let truncated_warm_catchup =
+                reply_ok && state.core.applied_truncated_catchup(generation);
+            if !accepted && !truncated_warm_catchup {
                 return Err(refusal(409, "superseded list"));
             }
             if !matches!(read, DirectoryRead::Refresh) {
@@ -318,6 +322,9 @@ impl SwitchboardTransport {
             }
             state.directory_dirty = true;
             self.emit("switchboard.sessions.updated", json!({"sessions":rows}));
+            if !accepted {
+                return Err(refusal(409, "incomplete catchup"));
+            }
             Ok(json_response(
                 200,
                 json!({"data":rows,"cursor":{},"partial":partial}),

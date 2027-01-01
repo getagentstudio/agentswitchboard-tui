@@ -204,7 +204,7 @@ async fn initial_route(
                 return choose_notice(
                     String::new(),
                     format!(
-                        "Could not finish loading sessions on {scope} to find \"{query}\". Choose from the list or retry."
+                        "Could not finish loading sessions on {scope} to find \"{query}\". Choose from the list, or reopen Sessions to refresh."
                     ),
                 );
             }
@@ -230,7 +230,7 @@ async fn initial_route(
             LaunchLookup::OnOtherMachine { requested, other } => {
                 let notice = if !refreshed || transport.directory_partial() {
                     format!(
-                        "Could not finish loading sessions on {requested} to find {requested_id}; it is on {other}. Choose from the list or retry."
+                        "Could not finish loading sessions on {requested} to find {requested_id}; it is on {other}. Choose from the list, or reopen Sessions to refresh."
                     )
                 } else {
                     format!(
@@ -242,7 +242,7 @@ async fn initial_route(
             LaunchLookup::Missing { scope } => {
                 let notice = if !refreshed || transport.directory_partial() {
                     format!(
-                        "Could not finish loading sessions on {scope} to find {requested_id}. Choose from the list or retry."
+                        "Could not finish loading sessions on {scope} to find {requested_id}. Choose from the list, or reopen Sessions to refresh."
                     )
                 } else {
                     format!("Session {requested_id} was not found on {scope}.")
