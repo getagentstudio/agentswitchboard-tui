@@ -31,6 +31,8 @@ Take each enrolled Mac where `agstui` is installed, secondary Macs first.
 
 Use the owner's running production Router and signed-in identity. Show:
 
+- the login works, with no new login asked for;
+- the app's running programs come from this version's folder, with no older one still answering;
 - traffic in both directions (`rxbytes > 0` and `txbytes > 0`);
 - the `gateway.sock` bind at `0600`;
 - the session list and one opened session in `agstui`;
