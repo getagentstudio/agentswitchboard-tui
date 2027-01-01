@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::central_person_link::{CentralPersonLinkClient, PersonLinkError};
 use super::central_session_list::{CentralListError, CentralSessionListSource};
-use super::link_session_addresses::ReplaceableLinkSessions;
+use super::link_session_addresses::{CentralAnchorUpdate, ReplaceableLinkSessions};
 
 /// Bounds each refresh to at most 3,200 summaries at Central's page limit.
 pub const MAX_SESSION_PAGES: usize = 32;
@@ -229,6 +229,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         let mut seen_cursors = Vec::new();
         let mut cursor = None;
         let mut reached_end = false;
+        let mut bridged_known = false;
         let page_limit = if catchup && known_addresses.is_empty() && !had_complete_walk {
             1
         } else {
@@ -272,6 +273,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 }
             }
             if catchup && !known_addresses.is_empty() && page_overlaps_known {
+                bridged_known = true;
                 break;
             }
             let Some(next) = page.next else {
@@ -296,12 +298,20 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             })
             .collect();
         if unfiltered {
+            let anchors = if complete {
+                CentralAnchorUpdate::Replace
+            } else if reached_end || bridged_known {
+                CentralAnchorUpdate::Extend
+            } else {
+                CentralAnchorUpdate::Keep
+            };
             self.addresses.replace_from_machines(
                 self.routes.as_ref(),
                 |machine| self.keeps_machine(machine),
                 &collected,
                 complete,
                 Some(rows),
+                anchors,
             );
             let mut reply = self.cached_reply(refresh_deadline).await?;
             // A truncated membership walk cannot prove removal even when the
@@ -317,6 +327,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 &collected,
                 false,
                 None,
+                CentralAnchorUpdate::Keep,
             );
             Ok(self.with_grants(rows, !reached_end, refresh_deadline).await)
         }

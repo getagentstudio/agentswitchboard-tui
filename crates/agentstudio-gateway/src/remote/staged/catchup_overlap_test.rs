@@ -135,17 +135,33 @@ async fn catchup_ignores_overlap_from_unkept_machines() {
     let read = |mode| list.directory(mode, CancellationToken::new());
     let initial = read(AwaitInitial).await.unwrap();
     assert!(!initial.partial);
-    // Seed a foreign machine address in the shared table so overlap must filter by keeps_machine.
-    addresses.upsert_created(
-        SessionRef {
-            endpoint: EndpointRef {
-                service_id: "01900000-0000-7000-8000-000000000099".into(),
-                endpoint_id: "claude-local".into(),
-            },
-            session_id: "foreign-known".into(),
+    // Seed a Central-confirmed foreign machine anchor in the shared table so overlap must filter by keeps_machine.
+    let mut multi_machines = std::collections::BTreeMap::new();
+    multi_machines.insert(
+        MACHINE.parse().unwrap(),
+        crate::session::gateway_scope::MachineScope {
+            service_id: target("one").endpoint.service_id,
+            endpoints: ["claude-local".into()].into(),
         },
+    );
+    multi_machines.insert(
         OTHER_MACHINE.parse().unwrap(),
-        None,
+        crate::session::gateway_scope::MachineScope {
+            service_id: "01900000-0000-7000-8000-000000000099".into(),
+            endpoints: ["claude-local".into()].into(),
+        },
+    );
+    let multi_routes = crate::session::gateway_scope::SessionRoutes {
+        scope: crate::session::gateway_scope::GatewayScope::multi_machine(multi_machines).unwrap(),
+        session_endpoints: Default::default(),
+    };
+    addresses.replace_from_routed_machines(
+        &multi_routes,
+        &[
+            summary(1, MACHINE, "known-1"),
+            summary(20, OTHER_MACHINE, "foreign-known"),
+        ],
+        true,
     );
 
     let updated = read(Catchup).await.unwrap();
@@ -294,4 +310,193 @@ async fn multi_page_catchup_stops_on_repeated_cursor_and_refresh_budget() {
         ids.contains(&"new-1") && ids.contains(&"known-1"),
         "{ids:?}"
     );
+}
+
+#[tokio::test]
+async fn local_creation_on_page_one_does_not_stop_catchup_before_page_two() {
+    use DirectoryRead::*;
+    let central = central_listing(vec![
+        // Initial 2-page complete walk: [old_anchor, old_tail].
+        page(vec![summary(1, MACHINE, "old_anchor")], true),
+        page(vec![summary(2, MACHINE, "old_tail")], false),
+        // Catch-up #1: Page 1 has locally created + forked chats + new_p1; Page 2 bridges to old_anchor.
+        page(
+            vec![
+                summary(10, MACHINE, "local_created"),
+                summary(11, MACHINE, "local_fork"),
+                summary(12, MACHINE, "new_p1"),
+            ],
+            true,
+        ),
+        page(
+            vec![
+                summary(13, MACHINE, "missed_p2"),
+                summary(1, MACHINE, "old_anchor"),
+            ],
+            true,
+        ),
+        // Catch-up #2: Page 1 overlaps now-confirmed local_created -> stops in 1 call.
+        page(
+            vec![
+                summary(14, MACHINE, "newest_after_bridge"),
+                summary(10, MACHINE, "local_created"),
+            ],
+            true,
+        ),
+        page(
+            vec![summary(15, MACHINE, "unreachable_after_bridge")],
+            false,
+        ),
+    ])
+    .await;
+    let clock = Arc::new(ManualLinkClock::at_unix_ms(1));
+    let client = Arc::new(crate::desktop_central_transport::desktop_client(
+        central.settings(),
+        clock.clone(),
+    ));
+    let addresses = ReplaceableLinkSessions::default();
+    let list = PersonLinkSessionList::new(
+        client,
+        addresses.clone(),
+        machine_routes(),
+        MACHINE.parse().unwrap(),
+        clock,
+    );
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    let initial = read(AwaitInitial).await.unwrap();
+    assert!(!initial.partial);
+    assert_eq!(central.calls().len(), 2);
+
+    let old_anchor_row = initial
+        .sessions
+        .iter()
+        .find(|s| s.session_id == "old_anchor")
+        .unwrap();
+    let anchor_endpoint = old_anchor_row.endpoint.clone().unwrap();
+    let old_anchor_target = SessionRef {
+        endpoint: anchor_endpoint.clone(),
+        session_id: "old_anchor".into(),
+    };
+    addresses.upsert_created(
+        SessionRef {
+            endpoint: anchor_endpoint,
+            session_id: "local_created".into(),
+        },
+        MACHINE.parse().unwrap(),
+        None,
+    );
+    addresses.record_ending(
+        &old_anchor_target,
+        &serde_json::json!({"kind":"forked","child":{"sessionId":"local_fork"}}),
+        123,
+    );
+
+    let updated = read(Catchup).await.unwrap();
+    assert_eq!(
+        central.calls().len(),
+        4,
+        "local creations/forks on Page 1 must not stop catch-up before Page 2 bridges"
+    );
+    assert!(!updated.partial);
+    let cached = read(Cached).await.unwrap();
+    assert!(!cached.partial);
+    assert_eq!(cached, updated);
+    let ids: Vec<&str> = updated
+        .sessions
+        .iter()
+        .map(|s| s.session_id.as_str())
+        .collect();
+    for expected in [
+        "local_created",
+        "local_fork",
+        "new_p1",
+        "missed_p2",
+        "old_anchor",
+        "old_tail",
+    ] {
+        assert!(ids.contains(&expected), "missing {expected} in {ids:?}");
+        let session = updated
+            .sessions
+            .iter()
+            .find(|s| s.session_id == expected)
+            .unwrap();
+        let target = SessionRef {
+            endpoint: session.endpoint.clone().unwrap(),
+            session_id: expected.into(),
+        };
+        assert!(
+            addresses.link_session(&target).is_some(),
+            "missing address for {expected}"
+        );
+    }
+
+    // Now that Catch-up #1 bridged, local_created is Central-confirmed and stops Catch-up #2 in 1 call.
+    let second = read(Catchup).await.unwrap();
+    assert_eq!(
+        central.calls().len(),
+        5,
+        "bridged local_created should now anchor Catch-up #2 in 1 call"
+    );
+    let second_ids: Vec<&str> = second
+        .sessions
+        .iter()
+        .map(|s| s.session_id.as_str())
+        .collect();
+    assert!(
+        second_ids.contains(&"newest_after_bridge"),
+        "{second_ids:?}"
+    );
+    assert!(
+        !second_ids.contains(&"unreachable_after_bridge"),
+        "{second_ids:?}"
+    );
+}
+
+#[tokio::test]
+async fn truncated_catchup_does_not_advance_anchor_and_next_catchup_bridges_gap() {
+    use DirectoryRead::*;
+    let p1 = page(vec![summary(10, MACHINE, "new_p1")], true);
+    let mut p1_loop = page(vec![summary(11, MACHINE, "new_p1_b")], true);
+    p1_loop.next = p1.next.clone();
+    let (central, list) = scripted_directory(vec![
+        // Initial complete walk: [old_anchor].
+        Ok(page(vec![summary(1, MACHINE, "old_anchor")], false)),
+        // Catch-up #1: repeated cursor truncates BEFORE reaching old_anchor.
+        Ok(p1),
+        Ok(p1_loop),
+        // Catch-up #2: Page 1 has new_p1 again (must NOT stop!), Page 2 bridges to old_anchor.
+        Ok(page(vec![summary(10, MACHINE, "new_p1")], true)),
+        Ok(page(
+            vec![
+                summary(12, MACHINE, "missed_p2"),
+                summary(1, MACHINE, "old_anchor"),
+            ],
+            true,
+        )),
+        Ok(page(vec![summary(99, MACHINE, "unwalked_tail")], false)),
+    ])
+    .await;
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    assert!(!read(AwaitInitial).await.unwrap().partial);
+    assert_eq!(central.calls().len(), 1);
+
+    let truncated = read(Catchup).await.unwrap();
+    assert_eq!(central.calls().len(), 3);
+    assert!(!truncated.partial);
+
+    let bridged = read(Catchup).await.unwrap();
+    assert_eq!(
+        central.calls().len(),
+        5,
+        "truncated catch-up must not poison anchors; next catch-up must walk Pages 1-2 to bridge"
+    );
+    let ids: Vec<&str> = bridged
+        .sessions
+        .iter()
+        .map(|s| s.session_id.as_str())
+        .collect();
+    assert!(ids.contains(&"new_p1"), "{ids:?}");
+    assert!(ids.contains(&"missed_p2"), "{ids:?}");
+    assert!(ids.contains(&"old_anchor"), "{ids:?}");
+    assert!(!ids.contains(&"unwalked_tail"), "{ids:?}");
 }

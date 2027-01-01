@@ -281,7 +281,19 @@ fn directory_coverage_and_confirmations_survive_one_page_merges() {
                     "stale"
                 });
             } else {
-                table.replace_from_machines(&routes(), |_| true, &[], complete, Some(vec![]));
+                let anchors = if complete {
+                    CentralAnchorUpdate::Replace
+                } else {
+                    CentralAnchorUpdate::Keep
+                };
+                table.replace_from_machines(
+                    &routes(),
+                    |_| true,
+                    &[],
+                    complete,
+                    Some(vec![]),
+                    anchors,
+                );
                 if complete {
                     for index in 0..2 {
                         if present[index] && !protected[index] {

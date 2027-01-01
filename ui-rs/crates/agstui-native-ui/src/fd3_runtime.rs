@@ -103,6 +103,7 @@ impl From<Route> for InitialView {
 enum NameMatch {
     Unique(String),
     Multiple,
+    StaleMatches,
     NoneConfirmed,
     Incomplete,
 }
@@ -166,13 +167,12 @@ async fn initial_route(
                             .to_lowercase()
                             .contains(&needle))
             });
-            match (found.next(), found.next()) {
-                (Some(row), None) if !partial && refreshed => {
-                    NameMatch::Unique(row.session_id.clone())
-                }
-                (None, _) if !partial && refreshed => NameMatch::NoneConfirmed,
-                (None, _) => NameMatch::Incomplete,
-                _ => NameMatch::Multiple,
+            match (found.next(), found.next(), !partial && refreshed) {
+                (Some(row), None, true) => NameMatch::Unique(row.session_id.clone()),
+                (Some(_), Some(_), true) => NameMatch::Multiple,
+                (Some(_), _, false) => NameMatch::StaleMatches,
+                (None, _, true) => NameMatch::NoneConfirmed,
+                (None, _, false) => NameMatch::Incomplete,
             }
         });
         match selection {
@@ -182,6 +182,15 @@ async fn initial_route(
                     query,
                     notice: None,
                 };
+            }
+            NameMatch::StaleMatches => {
+                let scope = transport.checked_machines_label(machine.as_deref());
+                return choose_notice(
+                    query.clone(),
+                    format!(
+                        "Could not finish loading sessions on {scope} to check for newer matches for \"{query}\". Showing cached matches."
+                    ),
+                );
             }
             NameMatch::NoneConfirmed => {
                 let scope = transport.checked_machines_label(machine.as_deref());

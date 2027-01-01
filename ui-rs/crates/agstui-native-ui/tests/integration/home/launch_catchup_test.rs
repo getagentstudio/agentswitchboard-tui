@@ -471,3 +471,50 @@ fn failed_catchup_during_launch_shows_incomplete_notice_instead_of_false_missing
     assert_eq!(reads, ["cached", "catchup"]);
     assert!(focused.is_empty());
 }
+
+#[test]
+fn stale_name_match_shows_freshness_warning_when_catchup_fails() {
+    let mut script = LaunchScript::warm_complete(
+        vec![
+            row(SESSION, MAC_A, "Daily Lead"),
+            row(NEW_SESSION, MAC_B, "Other Chat"),
+        ],
+        vec![],
+    );
+    script.fail_catchup = true;
+    let (reads, focused) = drive_launch(
+        script,
+        CliOptions {
+            session: None,
+            workspace: Some(WORKSPACE.parse().unwrap()),
+            machine: None,
+        },
+        Some("Daily Lead".into()),
+        |ui, text| {
+            let flat = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace("- ", "-");
+            if !flat.contains("Showing cached matches.") || !flat.contains("Daily Lead") {
+                return false;
+            }
+            assert!(
+                flat.contains(
+                    "Could not finish loading sessions on studio-mac, remote-mac to check for newer matches for \"Daily Lead\". Showing cached matches."
+                ),
+                "{text}"
+            );
+            assert!(!flat.contains("Other Chat"), "{text}");
+            assert!(ui.dialogs.is_open());
+            assert!(ui.toasts.current().is_some());
+            assert!(matches!(&*ui.route(), Route::Home));
+            true
+        },
+    );
+    assert_eq!(reads, ["cached", "catchup"]);
+    assert!(
+        focused.is_empty(),
+        "stale cached match must not open when catch-up fails"
+    );
+}
