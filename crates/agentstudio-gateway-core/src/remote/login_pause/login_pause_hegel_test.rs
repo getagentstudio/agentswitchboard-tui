@@ -10,141 +10,32 @@ use agentstudio_link_core::LinkInstant;
 use agentstudio_link_wire::ConnectionNumber;
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::{TestCase, generators as gs};
-use uuid::Uuid;
+
+use super::oracle::{Oracle, OracleDispatch, OracleLink, OraclePause, marker};
 
 use super::{
-    LinkLostStep, LoginPauseCoordinator, LoginPauseStatus, RenewalWakeGuard, RenewalWakeOutcome,
+    LinkLostStep, LoginPauseCoordinator, PauseProbeDecision, PauseProbeGuard, RenewalWakeGuard,
+    RenewalWakeOutcome,
 };
 use crate::remote::gateway_reconnect_plan::{
-    FIRST_REDIAL_BACKOFF, ReconnectAction, ReconnectEvent, ReconnectMachine, ReconnectState,
+    FIRST_REDIAL_BACKOFF, ReconnectAction, ReconnectEvent, ReconnectMachine,
 };
-
-fn marker(tag: u8) -> Uuid {
-    let mut bytes = [tag; 16];
-    bytes[6] = 0x70;
-    bytes[8] = 0x80;
-    Uuid::from_bytes(bytes)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OracleLink {
-    Connected(u64),
-    Disconnected(u64, usize),
-    AwaitingTicket(u64, u64, usize),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct OraclePause(u64, usize, u64, Option<Uuid>);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OracleDispatch {
-    Idle,
-    Pending(u64),
-    InFlight(u64, u64, bool),
-    DispatchedRetry(u64),
-}
-
-struct Oracle {
-    link: OracleLink,
-    pause: Option<OraclePause>,
-    next_gen: u64,
-    wake_epoch: u64,
-    dispatch: OracleDispatch,
-    marker_on_disk: Option<Uuid>,
-    now_ms: u64,
-}
-
-impl Oracle {
-    fn new(first_conn: u64, start_ms: u64) -> Self {
-        Self {
-            link: OracleLink::Connected(first_conn),
-            pause: None,
-            next_gen: 1,
-            wake_epoch: 0,
-            dispatch: OracleDispatch::Idle,
-            marker_on_disk: None,
-            now_ms: start_ms,
-        }
-    }
-
-    fn reconnect_delay(step: usize) -> Duration {
-        Duration::from_secs([1, 2, 4, 8, 16, 30][step.min(5)])
-    }
-
-    fn pause_delay(step: usize) -> Duration {
-        Duration::from_secs([60, 120, 240, 300][step.min(3)])
-    }
-
-    fn expected_status(&self) -> LoginPauseStatus {
-        match self.pause {
-            None => LoginPauseStatus::Active,
-            Some(OraclePause(generation, step, due_ms, baseline_marker)) => {
-                LoginPauseStatus::Paused {
-                    generation,
-                    backoff: Self::pause_delay(step),
-                    next_probe_at: LinkInstant::from_millis(due_ms),
-                    baseline_marker,
-                }
-            }
-        }
-    }
-
-    fn expected_reconnect_state(&self) -> ReconnectState {
-        match self.link {
-            OracleLink::Connected(c) => ReconnectState::Connected {
-                connection: ConnectionNumber(c),
-            },
-            OracleLink::Disconnected(last_lost, fail_step) => ReconnectState::Disconnected {
-                last_lost: ConnectionNumber(last_lost),
-                backoff: Self::reconnect_delay(fail_step),
-            },
-            OracleLink::AwaitingTicket(conn, last_lost, fail_step) => {
-                ReconnectState::AwaitingTicket {
-                    connection: ConnectionNumber(conn),
-                    last_lost: ConnectionNumber(last_lost),
-                    backoff: Self::reconnect_delay(fail_step),
-                }
-            }
-        }
-    }
-
-    fn latest_conn(&self) -> u64 {
-        match self.link {
-            OracleLink::Connected(c)
-            | OracleLink::Disconnected(c, _)
-            | OracleLink::AwaitingTicket(c, _, _) => c,
-        }
-    }
-
-    fn apply_login_required(&mut self, baseline: Option<Uuid>) -> (bool, u64, usize) {
-        let (entered, step) = match self.pause {
-            None => (true, 0),
-            Some(OraclePause(_, prev, _, _)) => (false, (prev + 1).min(3)),
-        };
-        let due_ms = self
-            .now_ms
-            .saturating_add(u64::try_from(Self::pause_delay(step).as_millis()).unwrap());
-        let generation = self.next_gen;
-        self.next_gen = self.next_gen.saturating_add(1);
-        self.pause = Some(OraclePause(generation, step, due_ms, baseline));
-        self.dispatch = OracleDispatch::Idle;
-        (entered, due_ms, step)
-    }
-}
 
 struct PauseCampaign {
     coordinator: Arc<LoginPauseCoordinator>,
     machine: ReconnectMachine,
     active_guard: Option<RenewalWakeGuard>,
+    active_probe: Option<PauseProbeGuard>,
     oracle: Oracle,
     reach: Rc<RefCell<ReachTracker>>,
 }
 
-const REQUIRED_BRANCHES: [&str; 22] = [
+const REQUIRED_BRANCHES: [&str; 29] = [
     "pause/enter_60",
     "pause/advance_120",
     "pause/advance_240",
     "pause/advance_300",
+    "pause/gen_mismatch_noop",
     "wake/sighup",
     "wake/marker_changed",
     "wake/marker_unchanged_no_false_wake",
@@ -155,6 +46,7 @@ const REQUIRED_BRANCHES: [&str; 22] = [
     "renewal/cancel_pre_dispatch_restores_pending",
     "renewal/cancel_post_dispatch_sets_retry",
     "renewal/transient_post_dispatch_sets_retry",
+    "renewal/transient_pre_dispatch_idles",
     "renewal/succeeded_clears",
     "loss/while_paused_connected",
     "loss/while_paused_awaiting",
@@ -163,6 +55,11 @@ const REQUIRED_BRANCHES: [&str; 22] = [
     "loss/consumes_pending_dial_now",
     "loss/preserves_pending_on_wait_or_stale",
     "reconnector/wake_dispatches",
+    "probe/proceed_active",
+    "probe/defer_before_due",
+    "probe/claimed_at_due",
+    "probe/await_in_flight",
+    "probe/drop_releases",
 ];
 
 impl PauseCampaign {
@@ -213,13 +110,16 @@ impl PauseCampaign {
     fn matches_independent_oracle(&self, _case: TestCase) {
         assert_eq!(self.coordinator.status(), self.oracle.expected_status());
         assert_eq!(self.machine.state(), self.oracle.expected_reconnect_state());
-        let expected_watch = self
-            .oracle
-            .pause
-            .map(|OraclePause(gen_id, _, _, baseline)| (gen_id, baseline));
+        assert_eq!(
+            self.coordinator.pause_generation(),
+            self.oracle.pause.map(|p| p.0)
+        );
+        let expected_watch = self.oracle.pause.map(|OraclePause(g, _, _, b)| (g, b));
         assert_eq!(*self.coordinator.subscribe_pause().borrow(), expected_watch);
         if self.oracle.pause.is_some() {
             assert_eq!(self.oracle.dispatch, OracleDispatch::Idle);
+        } else {
+            assert_eq!(self.oracle.probe_in_flight, None);
         }
     }
 
@@ -236,7 +136,7 @@ impl PauseCampaign {
     }
 
     #[rule]
-    fn enter_or_advance_login_required(&mut self, case: TestCase) {
+    fn enter_pause_from_expected_gen(&mut self, case: TestCase) {
         let baseline = match case.draw(gs::integers::<u8>().max_value(2)) {
             0 => self.oracle.marker_on_disk,
             1 => None,
@@ -245,15 +145,33 @@ impl PauseCampaign {
             )),
         };
         let now = LinkInstant::from_millis(self.oracle.now_ms);
-        let (entered, due_at) = self.coordinator.enter_or_advance_pause(now, baseline);
-        let (want_entered, want_due_ms, next_step) = self.oracle.apply_login_required(baseline);
+        let mode = case.draw(gs::integers::<u8>().max_value(3));
+        let (entered, due_at, want_entered, want_due_ms, stepped) = if mode == 0 {
+            let (entered, due_at) = self.coordinator.enter_or_advance_pause(now, baseline);
+            let (want_entered, want_due_ms, step) = self.oracle.apply_login_required(baseline);
+            (entered, due_at, want_entered, want_due_ms, Some(step))
+        } else {
+            let expected_gen = match mode {
+                1 => None,
+                2 => self.oracle.pause.map(|p| p.0),
+                _ => Some(self.oracle.next_gen.saturating_sub(2)),
+            };
+            let (entered, due_at) =
+                self.coordinator
+                    .enter_or_advance_pause_from(expected_gen, now, baseline);
+            let (want_entered, want_due_ms, stepped) = self
+                .oracle
+                .apply_login_required_from(expected_gen, baseline);
+            (entered, due_at, want_entered, want_due_ms, stepped)
+        };
         assert_eq!(entered, want_entered);
         assert_eq!(due_at, LinkInstant::from_millis(want_due_ms));
-        match next_step {
-            0 => self.mark("pause/enter_60"),
-            1 => self.mark("pause/advance_120"),
-            2 => self.mark("pause/advance_240"),
-            _ => self.mark("pause/advance_300"),
+        match stepped {
+            Some(0) => self.mark("pause/enter_60"),
+            Some(1) => self.mark("pause/advance_120"),
+            Some(2) => self.mark("pause/advance_240"),
+            Some(_) => self.mark("pause/advance_300"),
+            None => self.mark("pause/gen_mismatch_noop"),
         }
     }
 
@@ -273,6 +191,7 @@ impl PauseCampaign {
         if self.oracle.marker_on_disk != baseline {
             let got = self.coordinator.wake_for_generation(generation);
             self.oracle.pause = None;
+            self.oracle.probe_in_flight = None;
             self.oracle.wake_epoch = self.oracle.wake_epoch.wrapping_add(1);
             self.oracle.dispatch = OracleDispatch::Pending(self.oracle.wake_epoch);
             assert_eq!(got, Some(self.oracle.wake_epoch));
@@ -287,10 +206,52 @@ impl PauseCampaign {
     fn sighup_wake(&mut self, _case: TestCase) {
         let got = self.coordinator.wake_now();
         self.oracle.pause = None;
+        self.oracle.probe_in_flight = None;
         self.oracle.wake_epoch = self.oracle.wake_epoch.wrapping_add(1);
         self.oracle.dispatch = OracleDispatch::Pending(self.oracle.wake_epoch);
         assert_eq!(got, self.oracle.wake_epoch);
         self.mark("wake/sighup");
+    }
+
+    #[rule]
+    fn claim_or_drop_paused_probe(&mut self, case: TestCase) {
+        if self.active_probe.is_some() && case.draw(gs::booleans()) {
+            let guard = self.active_probe.take().unwrap();
+            let g = guard.generation();
+            drop(guard);
+            if self.oracle.probe_in_flight == Some(g) {
+                self.oracle.probe_in_flight = None;
+                self.mark("probe/drop_releases");
+            }
+            return;
+        }
+        let now = LinkInstant::from_millis(self.oracle.now_ms);
+        let got = self.coordinator.try_claim_paused_probe(now);
+        match self.oracle.pause {
+            None => {
+                assert!(matches!(got, PauseProbeDecision::Proceed));
+                self.mark("probe/proceed_active");
+            }
+            Some(OraclePause(_, _, due_ms, _)) if self.oracle.now_ms < due_ms => {
+                assert!(
+                    matches!(got, PauseProbeDecision::DeferUntil(at) if at == LinkInstant::from_millis(due_ms))
+                );
+                self.mark("probe/defer_before_due");
+            }
+            Some(OraclePause(g, _, _, _)) if self.oracle.probe_in_flight == Some(g) => {
+                assert!(matches!(got, PauseProbeDecision::AwaitInFlight(_)));
+                self.mark("probe/await_in_flight");
+            }
+            Some(OraclePause(g, _, _, _)) => {
+                let PauseProbeDecision::Claimed(guard) = got else {
+                    panic!("expected Claimed for generation {g}");
+                };
+                assert_eq!(guard.generation(), g);
+                self.oracle.probe_in_flight = Some(g);
+                self.active_probe = Some(guard);
+                self.mark("probe/claimed_at_due");
+            }
+        }
     }
 
     #[rule]
@@ -376,6 +337,7 @@ impl PauseCampaign {
                         self.mark("renewal/transient_post_dispatch_sets_retry");
                     } else {
                         self.oracle.dispatch = OracleDispatch::Idle;
+                        self.mark("renewal/transient_pre_dispatch_idles");
                     }
                 }
             }
@@ -383,7 +345,8 @@ impl PauseCampaign {
                 let now = LinkInstant::from_millis(self.oracle.now_ms);
                 let baseline = self.oracle.marker_on_disk;
                 let (entered, due_at) = guard.finish_login_required(now, baseline);
-                let (want_entered, want_due_ms, _) = self.oracle.apply_login_required(baseline);
+                let (want_entered, want_due_ms, _) =
+                    self.oracle.apply_login_required_from(None, baseline);
                 assert_eq!(entered, want_entered);
                 assert_eq!(due_at, LinkInstant::from_millis(want_due_ms));
             }
@@ -508,6 +471,7 @@ impl PauseCampaign {
                     self.oracle.link = OracleLink::Connected(conn);
                     self.coordinator.clear_pause_for_connection();
                     self.oracle.pause = None;
+                    self.oracle.probe_in_flight = None;
                     self.oracle.dispatch = OracleDispatch::Idle;
                 }
                 assert_eq!(got, ReconnectAction::Idle);
@@ -538,10 +502,11 @@ fn hegel_login_pause_coordinator_and_reconnect_oracle() {
             coordinator: Arc::new(LoginPauseCoordinator::new()),
             machine: ReconnectMachine::connected(ConnectionNumber(first_conn)),
             active_guard: None,
+            active_probe: None,
             oracle: Oracle::new(first_conn, start_ms),
             reach: reach.clone(),
         };
-        hegel::stateful::machine(campaign).steps(50).run(case);
+        hegel::stateful::machine(campaign).steps(65).run(case);
     })
     .settings(campaign_settings("login pause coordinator", 1000))
     .run();

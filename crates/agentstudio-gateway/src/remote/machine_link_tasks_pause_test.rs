@@ -23,7 +23,7 @@ use agentstudio_gateway_core::{
     },
     remote::{
         central_person_link::CentralPersonLinkClient as CorePersonLinkClient,
-        login_pause::{LoginPauseCoordinator, LoginPauseStatus, WakeAttemptId},
+        login_pause::{BrokerDialPermit, LoginPauseCoordinator, LoginPauseStatus},
         person_link_settings::{
             CredentialAcquisitionError, CredentialFuture, PersonBearerToken,
             PersonLinkSettings as CorePersonLinkSettings, PersonLinkUrl as CorePersonLinkUrl,
@@ -72,14 +72,14 @@ impl PersonUpgradeCredentialProvider<CorePersonLinkUrl> for ScriptedBroker {
         url: &'a CorePersonLinkUrl,
         previous: UpgradeAttemptOutcome,
     ) -> CredentialFuture<'a, CorePersonLinkUrl> {
-        self.acquire_for_wake(url, previous, None)
+        self.acquire_with_permit(url, previous, BrokerDialPermit::Ordinary)
     }
 
-    fn acquire_for_wake<'a>(
+    fn acquire_with_permit<'a>(
         &'a mut self,
         url: &'a CorePersonLinkUrl,
         _: UpgradeAttemptOutcome,
-        wake_attempt: Option<WakeAttemptId>,
+        permit: BrokerDialPermit,
     ) -> CredentialFuture<'a, CorePersonLinkUrl> {
         let steps = self.steps.clone();
         let acquires = self.acquires.clone();
@@ -89,7 +89,7 @@ impl PersonUpgradeCredentialProvider<CorePersonLinkUrl> for ScriptedBroker {
         let url = url.clone();
         Box::pin(async move {
             acquires.fetch_add(1, Ordering::SeqCst);
-            if let Some(id) = wake_attempt {
+            if let BrokerDialPermit::Wake(id) = permit {
                 login_pause.mark_renewal_wake_dispatched(id);
             }
             let cred = || {
@@ -314,7 +314,7 @@ fn build_pair(
         RenewalLink {
             initial_connection,
             login_pause: login_pause.clone(),
-            reloads: None,
+            role: RenewalRole::Primary,
             events: renewal_rx,
             present: Box::new(move |ticket| {
                 let _ = presented_tx.send(ticket);

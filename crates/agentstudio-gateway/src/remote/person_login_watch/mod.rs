@@ -25,7 +25,7 @@ const MAX_MARKER_BYTES: u64 = 128;
 /// `codex-router central login`. Missing, symlinked, non-regular, unreadable,
 /// oversized, or malformed files return `None`.
 pub fn read_login_ready_marker(path: &Path) -> Option<Uuid> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     let fd = openat(CWD, path, flags, Mode::empty()).ok()?;
     let stat = fstat(&fd).ok()?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {

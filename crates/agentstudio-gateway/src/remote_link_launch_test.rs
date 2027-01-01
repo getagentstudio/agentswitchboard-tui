@@ -17,7 +17,9 @@ use agentstudio_gateway_core::{
     remote::{
         central_person_link::CentralPersonLinkClient as CorePersonLinkClient,
         login_pause::{LoginPauseCoordinator, LoginPauseStatus},
-        person_link_ticket_refresh::{RenewalEvent, RenewalLink, TicketScope, keep_ticket_fresh},
+        person_link_ticket_refresh::{
+            RenewalEvent, RenewalLink, RenewalRole, TicketScope, keep_ticket_fresh,
+        },
     },
 };
 use agentstudio_link_quiche::{GatewayHandle, LinkClock, ManualLinkClock, NegativeControls};
@@ -282,7 +284,7 @@ async fn paused_gateway_wakes_within_two_seconds_of_login_marker_and_resumes_nor
         RenewalLink {
             initial_connection: ConnectionNumber(1),
             login_pause: login_pause.clone(),
-            reloads: None,
+            role: RenewalRole::Primary,
             events: events_rx,
             present: Box::new(move |ticket| {
                 presented_tx.send(ticket).unwrap();
@@ -404,7 +406,7 @@ async fn broker_sighup_emits_one_coalesced_wake_and_single_broker_call() {
         RenewalLink {
             initial_connection: ConnectionNumber(1),
             login_pause: login_pause.clone(),
-            reloads: None,
+            role: RenewalRole::Primary,
             events: events_rx,
             present: Box::new(move |ticket| {
                 presented_tx.send(ticket).unwrap();

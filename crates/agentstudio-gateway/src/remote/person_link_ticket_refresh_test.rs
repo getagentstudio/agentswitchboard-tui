@@ -13,7 +13,9 @@ use crate::remote::central_person_link::tests::{
 #[cfg(feature = "staged-authority")]
 use agentstudio_gateway_core::remote::login_pause::LoginPauseCoordinator;
 #[cfg(feature = "staged-authority")]
-use agentstudio_gateway_core::remote::person_link_ticket_refresh::{RenewalEvent, RenewalLink};
+use agentstudio_gateway_core::remote::person_link_ticket_refresh::{
+    RenewalEvent, RenewalLink, RenewalRole,
+};
 #[cfg(feature = "staged-authority")]
 use agentstudio_link_wire::ConnectionNumber;
 #[cfg(feature = "staged-authority")]
@@ -99,7 +101,7 @@ async fn a_fresh_ticket_is_presented_when_its_refresh_comes_due_and_again_when_a
         RenewalLink {
             initial_connection: ConnectionNumber(1),
             login_pause: Arc::new(LoginPauseCoordinator::new()),
-            reloads: None,
+            role: RenewalRole::Primary,
             events,
             present: Box::new(move |ticket: WorkspaceTicketBytes| {
                 let _ = presented.try_send(ticket);
@@ -166,7 +168,7 @@ async fn a_ticket_that_is_already_due_waits_the_retry_delay_instead_of_asking_ag
         RenewalLink {
             initial_connection: ConnectionNumber(1),
             login_pause: Arc::new(LoginPauseCoordinator::new()),
-            reloads: None,
+            role: RenewalRole::Primary,
             events,
             present: Box::new(move |ticket: WorkspaceTicketBytes| {
                 let _ = presented.try_send(ticket);
@@ -236,7 +238,7 @@ async fn reconnect_presents_a_new_ticket_without_advancing_to_ordinary_renewal()
         RenewalLink {
             initial_connection: ConnectionNumber(1),
             login_pause: Arc::new(LoginPauseCoordinator::new()),
-            reloads: None,
+            role: RenewalRole::Primary,
             events,
             present: Box::new(move |ticket| {
                 presented.send(ticket).unwrap();

@@ -33,6 +33,20 @@ fn read_login_ready_marker_handles_valid_missing_malformed_oversized_and_symlink
     assert_eq!(read_login_ready_marker(&link_path), None);
 }
 
+#[test]
+fn read_login_ready_marker_returns_none_without_blocking_on_fifo() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo_path = dir.path().join(PERSON_LOGIN_READY_FILENAME);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(read_login_ready_marker(&fifo_path), None);
+}
+
 #[tokio::test]
 async fn watcher_performs_zero_reads_while_active_checks_immediately_on_pause_and_polls_at_two_seconds()
  {

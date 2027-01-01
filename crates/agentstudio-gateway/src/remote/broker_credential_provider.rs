@@ -1,4 +1,4 @@
-use super::login_pause::{LoginPauseCoordinator, WakeAttemptId};
+use super::login_pause::{BrokerDialPermit, LoginPauseCoordinator};
 use super::person_link_settings::{
     CredentialAcquisitionError as Failure, CredentialFuture, PersonBearerToken, PersonLinkUrl,
     PersonUpgradeCredential, PersonUpgradeCredentialProvider, UpgradeAttemptOutcome as Previous,
@@ -114,33 +114,68 @@ impl PersonUpgradeCredentialProvider<crate::remote::person_link_settings::Person
         url: &'a PersonLinkUrl,
         previous: Previous,
     ) -> CredentialFuture<'a> {
-        self.acquire_for_wake(url, previous, None)
+        self.acquire_with_permit(url, previous, BrokerDialPermit::Ordinary)
     }
 
-    fn acquire_for_wake<'a>(
+    fn acquire_with_permit<'a>(
         &'a mut self,
         url: &'a PersonLinkUrl,
         previous: Previous,
-        wake_attempt: Option<WakeAttemptId>,
+        permit: BrokerDialPermit,
     ) -> CredentialFuture<'a> {
         Box::pin(async move {
-            // Sample the login-ready marker and mark broker dispatch ONLY here,
-            // right before dialing `mint.sock` (after `CentralPersonLinkClient`'s
-            // `dial` mutex and cached-socket reuse).
+            // Re-check pause state INSIDE `CentralPersonLinkClient::dial.lock()` before
+            // dialing `mint.sock` so concurrent loops queued behind a first refusal or
+            // stale probe short-circuit with 0 broker calls (F3).
+            if let Some(coordinator) = &self.login_pause {
+                match permit {
+                    BrokerDialPermit::Ordinary => {
+                        if coordinator.is_paused() {
+                            return Err(Failure::LoginRequired {
+                                marker_at_attempt: None,
+                            });
+                        }
+                    }
+                    BrokerDialPermit::PausedProbe(expected) => {
+                        if coordinator.pause_generation() != Some(expected) {
+                            return Err(Failure::LoginRequired {
+                                marker_at_attempt: None,
+                            });
+                        }
+                    }
+                    BrokerDialPermit::Wake(id) => {
+                        coordinator.mark_renewal_wake_dispatched(id);
+                    }
+                }
+            }
+            // Sample the login-ready marker ONLY here, right before dialing `mint.sock`.
             let marker_at_attempt = self
                 .marker_path
                 .as_deref()
                 .and_then(read_login_ready_marker);
-            if let (Some(id), Some(coordinator)) = (wake_attempt, &self.login_pause) {
-                coordinator.mark_renewal_wake_dispatched(id);
-            }
-            tokio::select! {
+            let result = tokio::select! {
                 biased;
                 () = self.clock.sleep_until(self.clock.now().after(Duration::from_millis(MINT.deadline_ms))) => {
                     Err(Failure::ProviderUnavailable)
                 }
                 result = self.mint(url, previous, marker_at_attempt) => result,
+            };
+            // Enter/advance pause BEFORE releasing `dial.lock()` so any sibling queued on
+            // `dial.lock()` sees `Paused` immediately and never dispatches a second mint (F3).
+            if let (Err(Failure::LoginRequired { marker_at_attempt }), Some(coordinator)) =
+                (&result, &self.login_pause)
+            {
+                let expected_gen = match permit {
+                    BrokerDialPermit::PausedProbe(generation) => Some(generation),
+                    BrokerDialPermit::Ordinary | BrokerDialPermit::Wake(_) => None,
+                };
+                let _ = coordinator.enter_or_advance_pause_from(
+                    expected_gen,
+                    self.clock.now(),
+                    *marker_at_attempt,
+                );
             }
+            result
         })
     }
 }

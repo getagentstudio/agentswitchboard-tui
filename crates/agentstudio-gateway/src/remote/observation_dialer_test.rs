@@ -17,7 +17,9 @@ use agentstudio_gateway_core::{
     remote::{
         central_person_link::CentralPersonLinkClient as CorePersonLinkClient,
         login_pause::{LoginPauseCoordinator, LoginPauseStatus},
-        person_link_ticket_refresh::{RenewalEvent, RenewalLink, TicketScope, keep_ticket_fresh},
+        person_link_ticket_refresh::{
+            RenewalEvent, RenewalLink, RenewalRole, TicketScope, keep_ticket_fresh,
+        },
     },
 };
 use agentstudio_link_quiche::{LinkClock, ManualLinkClock, PeerDirectory};
@@ -357,6 +359,7 @@ impl BrokerFixture {
         &self,
         connection: u64,
         first_expires_at_ms: u64,
+        role: RenewalRole,
     ) -> (
         tokio::task::JoinHandle<()>,
         mpsc::Sender<()>,
@@ -375,7 +378,7 @@ impl BrokerFixture {
             RenewalLink {
                 initial_connection: ConnectionNumber(connection),
                 login_pause: self.login_pause.clone(),
-                reloads: None,
+                role,
                 events: events_rx,
                 present: Box::new(move |ticket| {
                     tx.send(ticket).unwrap();
@@ -422,8 +425,10 @@ async fn observation_renewal_shares_gateway_coordinator_pauses_gateway_and_wakes
         }
     });
     // Primary renewal is due at +10 s; observation renewal is due immediately (start_ms).
-    let (primary_renewal, _primary_ask, mut primary_rx) = fx.spawn_renewal(1, start_ms + 40_000);
-    let (obs_renewal, _obs_ask, mut obs_rx) = fx.spawn_renewal(2, start_ms);
+    let (primary_renewal, _primary_ask, mut primary_rx) =
+        fx.spawn_renewal(1, start_ms + 40_000, RenewalRole::Primary);
+    let (obs_renewal, _obs_ask, mut obs_rx) =
+        fx.spawn_renewal(2, start_ms, RenewalRole::Observation);
     let (clock, login_pause, mint_calls) = (fx.clock, fx.login_pause, fx.mint_calls);
 
     let watcher = tokio::spawn(watch_person_login_ready(
@@ -492,8 +497,9 @@ async fn two_shared_renewal_loops_perform_one_fallback_probe_at_sixty_seconds_an
         }
     });
     // Loop 1 enters pause first; loop 2 defers to the same +60 s probe instant.
-    let (primary, _p_ask, mut primary_rx) = fx.spawn_renewal(1, start_ms);
-    let (observation, _o_ask, mut obs_rx) = fx.spawn_renewal(2, start_ms + 20_000);
+    let (primary, _p_ask, mut primary_rx) = fx.spawn_renewal(1, start_ms, RenewalRole::Primary);
+    let (observation, _o_ask, mut obs_rx) =
+        fx.spawn_renewal(2, start_ms + 20_000, RenewalRole::Observation);
     let (clock, login_pause, mint_calls) = (fx.clock, fx.login_pause, fx.mint_calls);
 
     wait_for_pause(&login_pause).await;

@@ -21,7 +21,7 @@ use super::gateway_reconnect_plan::{
     ReconnectAction, ReconnectEvent, ReconnectMachine, ReconnectState,
 };
 use super::login_pause::{
-    LinkLostStep, LoginPauseCoordinator, PauseProbeDecision, PauseProbeGuard,
+    BrokerDialPermit, LinkLostStep, LoginPauseCoordinator, PauseProbeDecision, PauseProbeGuard,
 };
 use super::person_link_ticket_refresh::TicketScope;
 
@@ -38,12 +38,16 @@ pub enum ReconnectTicketSource<
 }
 
 impl<T: CentralEndpointTarget> ReconnectTicketSource<T> {
-    async fn fresh_ticket(&self) -> Result<WorkspaceTicketBytes, PersonLinkError> {
+    async fn fresh_ticket_with_permit(
+        &self,
+        permit: BrokerDialPermit,
+    ) -> Result<WorkspaceTicketBytes, PersonLinkError> {
         match self {
             Self::Central { client, scope } => client
-                .issue_machine_capability_ticket(
+                .issue_machine_capability_ticket_with_permit(
                     scope.machine_id.clone(),
                     scope.workspace_ids.clone(),
+                    permit,
                 )
                 .await
                 .map(|issued| issued.ticket),
@@ -190,40 +194,51 @@ pub async fn run_link_reconnector<T: CentralEndpointTarget>(
                     Ok(None)
                 } {
                     Err(delay) => ReconnectEvent::LoginPausedUntil(delay),
-                    Ok(_probe_guard) => match Box::pin(tickets.fresh_ticket()).await {
-                        Ok(ticket) => {
-                            if tickets.is_central() && login_pause.is_paused() {
-                                login_pause.clear_pause_for_connection();
+                    Ok(probe_guard) => {
+                        let expected_gen = probe_guard.as_ref().map(PauseProbeGuard::generation);
+                        let permit = expected_gen
+                            .map_or(BrokerDialPermit::Ordinary, BrokerDialPermit::PausedProbe);
+                        let _probe_guard = probe_guard;
+                        match Box::pin(tickets.fresh_ticket_with_permit(permit)).await {
+                            Ok(ticket) => {
+                                if tickets.is_central() && login_pause.is_paused() {
+                                    login_pause.clear_pause_for_connection();
+                                }
+                                match gateway.dial_introduced(machine_id, ticket).await {
+                                    Ok(dial) => ReconnectEvent::DialSucceeded(dial),
+                                    Err(error) => {
+                                        diagnostics.emit(GatewayDiagnostic::DialRefused(
+                                            error.to_string(),
+                                        ));
+                                        ReconnectEvent::DialFailed
+                                    }
+                                }
                             }
-                            match gateway.dial_introduced(machine_id, ticket).await {
-                                Ok(dial) => ReconnectEvent::DialSucceeded(dial),
-                                Err(error) => {
+                            Err(error) => {
+                                if let Some(marker_at_attempt) = error.login_required_baseline() {
+                                    let now = clock.now();
+                                    let (_, due_at) = login_pause.enter_or_advance_pause_from(
+                                        expected_gen,
+                                        now,
+                                        marker_at_attempt,
+                                    );
+                                    if login_pause.take_entered_diagnostic() {
+                                        diagnostics.emit(GatewayDiagnostic::TicketRefused(
+                                            error.to_string(),
+                                        ));
+                                    }
+                                    let delay = Duration::from_millis(
+                                        due_at.as_millis().saturating_sub(now.as_millis()),
+                                    );
+                                    ReconnectEvent::LoginPausedUntil(delay)
+                                } else {
                                     diagnostics
-                                        .emit(GatewayDiagnostic::DialRefused(error.to_string()));
+                                        .emit(GatewayDiagnostic::TicketRefused(error.to_string()));
                                     ReconnectEvent::DialFailed
                                 }
                             }
                         }
-                        Err(error) => {
-                            if let Some(marker_at_attempt) = error.login_required_baseline() {
-                                let now = clock.now();
-                                let (entered, due_at) =
-                                    login_pause.enter_or_advance_pause(now, marker_at_attempt);
-                                if entered {
-                                    diagnostics
-                                        .emit(GatewayDiagnostic::TicketRefused(error.to_string()));
-                                }
-                                let delay = Duration::from_millis(
-                                    due_at.as_millis().saturating_sub(now.as_millis()),
-                                );
-                                ReconnectEvent::LoginPausedUntil(delay)
-                            } else {
-                                diagnostics
-                                    .emit(GatewayDiagnostic::TicketRefused(error.to_string()));
-                                ReconnectEvent::DialFailed
-                            }
-                        }
-                    },
+                    }
                 };
                 action = machine.apply(outcome);
                 if let ReconnectState::AwaitingTicket { connection, .. } = machine.state() {
@@ -251,8 +266,11 @@ pub async fn run_link_reconnector<T: CentralEndpointTarget>(
                 } else {
                     None
                 };
+                let expected_gen = probe_guard.as_ref().map(PauseProbeGuard::generation);
+                let permit =
+                    expected_gen.map_or(BrokerDialPermit::Ordinary, BrokerDialPermit::PausedProbe);
                 let _probe_guard = probe_guard;
-                match Box::pin(tickets.fresh_ticket()).await {
+                match Box::pin(tickets.fresh_ticket_with_permit(permit)).await {
                     Ok(ticket) => {
                         if tickets.is_central() && login_pause.is_paused() {
                             login_pause.clear_pause_for_connection();
@@ -263,9 +281,12 @@ pub async fn run_link_reconnector<T: CentralEndpointTarget>(
                     Err(error) => {
                         if let Some(marker_at_attempt) = error.login_required_baseline() {
                             let now = clock.now();
-                            let (entered, due_at) =
-                                login_pause.enter_or_advance_pause(now, marker_at_attempt);
-                            if entered {
+                            let (_, due_at) = login_pause.enter_or_advance_pause_from(
+                                expected_gen,
+                                now,
+                                marker_at_attempt,
+                            );
+                            if login_pause.take_entered_diagnostic() {
                                 diagnostics
                                     .emit(GatewayDiagnostic::TicketRefused(error.to_string()));
                             }

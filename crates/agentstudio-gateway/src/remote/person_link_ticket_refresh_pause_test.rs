@@ -23,14 +23,16 @@ use agentstudio_gateway_core::{
         gateway_link_reconnector::{
             LinkLifecycleEvent, ReconnectPorts, ReconnectTicketSource, run_link_reconnector,
         },
-        login_pause::{LoginPauseCoordinator, LoginPauseStatus, WakeAttemptId},
+        login_pause::{BrokerDialPermit, LoginPauseCoordinator, LoginPauseStatus},
         person_link_settings::{
             CredentialAcquisitionError, CredentialFuture, PersonBearerToken,
             PersonLinkSettings as CorePersonLinkSettings, PersonLinkUrl as CorePersonLinkUrl,
             PersonUpgradeCredential as CoreUpgradeCredential, PersonUpgradeCredentialProvider,
             UpgradeAttemptOutcome,
         },
-        person_link_ticket_refresh::{RenewalEvent, RenewalLink, TicketScope, keep_ticket_fresh},
+        person_link_ticket_refresh::{
+            RenewalEvent, RenewalLink, RenewalRole, TicketScope, keep_ticket_fresh,
+        },
     },
 };
 use agentstudio_link_core::GatewayCommand;
@@ -74,18 +76,18 @@ impl PersonUpgradeCredentialProvider<CorePersonLinkUrl> for CountingBroker {
         url: &'a CorePersonLinkUrl,
         previous: UpgradeAttemptOutcome,
     ) -> CredentialFuture<'a, CorePersonLinkUrl> {
-        self.acquire_for_wake(url, previous, None)
+        self.acquire_with_permit(url, previous, BrokerDialPermit::Ordinary)
     }
 
-    fn acquire_for_wake<'a>(
+    fn acquire_with_permit<'a>(
         &'a mut self,
         url: &'a CorePersonLinkUrl,
         _: UpgradeAttemptOutcome,
-        wake_attempt: Option<WakeAttemptId>,
+        permit: BrokerDialPermit,
     ) -> CredentialFuture<'a, CorePersonLinkUrl> {
         let mode = *self.mode.lock().unwrap();
         self.acquires.fetch_add(1, Ordering::SeqCst);
-        if let Some(id) = wake_attempt {
+        if let BrokerDialPermit::Wake(id) = permit {
             self.login_pause.mark_renewal_wake_dispatched(id);
         }
         self.token_seq += 1;
@@ -250,7 +252,7 @@ async fn online_login_required_pauses_ignores_denied_read_pulses_and_emits_one_d
         RenewalLink {
             initial_connection: ConnectionNumber(1),
             login_pause: login_pause.clone(),
-            reloads: None,
+            role: RenewalRole::Primary,
             events: events_rx,
             present: Box::new(move |ticket| {
                 presented_tx.send(ticket).unwrap();
@@ -377,7 +379,7 @@ async fn fallback_probes_follow_60_120_240_300_without_marker_and_recover_when_l
         RenewalLink {
             initial_connection: ConnectionNumber(1),
             login_pause: login_pause.clone(),
-            reloads: None,
+            role: RenewalRole::Primary,
             events: events_rx,
             present: Box::new(move |ticket| {
                 presented_tx.send(ticket).unwrap();

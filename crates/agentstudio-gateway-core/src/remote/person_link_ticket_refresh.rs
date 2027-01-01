@@ -19,8 +19,8 @@ use tokio::sync::mpsc;
 
 use super::central_person_link::{CentralPersonLinkClient, IssuedWorkspaceTicket};
 use super::login_pause::{
-    LoginPauseCoordinator, LoginPauseStatus, PauseProbeDecision, RenewalWakeGuard,
-    RenewalWakeOutcome,
+    BrokerDialPermit, LoginPauseCoordinator, LoginPauseStatus, PauseProbeDecision,
+    RenewalWakeGuard, RenewalWakeOutcome,
 };
 
 /// The most a refresh is asked for before expiry.
@@ -69,10 +69,24 @@ pub enum RenewalEvent {
     Answer(Result<(), agentstudio_link_wire::TicketRefusalReason>),
 }
 
+/// Distinguishes the gateway's primary link from secondary observation links
+/// sharing the same `LoginPauseCoordinator` (`F1`, `F4`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenewalRole {
+    /// Main gateway link paired with `run_link_reconnector`. Owns
+    /// `WakeDispatchState::Pending` renewal claims and tracks pause-entry
+    /// `next_probe_at` deadlines for fallback probes (`F2`).
+    Primary,
+    /// Secondary observation link. Never claims `WakeDispatchState::Pending`
+    /// (preventing reconnector wake theft and `ConnectionNumber(1)` collisions);
+    /// resumes via `client.recoveries()` on the cached Person-Link socket.
+    Observation,
+}
+
 pub struct RenewalLink {
     pub initial_connection: ConnectionNumber,
     pub login_pause: Arc<LoginPauseCoordinator>,
-    pub reloads: Option<mpsc::Receiver<()>>,
+    pub role: RenewalRole,
     pub present: Box<dyn Fn(WorkspaceTicketBytes) + Send>,
     pub events: mpsc::UnboundedReceiver<RenewalEvent>,
 }
@@ -172,6 +186,13 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
     let mut asked_for = true;
     let mut recovered = client.recoveries();
     let mut wake_rx = link.login_pause.subscribe_wake();
+    let mut pause_rx = link.login_pause.subscribe_pause();
+    if link.role == RenewalRole::Primary
+        && let LoginPauseStatus::Paused { next_probe_at, .. } = link.login_pause.status()
+        && next_probe_at < renewal.due
+    {
+        renewal.due = next_probe_at;
+    }
     let mut next_recovery = clock.now();
     async move {
         loop {
@@ -186,7 +207,7 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
                     renewal.answer(event, clock.as_ref(), &link.login_pause);
                     continue;
                 }
-                changed = wake_rx.changed() => {
+                changed = wake_rx.changed(), if link.role == RenewalRole::Primary => {
                     if changed.is_err() {
                         return;
                     }
@@ -198,6 +219,20 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
                         continue;
                     };
                     RenewalTrigger::Wake(guard)
+                }
+                changed = pause_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let _ = pause_rx.borrow_and_update();
+                    if link.role == RenewalRole::Primary
+                        && let LoginPauseStatus::Paused { next_probe_at, .. } =
+                            link.login_pause.status()
+                        && next_probe_at < renewal.due
+                    {
+                        renewal.due = next_probe_at;
+                    }
+                    continue;
                 }
                 result = async {
                     if clock.now() < next_recovery {
@@ -214,12 +249,6 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
                     }
                     RenewalTrigger::Forced
                 }
-                Some(()) = async {
-                    match link.reloads.as_mut() {
-                        Some(rx) => rx.recv().await,
-                        None => std::future::pending().await,
-                    }
-                }, if renewal.is_online() => RenewalTrigger::Forced,
                 rang = refresh_now.recv(), if asked_for && renewal.is_online() => {
                     if rang.is_none() {
                         asked_for = false;
@@ -239,7 +268,7 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
                 RenewalTrigger::Wake(guard) => Some(guard),
                 RenewalTrigger::Due | RenewalTrigger::Forced => None,
             };
-            let _probe_guard = if wake_guard.is_none() {
+            let probe_guard = if wake_guard.is_none() {
                 let mut probe_guard = None;
                 let mut deferred_until = None;
                 let mut went_offline = false;
@@ -285,6 +314,15 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
             } else {
                 None
             };
+            let expected_gen = probe_guard.as_ref().map(|guard| guard.generation());
+            let permit = if let Some(guard) = &wake_guard {
+                BrokerDialPermit::Wake(guard.attempt_id())
+            } else if let Some(generation) = expected_gen {
+                BrokerDialPermit::PausedProbe(generation)
+            } else {
+                BrokerDialPermit::Ordinary
+            };
+            let _probe_guard = probe_guard;
             let now = clock.now_unix_ms();
             if forced
                 || renewal.outstanding > 0
@@ -294,10 +332,10 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
                     .is_none_or(|t| now >= t.expires_at_ms)
             {
                 renewal.issued = None;
-                let mut fetch = Box::pin(client.issue_machine_capability_ticket_for_wake(
+                let mut fetch = Box::pin(client.issue_machine_capability_ticket_with_permit(
                     scope.machine_id.clone(),
                     scope.workspace_ids.clone(),
-                    wake_guard.as_ref().map(RenewalWakeGuard::attempt_id),
+                    permit,
                 ));
                 let fetch_outcome = loop {
                     tokio::select! {
@@ -336,17 +374,19 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
                     }
                     Err(error) if error.is_login_required() => {
                         let marker_at_attempt = error.login_required_baseline().flatten();
-                        let (entered, due_at) = match wake_guard {
+                        let (_, due_at) = match wake_guard {
                             Some(guard) => {
                                 guard.finish_login_required(clock.now(), marker_at_attempt)
                             }
-                            None => link
-                                .login_pause
-                                .enter_or_advance_pause(clock.now(), marker_at_attempt),
+                            None => link.login_pause.enter_or_advance_pause_from(
+                                expected_gen,
+                                clock.now(),
+                                marker_at_attempt,
+                            ),
                         };
                         recovered.borrow_and_update();
                         renewal.due = due_at;
-                        if entered {
+                        if link.login_pause.take_entered_diagnostic() {
                             diagnostics.emit(GatewayDiagnostic::RefreshRefused(error.to_string()));
                         }
                         continue;

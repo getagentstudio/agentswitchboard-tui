@@ -16,7 +16,9 @@ use agentstudio_gateway_core::ports::{
 };
 use agentstudio_gateway_core::remote::central_person_link::CentralPersonLinkClient;
 use agentstudio_gateway_core::remote::login_pause::LoginPauseCoordinator;
-use agentstudio_gateway_core::remote::person_link_ticket_refresh::{RenewalEvent, RenewalLink};
+use agentstudio_gateway_core::remote::person_link_ticket_refresh::{
+    RenewalEvent, RenewalLink, RenewalRole,
+};
 use agentstudio_link_quiche::{
     GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs, LinkClock, NegativeControls,
 };
@@ -182,7 +184,7 @@ async fn open_version(
         renewal: RenewalLink {
             initial_connection: connection,
             login_pause: Arc::new(LoginPauseCoordinator::new()),
-            reloads: None,
+            role: RenewalRole::Primary,
             events: answers,
             present: Box::new(move |ticket| {
                 sender.send(GatewayCommand::RefreshWorkspaceTicket(ticket))

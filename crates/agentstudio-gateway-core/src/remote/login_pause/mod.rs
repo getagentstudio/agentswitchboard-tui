@@ -1,13 +1,6 @@
 //! Coordinates `login-required` pauses and single coalesced wakes across a
-//! gateway's online ticket renewal loop and its reconnect loop (`p1-login-stays`,
-//! `R15`, `R16`).
-//!
-//! One coordinator holds the shared pause generation, exponential fallback
-//! schedule (`60 s -> 120 s -> 240 s -> 300 s`), the marker UUID sampled right
-//! before the failing mint call, and the shared wake-dispatch state binding a
-//! live connection loss to any in-flight or already-dispatched renewal wake.
-//! Everything here is pure in-memory coordination over the injected `LinkClock`
-//! (no filesystem, OS calls, or wall clock — D175 / R18).
+//! gateway's primary ticket renewal, observation renewals, and reconnect loop (`R15`, `R16`).
+//! Pure in-memory coordination over `LinkClock` (no filesystem, OS calls, or wall clock — D175/R18).
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -27,10 +20,17 @@ pub const LOGIN_REQUIRED_FALLBACK_INITIAL: Duration = Duration::from_secs(60);
 /// Cap on the safety-net fallback probe delay while `LoginPaused`.
 pub const LOGIN_REQUIRED_FALLBACK_MAX: Duration = Duration::from_secs(300);
 
-/// Identifies a single claimed renewal wake attempt so the broker provider can
-/// record the exact moment an actual `mint.sock` RPC is dispatched.
+/// Identifies a claimed renewal wake attempt for the broker dispatch boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WakeAttemptId(u64);
+
+/// Authorizes a single `CentralPersonLinkClient` dial inside `dial.lock()` (`F3`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BrokerDialPermit {
+    Ordinary,
+    Wake(WakeAttemptId),
+    PausedProbe(u64),
+}
 
 /// Outcome reported by `keep_ticket_fresh` when a claimed renewal wake finishes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,25 +60,24 @@ pub enum LinkLostStep {
     Action(ReconnectAction),
 }
 
-/// Result of claiming the single fallback probe permitted per pause generation
-/// when multiple renewal/reconnect loops share one `LoginPauseCoordinator`.
+/// Result of claiming the single fallback probe per pause generation.
 pub enum PauseProbeDecision {
-    /// Coordinator is `Active`; proceed normally.
     Proceed,
-    /// Coordinator is `Paused` and `next_probe_at` has not yet been reached.
     DeferUntil(LinkInstant),
-    /// Another loop already holds the single fallback probe for this pause
-    /// generation; wait outside the lock and re-check once it settles.
     AwaitInFlight(Pin<Box<OwnedNotified>>),
-    /// Claimed the single fallback probe for this pause generation.
     Claimed(PauseProbeGuard),
 }
 
-/// RAII guard for a claimed paused fallback probe. Dropping without advancing
-/// or clearing the pause releases the probe slot and wakes any waiting sibling.
+/// RAII guard for a claimed paused fallback probe.
 pub struct PauseProbeGuard {
     coordinator: Arc<LoginPauseCoordinator>,
     generation: u64,
+}
+
+impl PauseProbeGuard {
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 impl Drop for PauseProbeGuard {
@@ -117,6 +116,7 @@ struct LoginPauseState {
     wake_epoch: u64,
     dispatch: WakeDispatchState,
     probe_in_flight: Option<(u64, Arc<Notify>)>,
+    entered_diagnostic_pending: bool,
 }
 
 /// One coordinator shared by a gateway's renewal loop, reconnect loop, broker
@@ -144,6 +144,7 @@ impl LoginPauseCoordinator {
                 wake_epoch: 0,
                 dispatch: WakeDispatchState::Idle,
                 probe_in_flight: None,
+                entered_diagnostic_pending: false,
             }),
             pause_tx,
             wake_tx,
@@ -154,33 +155,38 @@ impl LoginPauseCoordinator {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Subscribes to pause transitions (`Some((generation, baseline))` while
-    /// paused, `None` while active).
+    /// Subscribes to pause transitions (`Some((generation, baseline))` or `None`).
     pub fn subscribe_pause(&self) -> watch::Receiver<Option<(u64, Option<Uuid>)>> {
         self.pause_tx.subscribe()
     }
 
-    /// Subscribes to the single coalesced wake channel shared by renewal and
-    /// reconnect.
+    /// Subscribes to the single coalesced wake channel shared by primary renewal and reconnect.
     pub fn subscribe_wake(&self) -> watch::Receiver<u64> {
         self.wake_tx.subscribe()
     }
 
-    /// Current pause snapshot.
     pub fn status(&self) -> LoginPauseStatus {
         self.lock_state().status
     }
 
-    /// Whether the gateway is currently in `LoginPaused`.
     pub fn is_paused(&self) -> bool {
         matches!(self.lock_state().status, LoginPauseStatus::Paused { .. })
     }
 
-    /// Enters `LoginPaused` (`60 s`) from `Active`, or doubles the fallback
-    /// delay (`120 s -> 240 s -> 300 s`) when already paused.
-    ///
-    /// Returns `(entered, next_probe_at)` where `entered` is `true` only on the
-    /// `Active -> Paused` transition so transition diagnostics emit once.
+    pub fn pause_generation(&self) -> Option<u64> {
+        match self.lock_state().status {
+            LoginPauseStatus::Active => None,
+            LoginPauseStatus::Paused { generation, .. } => Some(generation),
+        }
+    }
+
+    /// Consumes the single-shot transition-diagnostic flag set on `Active -> Paused`.
+    pub fn take_entered_diagnostic(&self) -> bool {
+        let mut state = self.lock_state();
+        std::mem::take(&mut state.entered_diagnostic_pending)
+    }
+
+    /// Enters `LoginPaused` (`60 s`) from `Active`, or doubles backoff up to `300 s`.
     pub fn enter_or_advance_pause(
         &self,
         now: LinkInstant,
@@ -188,6 +194,43 @@ impl LoginPauseCoordinator {
     ) -> (bool, LinkInstant) {
         let mut state = self.lock_state();
         self.enter_or_advance_pause_locked(&mut state, now, marker_at_attempt)
+    }
+
+    /// Generation-checked pause transition (`F3`): enters/advances only if the
+    /// coordinator is still at `expected_generation`; otherwise returns `(false, next_probe_at)`.
+    pub fn enter_or_advance_pause_from(
+        &self,
+        expected_generation: Option<u64>,
+        now: LinkInstant,
+        marker_at_attempt: Option<Uuid>,
+    ) -> (bool, LinkInstant) {
+        let mut state = self.lock_state();
+        self.enter_or_advance_pause_from_locked(
+            &mut state,
+            expected_generation,
+            now,
+            marker_at_attempt,
+        )
+    }
+
+    fn enter_or_advance_pause_from_locked(
+        &self,
+        state: &mut LoginPauseState,
+        expected_generation: Option<u64>,
+        now: LinkInstant,
+        marker_at_attempt: Option<Uuid>,
+    ) -> (bool, LinkInstant) {
+        match (expected_generation, state.status) {
+            (None, LoginPauseStatus::Active) | (Some(_), LoginPauseStatus::Active) => {
+                self.enter_or_advance_pause_locked(state, now, marker_at_attempt)
+            }
+            (Some(expected), LoginPauseStatus::Paused { generation, .. })
+                if generation == expected =>
+            {
+                self.enter_or_advance_pause_locked(state, now, marker_at_attempt)
+            }
+            (_, LoginPauseStatus::Paused { next_probe_at, .. }) => (false, next_probe_at),
+        }
     }
 
     fn enter_or_advance_pause_locked(
@@ -203,6 +246,9 @@ impl LoginPauseCoordinator {
                 backoff.saturating_mul(2).min(LOGIN_REQUIRED_FALLBACK_MAX),
             ),
         };
+        if entered {
+            state.entered_diagnostic_pending = true;
+        }
         let generation = state.next_generation;
         state.next_generation = state.next_generation.saturating_add(1);
         let next_probe_at = now.after(backoff);
@@ -380,9 +426,9 @@ impl LoginPauseCoordinator {
             }
             // Deliberate choice (N1): an undispatched `TransientFailure` occurs when a reused
             // cached Person-Link socket returns a non-socket-ending refusal without dialing
-            // `mint.sock`. Restoring `Pending` and notifying `wake_tx` while online would spin
-            // `keep_ticket_fresh` in a tight zero-delay loop; leaving `Idle` lets renewal wait
-            // its 5 s retry delay while any subsequent `ConnectionLost` still dials immediately.
+            // `mint.sock`. Restoring `Pending` with the cancel arm's extra `wake_tx` notify would
+            // spin the claiming primary loop immediately; leaving `Idle` lets the claiming loop
+            // wait its 5 s retry delay while any subsequent `ConnectionLost` still dials at once.
             (false, Some(RenewalWakeOutcome::TransientFailure)) => {}
         }
         done.notify_waiters();
@@ -513,8 +559,12 @@ impl RenewalWakeGuard {
     ) -> (bool, LinkInstant) {
         self.settled = true;
         let mut state = self.coordinator.lock_state();
-        self.coordinator
-            .enter_or_advance_pause_locked(&mut state, now, marker_at_attempt)
+        self.coordinator.enter_or_advance_pause_from_locked(
+            &mut state,
+            None,
+            now,
+            marker_at_attempt,
+        )
     }
 }
 
@@ -530,6 +580,10 @@ impl Drop for RenewalWakeGuard {
 #[cfg(test)]
 #[path = "login_pause_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "login_pause_oracle_test.rs"]
+mod oracle;
 
 #[cfg(test)]
 #[path = "login_pause_hegel_test.rs"]

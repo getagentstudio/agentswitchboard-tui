@@ -3,10 +3,13 @@
 use super::gateway_link_reconnector::ReconnectTicketSource;
 use super::link_session_addresses::LinkSessionAddresses;
 use super::link_session_source::ObservationLink;
-use super::login_pause::LoginPauseCoordinator;
+use super::login_pause::{
+    BrokerDialPermit, LoginPauseCoordinator, PauseProbeDecision, PauseProbeGuard,
+};
 use super::machine_link_tasks::{
     MachineLinkRefusal, OwnedTask, keep_link_ticket_fresh, link_session_source, open_machine_link,
 };
+use super::person_link_ticket_refresh::RenewalRole;
 use crate::desktop_link_dialer::QuichePeerDirectoryAdapter;
 use agentstudio_gateway_core::ports::{
     central_endpoint::CentralEndpointTarget,
@@ -46,23 +49,42 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
         let (ticket, expires) = match &self.tickets {
             ReconnectTicketSource::ConfigFile(current) => (current.borrow().clone(), None),
             ReconnectTicketSource::Central { client, scope } => {
-                if self.login_pause.is_paused() {
-                    return Err(MachineLinkRefusal::TicketUnanswered);
-                }
+                let probe_guard = loop {
+                    match self.login_pause.try_claim_paused_probe(self.clock.now()) {
+                        PauseProbeDecision::Proceed => break None,
+                        PauseProbeDecision::Claimed(guard) => break Some(guard),
+                        PauseProbeDecision::DeferUntil(_) => {
+                            return Err(MachineLinkRefusal::TicketUnanswered);
+                        }
+                        PauseProbeDecision::AwaitInFlight(wait) => wait.await,
+                    }
+                };
+                let expected_gen = probe_guard.as_ref().map(PauseProbeGuard::generation);
+                let permit =
+                    expected_gen.map_or(BrokerDialPermit::Ordinary, BrokerDialPermit::PausedProbe);
+                let _probe_guard = probe_guard;
                 let issued = match client
-                    .issue_machine_capability_ticket(
+                    .issue_machine_capability_ticket_with_permit(
                         scope.machine_id.clone(),
                         scope.workspace_ids.clone(),
+                        permit,
                     )
                     .await
                 {
-                    Ok(issued) => issued,
+                    Ok(issued) => {
+                        if self.login_pause.is_paused() {
+                            self.login_pause.clear_pause_for_connection();
+                        }
+                        issued
+                    }
                     Err(error) => {
                         if let Some(marker_at_attempt) = error.login_required_baseline() {
-                            let (entered, _) = self
-                                .login_pause
-                                .enter_or_advance_pause(self.clock.now(), marker_at_attempt);
-                            if entered {
+                            let _ = self.login_pause.enter_or_advance_pause_from(
+                                expected_gen,
+                                self.clock.now(),
+                                marker_at_attempt,
+                            );
+                            if self.login_pause.take_entered_diagnostic() {
                                 self.diagnostics
                                     .emit(GatewayDiagnostic::TicketRefused(error.to_string()));
                             }
@@ -73,7 +95,7 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
                 (issued.ticket, Some(issued.expires_at_ms))
             }
         };
-        let link = open_machine_link(
+        let mut link = open_machine_link(
             self.machine,
             ticket,
             self.directory.clone(),
@@ -85,6 +107,7 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
         // dial, so an abandoned observation can never redial in the background.
         let refresh = match (&self.tickets, expires) {
             (ReconnectTicketSource::Central { client, scope }, Some(expires)) => {
+                link.renewal.role = RenewalRole::Observation;
                 keep_link_ticket_fresh(
                     link.renewal,
                     client.clone(),
@@ -133,3 +156,7 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
 #[cfg(test)]
 #[path = "observation_dialer_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "observation_pause_coordination_test.rs"]
+mod pause_coordination_tests;

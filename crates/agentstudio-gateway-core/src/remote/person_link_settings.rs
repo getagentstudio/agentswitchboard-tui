@@ -269,11 +269,11 @@ pub trait PersonUpgradeCredentialProvider<T = PersonLinkUrl>: Send {
         url: &'a T,
         previous: UpgradeAttemptOutcome,
     ) -> CredentialFuture<'a, T>;
-    fn acquire_for_wake<'a>(
+    fn acquire_with_permit<'a>(
         &'a mut self,
         url: &'a T,
         previous: UpgradeAttemptOutcome,
-        _wake_attempt: Option<super::login_pause::WakeAttemptId>,
+        _permit: super::login_pause::BrokerDialPermit,
     ) -> CredentialFuture<'a, T> {
         self.acquire(url, previous)
     }
