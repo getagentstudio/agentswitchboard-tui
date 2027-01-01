@@ -60,6 +60,40 @@ pub enum LinkLostStep {
     Action(ReconnectAction),
 }
 
+/// Result of claiming the single fallback probe permitted per pause generation
+/// when multiple renewal/reconnect loops share one `LoginPauseCoordinator`.
+pub enum PauseProbeDecision {
+    /// Coordinator is `Active`; proceed normally.
+    Proceed,
+    /// Coordinator is `Paused` and `next_probe_at` has not yet been reached.
+    DeferUntil(LinkInstant),
+    /// Another loop already holds the single fallback probe for this pause
+    /// generation; wait outside the lock and re-check once it settles.
+    AwaitInFlight(Pin<Box<OwnedNotified>>),
+    /// Claimed the single fallback probe for this pause generation.
+    Claimed(PauseProbeGuard),
+}
+
+/// RAII guard for a claimed paused fallback probe. Dropping without advancing
+/// or clearing the pause releases the probe slot and wakes any waiting sibling.
+pub struct PauseProbeGuard {
+    coordinator: Arc<LoginPauseCoordinator>,
+    generation: u64,
+}
+
+impl Drop for PauseProbeGuard {
+    fn drop(&mut self) {
+        let mut state = self.coordinator.lock_state();
+        let matches = matches!(
+            state.probe_in_flight,
+            Some((generation, _)) if generation == self.generation
+        );
+        if matches && let Some((_, done)) = state.probe_in_flight.take() {
+            done.notify_waiters();
+        }
+    }
+}
+
 enum WakeDispatchState {
     Idle,
     Pending {
@@ -82,6 +116,7 @@ struct LoginPauseState {
     next_generation: u64,
     wake_epoch: u64,
     dispatch: WakeDispatchState,
+    probe_in_flight: Option<(u64, Arc<Notify>)>,
 }
 
 /// One coordinator shared by a gateway's renewal loop, reconnect loop, broker
@@ -108,6 +143,7 @@ impl LoginPauseCoordinator {
                 next_generation: 1,
                 wake_epoch: 0,
                 dispatch: WakeDispatchState::Idle,
+                probe_in_flight: None,
             }),
             pause_tx,
             wake_tx,
@@ -180,9 +216,45 @@ impl LoginPauseCoordinator {
         if let WakeDispatchState::RenewalInFlight { done, .. } = old {
             done.notify_waiters();
         }
+        if let Some((_, done)) = state.probe_in_flight.take() {
+            done.notify_waiters();
+        }
         self.pause_tx
             .send_replace(Some((generation, marker_at_attempt)));
         (entered, next_probe_at)
+    }
+
+    /// Claims the single fallback probe permitted for the current pause
+    /// generation when `now >= next_probe_at`. Sibling loops sharing this
+    /// coordinator either defer to `next_probe_at` or await the active probe's
+    /// settlement outside the lock so one fallback tick dispatches at most one
+    /// broker call and steps backoff at most once.
+    pub fn try_claim_paused_probe(self: &Arc<Self>, now: LinkInstant) -> PauseProbeDecision {
+        let mut state = self.lock_state();
+        let LoginPauseStatus::Paused {
+            generation,
+            next_probe_at,
+            ..
+        } = state.status
+        else {
+            return PauseProbeDecision::Proceed;
+        };
+        if !now.has_reached(next_probe_at) {
+            return PauseProbeDecision::DeferUntil(next_probe_at);
+        }
+        if let Some((in_flight_gen, done)) = &state.probe_in_flight
+            && *in_flight_gen == generation
+        {
+            let mut wait = Box::pin(Arc::clone(done).notified_owned());
+            wait.as_mut().enable();
+            return PauseProbeDecision::AwaitInFlight(wait);
+        }
+        let done = Arc::new(Notify::new());
+        state.probe_in_flight = Some((generation, done));
+        PauseProbeDecision::Claimed(PauseProbeGuard {
+            coordinator: Arc::clone(self),
+            generation,
+        })
     }
 
     /// Clears any pause, arms one pending wake epoch, and notifies subscribers
@@ -210,6 +282,9 @@ impl LoginPauseCoordinator {
         let epoch = state.wake_epoch;
         let old = std::mem::replace(&mut state.dispatch, WakeDispatchState::Pending { epoch });
         if let WakeDispatchState::RenewalInFlight { done, .. } = old {
+            done.notify_waiters();
+        }
+        if let Some((_, done)) = state.probe_in_flight.take() {
             done.notify_waiters();
         }
         self.pause_tx.send_replace(None);
@@ -397,6 +472,9 @@ impl LoginPauseCoordinator {
         state.status = LoginPauseStatus::Active;
         let old = std::mem::replace(&mut state.dispatch, WakeDispatchState::Idle);
         if let WakeDispatchState::RenewalInFlight { done, .. } = old {
+            done.notify_waiters();
+        }
+        if let Some((_, done)) = state.probe_in_flight.take() {
             done.notify_waiters();
         }
         self.pause_tx.send_replace(None);

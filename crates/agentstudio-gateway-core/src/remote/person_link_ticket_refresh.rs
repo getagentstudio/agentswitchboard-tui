@@ -19,7 +19,8 @@ use tokio::sync::mpsc;
 
 use super::central_person_link::{CentralPersonLinkClient, IssuedWorkspaceTicket};
 use super::login_pause::{
-    LoginPauseCoordinator, LoginPauseStatus, RenewalWakeGuard, RenewalWakeOutcome,
+    LoginPauseCoordinator, LoginPauseStatus, PauseProbeDecision, RenewalWakeGuard,
+    RenewalWakeOutcome,
 };
 
 /// The most a refresh is asked for before expiry.
@@ -238,14 +239,52 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
                 RenewalTrigger::Wake(guard) => Some(guard),
                 RenewalTrigger::Due | RenewalTrigger::Forced => None,
             };
-            if wake_guard.is_none()
-                && let super::login_pause::LoginPauseStatus::Paused { next_probe_at, .. } =
-                    link.login_pause.status()
-                && !clock.now().has_reached(next_probe_at)
-            {
-                renewal.due = next_probe_at;
-                continue;
-            }
+            let _probe_guard = if wake_guard.is_none() {
+                let mut probe_guard = None;
+                let mut deferred_until = None;
+                let mut went_offline = false;
+                loop {
+                    match link.login_pause.try_claim_paused_probe(clock.now()) {
+                        PauseProbeDecision::Proceed => break,
+                        PauseProbeDecision::DeferUntil(next_probe_at) => {
+                            deferred_until = Some(next_probe_at);
+                            break;
+                        }
+                        PauseProbeDecision::Claimed(guard) => {
+                            probe_guard = Some(guard);
+                            break;
+                        }
+                        PauseProbeDecision::AwaitInFlight(wait) => {
+                            tokio::select! {
+                                biased;
+                                event = link.events.recv() => {
+                                    let Some(event) = event else { return };
+                                    let is_offline = matches!(event, RenewalEvent::Offline);
+                                    if let RenewalEvent::Answer(Err(reason)) = &event {
+                                        diagnostics.emit(GatewayDiagnostic::RefreshRefused(format!("{reason:?}")));
+                                    }
+                                    renewal.answer(event, clock.as_ref(), &link.login_pause);
+                                    if is_offline {
+                                        went_offline = true;
+                                        break;
+                                    }
+                                }
+                                () = wait => {}
+                            }
+                        }
+                    }
+                }
+                if went_offline {
+                    continue;
+                }
+                if let Some(next_probe_at) = deferred_until {
+                    renewal.due = next_probe_at;
+                    continue;
+                }
+                probe_guard
+            } else {
+                None
+            };
             let now = clock.now_unix_ms();
             if forced
                 || renewal.outstanding > 0
