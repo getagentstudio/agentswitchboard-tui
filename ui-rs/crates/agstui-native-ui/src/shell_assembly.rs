@@ -353,10 +353,9 @@ fn run_with_adapter(
         },
         || {
             use crate::fd3_runtime::InitialView;
-            let (route, search) = match route.into() {
-                InitialView::Route(route) => (route, Ok(String::new())),
-                InitialView::Choose(query) => (Route::Home, Ok(query)),
-                InitialView::Missing => (Route::Home, Err("No matching session found.")),
+            let (route, initial_picker) = match route.into() {
+                InitialView::Route(route) => (route, (String::new(), None)),
+                InitialView::Choose { query, notice } => (Route::Home, (query, notice)),
             };
             let home = route == Route::Home;
             let tui = mount_with_transport(app, adapter, route)?;
@@ -447,7 +446,7 @@ fn run_with_adapter(
                 crate::catalog_loading::load(&tui, transport.clone(), handle.clone());
             }
             let _tabs = crate::tab_indicators::install(&tui, transport.clone(), handle.clone());
-            desktop_actions::install(&tui, transport, clock, handle, resume, search);
+            desktop_actions::install(&tui, transport, clock, handle, resume, initial_picker);
             mounted(&tui);
             let result = app.clone().run().map_err(|_| StartupError::TerminalSetup);
             tui.plugins.deactivate_all();

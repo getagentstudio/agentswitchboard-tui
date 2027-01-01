@@ -7,12 +7,24 @@ use central_link_protocol::LinkCallRefusal;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
-async fn reconnect_and_picker_open_at_most_one_catchup_page() {
+async fn reconnect_and_picker_open_one_catchup_page_when_page_one_overlaps() {
     let central = central_listing(vec![
         page(vec![summary(1, MACHINE, "first")], true),
         page(vec![summary(2, MACHINE, "tail")], false),
-        page(vec![summary(3, MACHINE, "elsewhere")], true),
-        page(vec![summary(4, MACHINE, "another")], true),
+        page(
+            vec![
+                summary(3, MACHINE, "elsewhere"),
+                summary(1, MACHINE, "first"),
+            ],
+            true,
+        ),
+        page(
+            vec![
+                summary(4, MACHINE, "another"),
+                summary(3, MACHINE, "elsewhere"),
+            ],
+            true,
+        ),
         // An interrupted membership walk must not borrow the cached completeness.
         page(vec![summary(5, MACHINE, "first")], true),
         page(vec![summary(5, MACHINE, "first")], true),
@@ -147,7 +159,10 @@ async fn fresh_screen_keeps_the_complete_tail_and_fetches_new_chats_after_an_out
         first_page(),
         last_page(),
         Err(LinkCallRefusal::CentralFault),
-        Ok(page(vec![summary(3, MACHINE, "new")], true)),
+        Ok(page(
+            vec![summary(3, MACHINE, "new"), summary(1, MACHINE, "first")],
+            true,
+        )),
     ])
     .await;
     let read = |mode| list.directory(mode, CancellationToken::new());
@@ -315,3 +330,43 @@ async fn failed_startup_retries_once_for_concurrent_readers_and_finds_the_tail()
     assert_eq!(read(DirectoryRead::AwaitInitial).await.unwrap(), full);
     assert_eq!(central.calls().len(), 5);
 }
+
+#[tokio::test]
+async fn failed_initial_refresh_recovers_via_await_initial_and_clears_initial_error() {
+    use DirectoryRead::*;
+    let (central, list) = scripted_directory(vec![
+        Err(LinkCallRefusal::CentralFault),
+        first_page(),
+        last_page(),
+    ])
+    .await;
+    let read = |mode| list.directory(mode, CancellationToken::new());
+    assert_eq!(
+        list.initial_refresh().await,
+        Err(CentralListError::Refused("central-fault"))
+    );
+    assert_eq!(
+        read(Cached).await,
+        Err(CentralListError::Refused("central-fault"))
+    );
+    assert_eq!(central.calls().len(), 1);
+
+    let recovered = read(AwaitInitial).await.unwrap();
+    assert!(!recovered.partial);
+    assert_eq!(
+        recovered
+            .sessions
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "tail"]
+    );
+    assert_eq!(central.calls().len(), 3);
+
+    // Subsequent Cached read sees the cleared error and loaded sessions with 0 extra Central calls.
+    assert_eq!(read(Cached).await.unwrap(), recovered);
+    assert_eq!(central.calls().len(), 3);
+}
+
+#[path = "catchup_overlap_test.rs"]
+mod catchup_overlap;

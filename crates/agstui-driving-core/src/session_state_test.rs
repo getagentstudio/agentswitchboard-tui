@@ -268,6 +268,8 @@ fn directory_state_machine_hegel_properties() {
         "timeout",
         "explicit error",
         "complete catchup",
+        "truncated catchup",
+        "truncated catchup unchanged",
     ]);
     hegel::Hegel::new(|tc| {
         let clock = ManualLinkClock::new();
@@ -315,22 +317,28 @@ fn directory_state_machine_hegel_properties() {
                     );
                 }
             }
-            let mut incoming = Vec::new();
-            for machine in ["local", "remote"] {
-                let row = ListedSession {
-                    machine_id: machine.into(),
-                    session_id: "same".into(),
-                    title: generation.to_string(),
-                    session_state: Some("active".into()),
-                    registered_at_ms: Some(clock.now_unix_ms()),
-                    endpoint: Some(target().endpoint),
-                    machine_label: None,
-                    workspace_id: None,
-                };
-                if tc.draw(gs::booleans()) {
-                    incoming.push(row);
+            let incoming = if !rows.is_empty() && tc.draw(gs::booleans()) {
+                rows.clone()
+            } else {
+                let mut drawn = Vec::new();
+                for machine in ["local", "remote"] {
+                    let row = ListedSession {
+                        machine_id: machine.into(),
+                        session_id: "same".into(),
+                        title: generation.to_string(),
+                        session_state: Some("active".into()),
+                        registered_at_ms: Some(clock.now_unix_ms()),
+                        endpoint: Some(target().endpoint),
+                        machine_label: None,
+                        workspace_id: None,
+                    };
+                    if tc.draw(gs::booleans()) {
+                        drawn.push(row);
+                    }
                 }
-            }
+                drawn
+            };
+            let unchanged_non_empty = !rows.is_empty() && incoming == rows;
             let changed = tc.draw(gs::booleans()).then(|| ListedSession {
                 machine_id: "local".into(),
                 session_id: "same".into(),
@@ -348,6 +356,7 @@ fn directory_state_machine_hegel_properties() {
                 machine_label: None,
                 workspace_id: None,
             });
+            let had_changed = changed.is_some();
             if let Some(row) = changed.clone() {
                 core.upsert_session(row.clone());
                 rows.retain(|r| r.machine_id != "local");
@@ -360,7 +369,8 @@ fn directory_state_machine_hegel_properties() {
                 State::Complete | State::Stale { was_complete: true }
             );
             let preserves_complete = mode == Some(DirectoryRead::Catchup) && was_complete;
-            let partial = !preserves_complete && tc.draw(gs::booleans());
+            let partial = tc.draw(gs::booleans());
+            let truncated_warm_catchup = preserves_complete && partial;
             let reply = SessionListReply {
                 machines: None,
                 workspaces: None,
@@ -388,7 +398,9 @@ fn directory_state_machine_hegel_properties() {
                     rows.retain(|r| r.machine_id != "local");
                     rows.insert(0, row);
                 }
-                expected = if partial {
+                expected = if truncated_warm_catchup {
+                    State::Stale { was_complete: true }
+                } else if partial {
                     State::Partial
                 } else {
                     State::Complete
@@ -429,7 +441,15 @@ fn directory_state_machine_hegel_properties() {
                 }
                 _ => panic!("request did not settle"),
             }
-            assert_eq!(core.accepted_directory_read(generation), success);
+            assert_eq!(
+                core.accepted_directory_read(generation),
+                success && !truncated_warm_catchup
+            );
+            assert_eq!(
+                core.applied_truncated_catchup(generation),
+                (success && truncated_warm_catchup)
+                    || (!success && expected == State::Stale { was_complete: true })
+            );
             reached.mark(match mode {
                 None => "legacy",
                 Some(DirectoryRead::Cached) => "cached",
@@ -441,7 +461,14 @@ fn directory_state_machine_hegel_properties() {
                 reached.mark(if timeout { "timeout" } else { "explicit error" });
             }
             if success && preserves_complete {
-                reached.mark("complete catchup");
+                if partial {
+                    if unchanged_non_empty && !had_changed {
+                        reached.mark("truncated catchup unchanged");
+                    }
+                    reached.mark("truncated catchup");
+                } else {
+                    reached.mark("complete catchup");
+                }
             }
             let saved = core.session_list().clone();
             core.apply(Event::SessionListTimedOut { generation });

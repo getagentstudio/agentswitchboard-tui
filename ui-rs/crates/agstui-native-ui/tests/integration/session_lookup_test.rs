@@ -68,8 +68,11 @@ fn named_session_launch_uses_the_directory_and_does_not_guess() {
                         assert!(matches!(&*ui.route(),opencode_tui::Route::Home));
                     }
                     "absent"=>{
-                        if !text.contains("No matching session found."){return}
-                        assert!(!ui.dialogs.is_open());
+                        if !text.contains("No matching session found") || !text.contains("Daily Lead"){return}
+                        assert!(text.contains("absent"),"{text}");
+                        assert!(text.contains("desktop"),"{text}");
+                        assert!(ui.dialogs.is_open());
+                        assert!(matches!(&*ui.route(),opencode_tui::Route::Home));
                     }
                     _=>assert!(matches!(&*ui.route(),opencode_tui::Route::Session{id} if id.as_str()==SESSION)),
                 }

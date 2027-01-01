@@ -330,3 +330,108 @@ async fn stale_reachability_does_not_hide_a_real_codex_outage() {
         }
     }
 }
+
+#[tokio::test]
+async fn launch_lookup_names_checked_machines_and_cross_machine_matches() {
+    use crate::LaunchLookup;
+    let endpoint =
+        json!({"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"claude-local"});
+    let directory = serde_json::from_value(json!({
+        "sessions":[
+            {"machineId":HOME_MAC,"title":"Local chat","sessionId":"ses_local","endpoint":endpoint},
+            {"machineId":OTHER_MAC,"title":"Remote chat","sessionId":"ses_remote","endpoint":endpoint},
+            {"machineId":HOME_MAC,"title":"Shared local","sessionId":"ses_both","endpoint":endpoint},
+            {"machineId":OTHER_MAC,"title":"Shared remote","sessionId":"ses_both","endpoint":endpoint}
+        ],
+        "machines":[
+            {"machineId":HOME_MAC,"label":"studio-mac.local","endpoints":[endpoint],"thisMac":true,"reachable":true},
+            {"machineId":OTHER_MAC,"label":"remote-mac.local","endpoints":[endpoint],"thisMac":false,"reachable":true}
+        ]
+    }))
+    .unwrap();
+    let (t, _) = setup_with_backend(Backend {
+        directory: Some(directory),
+        ..Default::default()
+    });
+    assert!(t.refresh_sessions().await);
+    assert_eq!(
+        t.lookup_launch_session("ses_local", None),
+        LaunchLookup::Found
+    );
+    assert_eq!(
+        t.lookup_launch_session("ses_remote", Some(OTHER_MAC)),
+        LaunchLookup::Found
+    );
+    assert_eq!(
+        t.lookup_launch_session("ses_remote", Some(HOME_MAC)),
+        LaunchLookup::OnOtherMachine {
+            requested: "studio-mac".into(),
+            other: "remote-mac".into(),
+        }
+    );
+    assert_eq!(
+        t.lookup_launch_session("ses_both", None),
+        LaunchLookup::Ambiguous {
+            machines: "studio-mac, remote-mac".into(),
+        }
+    );
+    assert_eq!(
+        t.lookup_launch_session("ses_missing", None),
+        LaunchLookup::Missing {
+            scope: "studio-mac, remote-mac".into(),
+        }
+    );
+    assert_eq!(
+        t.lookup_launch_session("ses_missing", Some("01a2a0dd-0000-7000-8000-0000000000c3")),
+        LaunchLookup::Missing {
+            scope: "machine 01a2a0dd-0000-7000-8000-0000000000c3".into(),
+        }
+    );
+
+    let (empty, _) = setup_with_backend(Backend {
+        directory: Some(
+            serde_json::from_value(json!({"sessions":[],"machines":[],"workspaces":[]})).unwrap(),
+        ),
+        ..Default::default()
+    });
+    assert!(empty.refresh_sessions().await);
+    assert_eq!(empty.checked_machines_label(None), "your connected Macs");
+}
+
+#[tokio::test]
+async fn open_session_with_reason_returns_specific_focus_and_lookup_failures() {
+    use std::sync::atomic::Ordering;
+    let (t, b) = setup_with_backend(Backend::default());
+    assert!(t.refresh_sessions().await);
+
+    let missing = t
+        .open_session_with_reason("ses_missing", t.begin_focus_navigation("ses_missing"))
+        .await
+        .unwrap_err();
+    assert_eq!(missing, "unknown session");
+
+    b.fail_focus.store(true, Ordering::SeqCst);
+    let transport_err = t
+        .open_session_with_reason("ses_demo", t.begin_focus_navigation("ses_demo"))
+        .await
+        .unwrap_err();
+    assert!(
+        !transport_err.is_empty() && transport_err != "focus unavailable",
+        "expected backend error reason, got {transport_err:?}"
+    );
+
+    b.fail_focus.store(false, Ordering::SeqCst);
+    b.reject_focus.store(true, Ordering::SeqCst);
+    let rejected = t
+        .open_session_with_reason("ses_demo", t.begin_focus_navigation("ses_demo"))
+        .await
+        .unwrap_err();
+    assert_eq!(rejected, "focus was not accepted by the gateway");
+
+    b.reject_focus.store(false, Ordering::SeqCst);
+    assert_eq!(
+        t.open_session_with_reason("ses_demo", t.begin_focus_navigation("ses_demo"))
+            .await,
+        Ok(())
+    );
+}

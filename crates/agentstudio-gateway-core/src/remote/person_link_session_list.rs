@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::central_person_link::{CentralPersonLinkClient, PersonLinkError};
 use super::central_session_list::{CentralListError, CentralSessionListSource};
-use super::link_session_addresses::ReplaceableLinkSessions;
+use super::link_session_addresses::{CentralAnchorUpdate, ReplaceableLinkSessions};
 
 /// Bounds each refresh to at most 3,200 summaries at Central's page limit.
 pub const MAX_SESSION_PAGES: usize = 32;
@@ -218,12 +218,23 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             .transpose()
             .map_err(|_| CentralListError::MalformedReply)?;
         let unfiltered = title_contains.is_none();
+        let had_complete_walk = self.addresses.load_state().has_complete_walk();
+        let known_addresses = if catchup {
+            self.addresses.known_addresses()
+        } else {
+            HashSet::new()
+        };
         let mut collected = Vec::new();
         let mut seen_addresses = HashSet::new();
         let mut seen_cursors = Vec::new();
         let mut cursor = None;
         let mut reached_end = false;
-        let page_limit = if catchup { 1 } else { MAX_SESSION_PAGES };
+        let mut bridged_known = false;
+        let page_limit = if catchup && known_addresses.is_empty() && !had_complete_walk {
+            1
+        } else {
+            MAX_SESSION_PAGES
+        };
         for page_index in 0..page_limit {
             let page_result = tokio::select! {
                 biased;
@@ -235,21 +246,41 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 }
                 result = self.client.list_person_sessions_after(title_contains.clone(), cursor) => result,
             };
-            let page = page_result.map_err(|error| match error {
-                PersonLinkError::Credential(
-                    super::person_link_settings::CredentialAcquisitionError::LoginRequired,
-                ) => CentralListError::Refused("login-required"),
-                PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
-                other => CentralListError::Unreachable(other.to_string()),
-            })?;
+            let page = match page_result {
+                Ok(page) => page,
+                Err(_) if page_index > 0 => break,
+                Err(error) => {
+                    return Err(match error {
+                        PersonLinkError::Credential(
+                            super::person_link_settings::CredentialAcquisitionError::LoginRequired,
+                        ) => CentralListError::Refused("login-required"),
+                        PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
+                        other => CentralListError::Unreachable(other.to_string()),
+                    });
+                }
+            };
+            let mut page_overlaps_known = false;
             for summary in page.sessions {
                 let address = &summary.read_address;
-                if self.keeps_machine(&address.machine_id)
-                    && seen_addresses
+                if self.keeps_machine(&address.machine_id) {
+                    if catchup
+                        && known_addresses.contains(&(
+                            address.machine_id.clone(),
+                            address.session_id.as_str().to_owned(),
+                        ))
+                    {
+                        page_overlaps_known = true;
+                    }
+                    if seen_addresses
                         .insert((address.machine_id.clone(), address.session_id.clone()))
-                {
-                    collected.push(summary);
+                    {
+                        collected.push(summary);
+                    }
                 }
+            }
+            if catchup && !known_addresses.is_empty() && page_overlaps_known {
+                bridged_known = true;
+                break;
             }
             let Some(next) = page.next else {
                 reached_end = true;
@@ -262,6 +293,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             cursor = Some(next);
         }
         let complete = unfiltered && reached_end && !catchup;
+        let catchup_finished = reached_end || bridged_known;
         let rows: Vec<_> = collected
             .iter()
             .map(|summary| {
@@ -273,17 +305,25 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             })
             .collect();
         if unfiltered {
+            let anchors = if complete {
+                CentralAnchorUpdate::Replace
+            } else if catchup_finished {
+                CentralAnchorUpdate::Extend
+            } else {
+                CentralAnchorUpdate::Keep
+            };
             self.addresses.replace_from_machines(
                 self.routes.as_ref(),
                 |machine| self.keeps_machine(machine),
                 &collected,
                 complete,
                 Some(rows),
+                anchors,
             );
             let mut reply = self.cached_reply(refresh_deadline).await?;
-            // A truncated membership walk cannot prove removal even when the
-            // directory shown to the picker was complete before the request.
-            if !catchup && !reached_end {
+            // A truncated membership/initial walk cannot prove removal, and a truncated
+            // catch-up cannot prove freshness, even when the cached directory was complete.
+            if (!catchup && !reached_end) || (catchup && !catchup_finished) {
                 reply.partial = true;
             }
             Ok(reply)
@@ -294,6 +334,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 &collected,
                 false,
                 None,
+                CentralAnchorUpdate::Keep,
             );
             Ok(self.with_grants(rows, !reached_end, refresh_deadline).await)
         }

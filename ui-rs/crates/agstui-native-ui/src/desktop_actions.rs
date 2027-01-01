@@ -193,10 +193,13 @@ pub(crate) fn watch_session_route(
     tui.keymap.keymap().on_state(move || {
         let Some(tui) = weak.upgrade() else { return };
         let route = tui.route();
-        // The project menu clears old notices before opening so its new warning survives.
+        // The project menu and session picker clear old notices before opening so their own notices survive.
         if !was_open.replace(tui.dialogs.is_open())
             && tui.dialogs.is_open()
-            && tui.dialogs.key().as_deref() != Some("open")
+            && !matches!(
+                tui.dialogs.key().as_deref(),
+                Some("open") | Some(crate::session_picker_view::KEY)
+            )
         {
             crate::toast_notices::dismiss(&tui);
         }
@@ -297,7 +300,7 @@ pub(crate) fn install(
     clock: Arc<dyn LinkClock>,
     handle: PluginHandle,
     resume: Rc<ResumeReport>,
-    search: Result<String, &'static str>,
+    initial_picker: (String, Option<String>),
 ) {
     let show_sessions =
         crate::session_picker_view::install(tui, handle.clone(), transport.clone(), clock.clone());
@@ -305,12 +308,13 @@ pub(crate) fn install(
     if matches!(&*tui.route(), Route::Home) {
         let window = tui.weak();
         let show = show_sessions.clone();
+        let (query, notice) = initial_picker;
         tui.app.defer(move |_| {
             if let Some(ui) = window.upgrade() {
-                match search {
-                    Ok(query) => show(&ui, &query),
-                    Err(message) => crate::toast_notices::show_error(&ui, message),
-                };
+                show(&ui, &query, notice.clone());
+                if let Some(message) = notice {
+                    crate::toast_notices::show_error(&ui, message);
+                }
             }
         });
     }
@@ -345,7 +349,8 @@ pub(crate) fn install(
         let clock = clock.clone();
         match action {
             PluginAction::ShowSessions => {
-                show_sessions(&tui, "");
+                crate::toast_notices::dismiss(&tui);
+                show_sessions(&tui, "", None);
                 if handle.has_session_directory() {
                     tui.app.spawn(
                         async move {

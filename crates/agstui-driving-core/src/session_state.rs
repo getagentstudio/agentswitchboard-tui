@@ -85,6 +85,10 @@ impl Sessions {
         }
         self.pending_list = None;
         let mode = self.read_mode.take();
+        let had_complete = matches!(
+            self.list,
+            SessionListViewState::Loaded { partial: false, .. }
+        );
         self.stale = (mode.is_some() || !self.changed.is_empty())
             && reply.is_err()
             && matches!(&self.list, SessionListViewState::Loaded { sessions, .. } if !sessions.is_empty());
@@ -92,6 +96,10 @@ impl Sessions {
             self.changed.clear();
             return;
         }
+        let truncated_warm_catchup = mode
+            == Some(agentstudio_gateway_contract::session_list_wire::DirectoryRead::Catchup)
+            && had_complete
+            && matches!(&reply, Ok(next) if next.partial);
         // The picker validates the generation it painted. An unchanged background
         // reply acknowledges a request without replacing the displayed directory.
         if mode.is_some()
@@ -106,7 +114,12 @@ impl Sessions {
             && *sessions == next.sessions
             && *workspace_filter_applied == next.workspace_filter_applied
         {
-            *partial = next.partial;
+            if truncated_warm_catchup {
+                self.stale = true;
+                *partial = false;
+            } else {
+                *partial = next.partial;
+            }
             return;
         }
         self.list = match reply {
@@ -115,12 +128,21 @@ impl Sessions {
                 partial,
                 workspace_filter_applied,
                 ..
-            }) => SessionListViewState::Loaded {
-                generation,
-                sessions,
-                partial,
-                workspace_filter_applied,
-            },
+            }) => {
+                if truncated_warm_catchup {
+                    self.stale = true;
+                }
+                SessionListViewState::Loaded {
+                    generation,
+                    sessions,
+                    partial: if truncated_warm_catchup {
+                        false
+                    } else {
+                        partial
+                    },
+                    workspace_filter_applied,
+                }
+            }
             Err(message) => SessionListViewState::Error {
                 generation,
                 message,
@@ -136,6 +158,16 @@ impl Sessions {
             && self.pending_list.is_none()
             && !self.stale
             && matches!(self.list, SessionListViewState::Loaded { .. })
+    }
+
+    pub fn applied_truncated_catchup(&self, generation: u64) -> bool {
+        self.list_generation == generation
+            && self.pending_list.is_none()
+            && self.stale
+            && matches!(
+                self.list,
+                SessionListViewState::Loaded { partial: false, .. }
+            )
     }
 
     pub fn directory_state(&self) -> DirectoryState {

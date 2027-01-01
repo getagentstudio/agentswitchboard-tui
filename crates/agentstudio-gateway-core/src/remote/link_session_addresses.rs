@@ -39,10 +39,21 @@ pub enum AddressLookup {
     Denied,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CentralAnchorUpdate {
+    /// Unfiltered complete walk: replace all anchors with this walk's kept Central rows.
+    Replace,
+    /// Unfiltered catch-up that bridged back to `central_seen` or reached the end: extend anchors.
+    Extend,
+    /// Filtered search or truncated walk that did not bridge back: leave anchors unchanged.
+    Keep,
+}
+
 #[derive(Debug, Default)]
 struct Directory {
     sessions: HashMap<SessionRef, AddressedSession>,
     rows: Vec<ListedSession>,
+    central_seen: HashSet<(MachineId, String)>,
     state: DirectoryLoadState,
     published: tokio::sync::watch::Sender<()>,
     removed: HashSet<SessionRef>,
@@ -159,12 +170,18 @@ impl ReplaceableLinkSessions {
         summaries: &[PersonSessionSummary],
         complete: bool,
     ) {
+        let anchors = if complete {
+            CentralAnchorUpdate::Replace
+        } else {
+            CentralAnchorUpdate::Keep
+        };
         self.replace_from_machines(
             routes,
             |machine| machine == machine_id,
             summaries,
             complete,
             None,
+            anchors,
         );
     }
 
@@ -176,12 +193,18 @@ impl ReplaceableLinkSessions {
         summaries: &[PersonSessionSummary],
         complete: bool,
     ) {
+        let anchors = if complete {
+            CentralAnchorUpdate::Replace
+        } else {
+            CentralAnchorUpdate::Keep
+        };
         self.replace_from_machines(
             routes,
             |machine| routes.serves_machine(machine),
             summaries,
             complete,
             None,
+            anchors,
         );
     }
 
@@ -192,6 +215,7 @@ impl ReplaceableLinkSessions {
         summaries: &[PersonSessionSummary],
         complete: bool,
         rows: Option<Vec<ListedSession>>,
+        anchors: CentralAnchorUpdate,
     ) {
         let served: Vec<_> = summaries
             .iter()
@@ -230,6 +254,7 @@ impl ReplaceableLinkSessions {
             changed,
             removed,
             state,
+            central_seen,
             ..
         } = &mut *directory;
         let seen: HashSet<_> = served
@@ -239,6 +264,15 @@ impl ReplaceableLinkSessions {
                 (&address.machine_id, address.session_id.as_str())
             })
             .collect();
+        let anchor_pairs = || {
+            seen.iter()
+                .map(|&(machine, id)| ((*machine).clone(), id.to_owned()))
+        };
+        match anchors {
+            CentralAnchorUpdate::Replace => *central_seen = anchor_pairs().collect(),
+            CentralAnchorUpdate::Extend => central_seen.extend(anchor_pairs()),
+            CentralAnchorUpdate::Keep => {}
+        }
         for (target, address) in sessions.iter() {
             let named = address
                 .machine_id
@@ -374,6 +408,13 @@ impl ReplaceableLinkSessions {
             .read()
             .unwrap_or_else(PoisonError::into_inner);
         (directory.rows.clone(), directory.state)
+    }
+    pub(super) fn known_addresses(&self) -> HashSet<(MachineId, String)> {
+        self.directory
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .central_seen
+            .clone()
     }
 }
 

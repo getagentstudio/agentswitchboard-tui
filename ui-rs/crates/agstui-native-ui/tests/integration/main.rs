@@ -12,6 +12,8 @@ mod daemon_return;
 mod dialog_focus;
 #[path = "form_navigation_test.rs"]
 mod form_navigation;
+#[path = "home/launch_catchup_test.rs"]
+mod launch_catchup;
 mod list_order;
 mod live_claude;
 mod live_prompt;

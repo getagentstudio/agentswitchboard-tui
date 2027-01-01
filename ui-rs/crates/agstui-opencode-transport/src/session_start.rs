@@ -66,21 +66,27 @@ impl SwitchboardTransport {
     }
     // A person opening the real session ends the Home retry. The automatic
     // focus needed to send the first prompt bypasses this step.
-    pub async fn open_session_with_navigation(
+    pub async fn open_session_with_reason(
         &self,
         id: &str,
         navigation: FocusNavigation,
-    ) -> bool {
-        if !self.focus_with_navigation(id, navigation).await {
-            return false;
-        }
+    ) -> Result<(), String> {
+        self.focus_with_navigation_reason(id, navigation).await?;
         // A deliberate reopen can discover that Codex has connected since
         // the previous probe. Blocked actions never start probes themselves.
         if self.codex_disconnected(id) {
             self.lock().selection.codex_probe = Default::default();
         }
         self.complete_navigation(id);
-        true
+        Ok(())
+    }
+
+    pub async fn open_session_with_navigation(
+        &self,
+        id: &str,
+        navigation: FocusNavigation,
+    ) -> bool {
+        self.open_session_with_reason(id, navigation).await.is_ok()
     }
 
     pub fn has_home_retry(&self) -> bool {

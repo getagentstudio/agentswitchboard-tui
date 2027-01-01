@@ -186,6 +186,13 @@ fn a_filtered_list_updates_what_it_names_and_keeps_the_rest() {
             .map(|link| link.history),
         Some(1)
     );
+    assert_eq!(
+        table.known_addresses(),
+        HashSet::from([
+            (machine(), "s-forty".to_owned()),
+            (machine(), "s-quiet".to_owned()),
+        ])
+    );
 }
 
 #[test]
@@ -207,7 +214,14 @@ fn loading_is_not_denial_and_a_late_walk_cannot_undo_a_fork_or_archive() {
         123,
     );
     table.record_ending(&parent, &json!({"kind":"archived"}), 124);
-    table.replace_from_machines(&routes(), |m| m == &machine(), &[], true, Some(vec![]));
+    table.replace_from_machines(
+        &routes(),
+        |m| m == &machine(),
+        &[],
+        true,
+        Some(vec![]),
+        CentralAnchorUpdate::Replace,
+    );
     assert_eq!(table.resolve(&child).unwrap().history, 1);
     assert_eq!(table.central_session_id(&child), Some(id));
     let (rows, state) = table.cached();
@@ -218,9 +232,23 @@ fn loading_is_not_denial_and_a_late_walk_cannot_undo_a_fork_or_archive() {
             .any(|r| r.session_id == "parent" && r.session_state.as_deref() == Some("ended"))
     );
     table.begin_walk();
-    table.replace_from_machines(&routes(), |m| m == &machine(), &[], true, Some(vec![]));
+    table.replace_from_machines(
+        &routes(),
+        |m| m == &machine(),
+        &[],
+        true,
+        Some(vec![]),
+        CentralAnchorUpdate::Replace,
+    );
     assert_eq!(table.lookup_state(&child), AddressLookup::Denied);
-    table.replace_from_machines(&routes(), |m| m == &machine(), &[], false, Some(vec![]));
+    table.replace_from_machines(
+        &routes(),
+        |m| m == &machine(),
+        &[],
+        false,
+        Some(vec![]),
+        CentralAnchorUpdate::Keep,
+    );
     assert_eq!(table.lookup_state(&child), AddressLookup::Denied);
     assert_eq!(
         table.lookup_state(&target("unknown")),
@@ -284,4 +312,87 @@ async fn first_page_waits_for_a_published_address_and_honours_cancellation() {
             .await,
         Err(SourceReadError::Source(SessionSourceError::Denied))
     ));
+}
+
+#[test]
+fn known_addresses_tracks_only_central_confirmed_unfiltered_anchors() {
+    let table = ReplaceableLinkSessions::default();
+    let local_machine = machine();
+    // Initial complete unfiltered Central walk establishes the anchor set.
+    table.replace_from_summaries(
+        &routes(),
+        &local_machine,
+        &[summary(MACHINE, "s-anchor", 1)],
+        true,
+    );
+    assert_eq!(
+        table.known_addresses(),
+        HashSet::from([(local_machine.clone(), "s-anchor".to_owned())])
+    );
+
+    // Local creations, forks, and archives never enter known_addresses.
+    table.upsert_created(target("s-upsert"), local_machine.clone(), None);
+    table.record_created(
+        target("s-record"),
+        local_machine.clone(),
+        None,
+        Some("ws".into()),
+        Some(10),
+    );
+    table.record_ending(
+        &target("s-anchor"),
+        &json!({"kind":"forked","child":{"sessionId":"s-fork"}}),
+        11,
+    );
+    table.record_ending(&target("s-anchor"), &json!({"kind":"archived"}), 12);
+    assert_eq!(
+        table.known_addresses(),
+        HashSet::from([(local_machine.clone(), "s-anchor".to_owned())])
+    );
+
+    // Filtered/partial updates (Keep) never add anchors.
+    table.replace_from_summaries(
+        &routes(),
+        &local_machine,
+        &[summary(MACHINE, "s-filtered", 2)],
+        false,
+    );
+    assert_eq!(
+        table.known_addresses(),
+        HashSet::from([(local_machine.clone(), "s-anchor".to_owned())])
+    );
+
+    // A bridged unfiltered catch-up (Extend) adds Central-confirmed rows.
+    table.replace_from_machines(
+        &routes(),
+        |m| m == &local_machine,
+        &[
+            summary(MACHINE, "s-upsert", 3),
+            summary(MACHINE, "s-new", 4),
+            summary(MACHINE, "s-anchor", 1),
+        ],
+        false,
+        None,
+        CentralAnchorUpdate::Extend,
+    );
+    assert_eq!(
+        table.known_addresses(),
+        HashSet::from([
+            (local_machine.clone(), "s-anchor".to_owned()),
+            (local_machine.clone(), "s-upsert".to_owned()),
+            (local_machine.clone(), "s-new".to_owned()),
+        ])
+    );
+
+    // A complete unfiltered walk (Replace) replaces the anchor set wholesale.
+    table.replace_from_summaries(
+        &routes(),
+        &local_machine,
+        &[summary(MACHINE, "s-only", 5)],
+        true,
+    );
+    assert_eq!(
+        table.known_addresses(),
+        HashSet::from([(local_machine, "s-only".to_owned())])
+    );
 }
