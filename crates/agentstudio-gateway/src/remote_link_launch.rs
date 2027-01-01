@@ -239,6 +239,7 @@ pub(crate) async fn serve_remote_link(
         clock: clock.clone(),
         addresses: Arc::new(addresses.clone()),
         diagnostics: diagnostics.clone(),
+        login_pause: login_pause.clone(),
     }
     .install(source);
     let mut server = GatewayServer::bind_on_clock(

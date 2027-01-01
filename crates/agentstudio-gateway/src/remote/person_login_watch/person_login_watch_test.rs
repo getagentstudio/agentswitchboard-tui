@@ -8,9 +8,7 @@ use agentstudio_link_quiche::{LinkClock, ManualLinkClock};
 use agentstudio_router_broker::{fresh_id, peer_transport::PERSON_LOGIN_READY_FILENAME};
 use futures_util::FutureExt;
 
-use super::{
-    LOGIN_MARKER_POLL_INTERVAL, read_login_ready_marker, watch_person_login_ready_with_reader,
-};
+use super::{read_login_ready_marker, watch_person_login_ready_with_reader};
 
 #[test]
 fn read_login_ready_marker_handles_valid_missing_malformed_oversized_and_symlink_safely() {
@@ -75,8 +73,8 @@ async fn watcher_performs_zero_reads_while_active_checks_immediately_on_pause_an
     assert!(coordinator.is_paused());
     assert!(!wake_rx.has_changed().unwrap());
 
-    // Just before 2 s: no extra read. At 2 s: exactly 1 poll read, still paused.
-    clock.advance(LOGIN_MARKER_POLL_INTERVAL - Duration::from_millis(1));
+    // Just before 2 s: no extra read. At literal 2 s: exactly 1 poll read, still paused.
+    clock.advance(Duration::from_secs(2) - Duration::from_millis(1));
     assert!(futures_util::poll!(&mut watcher).is_pending());
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     clock.advance(Duration::from_millis(1));
@@ -84,9 +82,9 @@ async fn watcher_performs_zero_reads_while_active_checks_immediately_on_pause_an
     assert_eq!(reads.load(Ordering::SeqCst), 2);
     assert!(coordinator.is_paused());
 
-    // Writing u3 during pause wakes on the next 2 s tick and returns to Active with 0 reads.
+    // Writing u3 during pause wakes on the next literal 2 s tick and returns to Active with 0 reads.
     std::fs::write(&marker_path, u3.to_string()).unwrap();
-    clock.advance(LOGIN_MARKER_POLL_INTERVAL);
+    clock.advance(Duration::from_secs(2));
     assert!(futures_util::poll!(&mut watcher).is_pending());
     assert_eq!(reads.load(Ordering::SeqCst), 3);
     assert_eq!(coordinator.status(), LoginPauseStatus::Active);

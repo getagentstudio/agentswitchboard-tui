@@ -9,7 +9,8 @@ use super::machine_link_tasks::{
 };
 use crate::desktop_link_dialer::QuichePeerDirectoryAdapter;
 use agentstudio_gateway_core::ports::{
-    central_endpoint::CentralEndpointTarget, diagnostic_sink::DiagnosticSink,
+    central_endpoint::CentralEndpointTarget,
+    diagnostic_sink::{DiagnosticSink, GatewayDiagnostic},
 };
 use agentstudio_link_quiche::{GatewayCommand, LinkClock};
 use std::sync::Arc;
@@ -22,6 +23,7 @@ pub(crate) struct ObservationDialer<T: CentralEndpointTarget> {
     pub clock: Arc<dyn LinkClock>,
     pub addresses: Arc<dyn LinkSessionAddresses>,
     pub diagnostics: Arc<dyn DiagnosticSink>,
+    pub login_pause: Arc<LoginPauseCoordinator>,
 }
 
 impl<T: CentralEndpointTarget> ObservationDialer<T> {
@@ -44,12 +46,30 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
         let (ticket, expires) = match &self.tickets {
             ReconnectTicketSource::ConfigFile(current) => (current.borrow().clone(), None),
             ReconnectTicketSource::Central { client, scope } => {
-                let issued = client
+                if self.login_pause.is_paused() {
+                    return Err(MachineLinkRefusal::TicketUnanswered);
+                }
+                let issued = match client
                     .issue_machine_capability_ticket(
                         scope.machine_id.clone(),
                         scope.workspace_ids.clone(),
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(issued) => issued,
+                    Err(error) => {
+                        if let Some(marker_at_attempt) = error.login_required_baseline() {
+                            let (entered, _) = self
+                                .login_pause
+                                .enter_or_advance_pause(self.clock.now(), marker_at_attempt);
+                            if entered {
+                                self.diagnostics
+                                    .emit(GatewayDiagnostic::TicketRefused(error.to_string()));
+                            }
+                        }
+                        return Err(error.into());
+                    }
+                };
                 (issued.ticket, Some(issued.expires_at_ms))
             }
         };
@@ -73,7 +93,7 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
                     scope.clone(),
                     expires,
                     link.refresh_requests,
-                    Arc::new(LoginPauseCoordinator::new()),
+                    self.login_pause.clone(),
                 )
             }
             (ReconnectTicketSource::ConfigFile(current), _) => {
@@ -109,3 +129,7 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "observation_dialer_test.rs"]
+mod tests;

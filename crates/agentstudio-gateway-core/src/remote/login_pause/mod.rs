@@ -303,6 +303,11 @@ impl LoginPauseCoordinator {
                     retry_after: FIRST_REDIAL_BACKOFF,
                 };
             }
+            // Deliberate choice (N1): an undispatched `TransientFailure` occurs when a reused
+            // cached Person-Link socket returns a non-socket-ending refusal without dialing
+            // `mint.sock`. Restoring `Pending` and notifying `wake_tx` while online would spin
+            // `keep_ticket_fresh` in a tight zero-delay loop; leaving `Idle` lets renewal wait
+            // its 5 s retry delay while any subsequent `ConnectionLost` still dials immediately.
             (false, Some(RenewalWakeOutcome::TransientFailure)) => {}
         }
         done.notify_waiters();

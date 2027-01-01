@@ -34,7 +34,6 @@ struct MachineLinkSlot {
     _refresher: OwnedTask,
     _refresh_now: mpsc::Sender<()>,
     _handoff: OwnedTask,
-    _login_pause: Arc<LoginPauseCoordinator>,
     _connection: OpenConnection,
 }
 
@@ -59,6 +58,7 @@ pub struct MultiMachineLinkPool {
     directory: PeerDirectory,
     clock: Arc<dyn LinkClock>,
     diagnostics: Arc<dyn DiagnosticSink>,
+    login_pause: Arc<LoginPauseCoordinator>,
     slots: SharedSlots,
 }
 
@@ -75,6 +75,7 @@ impl MultiMachineLinkPool {
             directory,
             clock,
             diagnostics,
+            login_pause: Arc::new(LoginPauseCoordinator::new()),
             slots: SharedSlots::default(),
         }
     }
@@ -127,6 +128,7 @@ impl MultiMachineLinkPool {
             clock: self.clock.clone(),
             addresses: Arc::new(self.router.addresses().clone()),
             diagnostics: self.diagnostics.clone(),
+            login_pause: self.login_pause.clone(),
         };
         let source = Arc::new(dialer.install(link_session_source(
             link.gateway.clone(),
@@ -135,14 +137,13 @@ impl MultiMachineLinkPool {
             Arc::new(self.router.addresses().clone()),
             self.clock.clone(),
         )));
-        let login_pause = Arc::new(LoginPauseCoordinator::new());
         let tickets = ReconnectTicketSource::Central {
             client: client.clone(),
             scope: scope.clone(),
         };
         let reconnector =
             link.redial
-                .keep_connected(tickets, self.diagnostics.clone(), login_pause.clone());
+                .keep_connected(tickets, self.diagnostics.clone(), self.login_pause.clone());
         let refresher = keep_link_ticket_fresh(
             link.renewal,
             client,
@@ -151,7 +152,7 @@ impl MultiMachineLinkPool {
             scope,
             issued.expires_at_ms,
             link.refresh_requests,
-            login_pause.clone(),
+            self.login_pause.clone(),
         );
         let slot = MachineLinkSlot {
             opened,
@@ -161,7 +162,6 @@ impl MultiMachineLinkPool {
             _refresher: refresher,
             _refresh_now: link.refresh_now,
             _handoff: link.handoff,
-            _login_pause: login_pause,
             _connection: link.open_connection,
         };
         let replaced = slots.by_machine.insert(machine_id.clone(), slot);

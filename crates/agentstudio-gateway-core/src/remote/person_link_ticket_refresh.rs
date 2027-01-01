@@ -238,6 +238,14 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
                 RenewalTrigger::Wake(guard) => Some(guard),
                 RenewalTrigger::Due | RenewalTrigger::Forced => None,
             };
+            if wake_guard.is_none()
+                && let super::login_pause::LoginPauseStatus::Paused { next_probe_at, .. } =
+                    link.login_pause.status()
+                && !clock.now().has_reached(next_probe_at)
+            {
+                renewal.due = next_probe_at;
+                continue;
+            }
             let now = clock.now_unix_ms();
             if forced
                 || renewal.outstanding > 0

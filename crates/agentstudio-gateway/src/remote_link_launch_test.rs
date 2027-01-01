@@ -21,7 +21,7 @@ use agentstudio_gateway_core::{
     },
 };
 use agentstudio_link_quiche::{GatewayHandle, LinkClock, ManualLinkClock, NegativeControls};
-use agentstudio_link_wire::ConnectionNumber;
+use agentstudio_link_wire::{ConnectionNumber, WorkspaceTicketBytes};
 use agentstudio_router_broker::{
     broker_wire::{
         MintBearerRequest, MintBearerResponse, MintRefusalReason, read_control, write_control,
@@ -47,7 +47,7 @@ use crate::remote::{
     broker_credential_provider::SignedRouterBrokerProvider,
     machine_link_tasks::OwnedTask,
     person_link_settings::{PersonLinkSettings, PersonLinkUrl},
-    person_login_watch::{LOGIN_MARKER_POLL_INTERVAL, watch_person_login_ready},
+    person_login_watch::watch_person_login_ready,
     remote_cli_config::{GatewayLinkMode, RouterBrokerGatewayConfig, parse_remote_link_config},
 };
 use crate::remote_reload_loop::{
@@ -176,6 +176,28 @@ fn setup_broker_dir() -> (
     (dir, mint_sock, marker_path, listener)
 }
 
+async fn wait_for_pause(login_pause: &LoginPauseCoordinator) {
+    for _ in 0..1_024 {
+        if login_pause.is_paused() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("gateway renewal did not enter LoginPaused within bounded polls");
+}
+
+async fn recv_ticket_bounded(
+    presented_rx: &mut mpsc::UnboundedReceiver<WorkspaceTicketBytes>,
+) -> WorkspaceTicketBytes {
+    for _ in 0..1_024 {
+        if let Ok(ticket) = presented_rx.try_recv() {
+            return ticket;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("gateway renewal did not present a refreshed ticket within bounded polls");
+}
+
 #[tokio::test]
 async fn paused_gateway_wakes_within_two_seconds_of_login_marker_and_resumes_normal_schedule() {
     let (_dir, mint_sock, marker_path, listener) = setup_broker_dir();
@@ -275,10 +297,7 @@ async fn paused_gateway_wakes_within_two_seconds_of_login_marker_and_resumes_nor
     ));
 
     // Wait for initial LoginRequired -> enters LoginPaused (1 actual mint.sock call).
-    let mut pause_rx = login_pause.subscribe_pause();
-    while pause_rx.borrow().is_none() {
-        pause_rx.changed().await.unwrap();
-    }
+    wait_for_pause(&login_pause).await;
     assert_eq!(mint_calls.load(Ordering::SeqCst), 1);
 
     // Advance 10 s without login marker -> still 1 mint.sock call (0 storm).
@@ -288,10 +307,10 @@ async fn paused_gateway_wakes_within_two_seconds_of_login_marker_and_resumes_nor
     }
     assert_eq!(mint_calls.load(Ordering::SeqCst), 1);
 
-    // Write fresh UUIDv7 marker (simulating `codex-router central login`) and advance 2 s.
+    // Write fresh UUIDv7 marker (simulating `codex-router central login`) and advance literal 2 s.
     std::fs::write(&marker_path, fresh_id(start_ms + 12_000).to_string()).unwrap();
-    clock.advance(LOGIN_MARKER_POLL_INTERVAL);
-    let ticket = presented_rx.recv().await.unwrap();
+    clock.advance(Duration::from_secs(2));
+    let ticket = recv_ticket_bounded(&mut presented_rx).await;
     assert_eq!(ticket.as_bytes(), b"ticket-1");
     assert_eq!(mint_calls.load(Ordering::SeqCst), 2);
     assert_eq!(login_pause.status(), LoginPauseStatus::Active);
@@ -395,10 +414,7 @@ async fn broker_sighup_emits_one_coalesced_wake_and_single_broker_call() {
     ));
 
     // Wait for pause entry (1 actual mint.sock call).
-    let mut pause_rx = login_pause.subscribe_pause();
-    while pause_rx.borrow().is_none() {
-        pause_rx.changed().await.unwrap();
-    }
+    wait_for_pause(&login_pause).await;
     assert_eq!(mint_calls.load(Ordering::SeqCst), 1);
 
     // Exercise the real Broker SIGHUP reload path!
@@ -431,7 +447,7 @@ async fn broker_sighup_emits_one_coalesced_wake_and_single_broker_call() {
         .unwrap();
 
     // Exactly ONE coalesced wake -> exactly ONE new mint.sock call (total = 2, never 3).
-    let ticket = presented_rx.recv().await.unwrap();
+    let ticket = recv_ticket_bounded(&mut presented_rx).await;
     assert_eq!(ticket.as_bytes(), b"ticket-1");
     for _ in 0..8 {
         tokio::task::yield_now().await;

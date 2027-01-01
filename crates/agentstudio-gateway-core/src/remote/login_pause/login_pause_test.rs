@@ -221,3 +221,40 @@ fn connection_lost_while_paused_preserves_remaining_delay_from_connected_and_awa
         }
     );
 }
+
+#[test]
+fn apply_link_lost_and_try_claim_renewal_wake_never_double_dispatch_across_threads() {
+    use std::sync::Barrier;
+
+    let now = LinkInstant::from_millis(1_000);
+    for _ in 0..2_000 {
+        let coordinator = Arc::new(LoginPauseCoordinator::new());
+        coordinator.wake_now();
+        let start = Arc::new(Barrier::new(2));
+
+        let claim_coordinator = Arc::clone(&coordinator);
+        let claim_start = Arc::clone(&start);
+        let claimer = std::thread::spawn(move || {
+            claim_start.wait();
+            // Return the guard itself so it stays alive while `apply_link_lost` runs
+            // (dropping it first would intentionally restore `Pending` pre-dispatch).
+            claim_coordinator.try_claim_renewal_wake(ConnectionNumber(1))
+        });
+
+        let mut machine = ReconnectMachine::connected(ConnectionNumber(1));
+        start.wait();
+        let step = coordinator.apply_link_lost(&mut machine, ConnectionNumber(1), now);
+        let renewal_guard = claimer.join().unwrap();
+        let renewal_claimed = renewal_guard.is_some();
+        let reconnector_dialed = matches!(step, LinkLostStep::Action(ReconnectAction::DialNow));
+
+        // If `apply_link_lost` dropped the mutex between `machine.apply(LinkLost)` and
+        // claiming `Pending`, the contending thread can claim the wake while `apply_link_lost`
+        // also returns `DialNow`, causing a double dispatch.
+        assert!(
+            !(reconnector_dialed && renewal_claimed),
+            "apply_link_lost and try_claim_renewal_wake must be mutually exclusive",
+        );
+        drop(renewal_guard);
+    }
+}
