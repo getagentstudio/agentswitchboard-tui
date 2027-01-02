@@ -5,6 +5,7 @@ use crate::{
     remote::{
         central_person_link::CentralPersonLinkClient,
         gateway_reconnect_plan::{PeerReloadAction, PeerReloadRefusal, evaluate_peer_reload},
+        login_pause::LoginPauseCoordinator,
         machine_link_tasks::OwnedTask,
         person_link_settings::{PersonLinkUrl, PersonUpgradeCredentialProvider},
         remote_cli_config::{
@@ -22,7 +23,7 @@ use agentstudio_link_core::{FeedApplyRefusal, PeerIdentityRecord};
 use agentstudio_link_quiche::{GatewayCommand, GatewayHandle};
 use agentstudio_link_wire::WorkspaceTicketBytes;
 use std::{error::Error, path::PathBuf, sync::Arc};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 // A JSON type error can quote the offending value, including a credential.
 pub(crate) fn config_refusal(error: RemoteLinkConfigError) -> String {
@@ -65,6 +66,7 @@ pub(crate) enum ActivePeer {
     Broker {
         broker: RouterBrokerGatewayConfig,
         _feed: OwnedTask,
+        _login_watch: OwnedTask,
     },
 }
 
@@ -79,7 +81,7 @@ impl LivePeer {
     fn reload(
         &mut self,
         next: PeerIdentityRecord,
-        wake: &watch::Sender<u64>,
+        login_pause: &LoginPauseCoordinator,
     ) -> Result<(), ReloadRefusal> {
         let action = evaluate_peer_reload(&self.initial, &self.current, &next, self.cursor)?;
         let event = match action {
@@ -93,7 +95,7 @@ impl LivePeer {
             "gateway-peer-reloaded generation={}",
             self.current.generation
         );
-        wake.send_modify(|n| *n = n.wrapping_add(1));
+        login_pause.wake_now();
         Ok(())
     }
 }
@@ -133,12 +135,12 @@ pub(crate) fn static_reload_target(
 }
 
 impl TicketMode<CentralRefresh> {
-    fn reload(
+    pub(crate) fn reload(
         &self,
         next_mode: GatewayLinkMode,
         live_peer: &mut ActivePeer,
         gateway: &GatewayHandle,
-        wake: &watch::Sender<u64>,
+        login_pause: &LoginPauseCoordinator,
     ) -> Result<(), ReloadRefusal> {
         let live_peer = match live_peer {
             ActivePeer::Static(live) => live,
@@ -147,6 +149,8 @@ impl TicketMode<CentralRefresh> {
                     return Err(ReloadRefusal::TicketSource);
                 };
                 evaluate_broker_reload(broker, &refresh.url, &refresh.workspace_ids, &next_mode)?;
+                // One coalesced wake resumes a LoginPaused gateway without double-firing.
+                login_pause.wake_now();
                 eprintln!("gateway-reloaded unchanged");
                 return Ok(());
             }
@@ -157,19 +161,19 @@ impl TicketMode<CentralRefresh> {
                 if settings.url != refresh.url {
                     return Err(ReloadRefusal::CentralTarget);
                 }
-                live_peer.reload(peer, wake)?;
+                live_peer.reload(peer, login_pause)?;
                 refresh
                     .updates
                     .send_replace(std::sync::Mutex::new(Some(settings.provider)));
                 eprintln!("gateway-central-bearer-reload-queued");
             }
             (Self::ConfigFile(tx), GatewayTicketSource::ConfigFile(ticket)) => {
-                live_peer.reload(peer, wake)?;
+                live_peer.reload(peer, login_pause)?;
                 let _ = tx.send(ticket.clone());
                 // Printed before the send, so the daemon's answer never precedes it.
                 eprintln!("gateway-ticket-refresh-sent");
                 gateway.send(GatewayCommand::RefreshWorkspaceTicket(ticket));
-                wake.send_modify(|n| *n = n.wrapping_add(1));
+                login_pause.wake_now();
             }
             _ => return Err(ReloadRefusal::TicketSource),
         }
@@ -220,7 +224,7 @@ pub(crate) struct RunningGateway {
     pub refresh: TicketMode<CentralRefresh>,
     pub live_peer: ActivePeer,
     pub gateway: GatewayHandle,
-    pub reconnect_wake: watch::Sender<u64>,
+    pub login_pause: Arc<LoginPauseCoordinator>,
     pub diagnostics: Arc<dyn DiagnosticSink>,
 }
 impl RunningGateway {
@@ -235,7 +239,7 @@ impl RunningGateway {
             refresh,
             mut live_peer,
             gateway,
-            reconnect_wake,
+            login_pause,
             diagnostics,
         } = self;
         let stop = CancellationToken::new();
@@ -272,7 +276,7 @@ impl RunningGateway {
                         continue;
                     }
                     if let Err(refusal) = refresh.reload(
-                        next.mode, &mut live_peer, &gateway, &reconnect_wake,
+                        next.mode, &mut live_peer, &gateway, &login_pause,
                     ) {
                         eprintln!("{refusal}");
                     }
@@ -288,8 +292,7 @@ impl RunningGateway {
 pub(crate) async fn run_central_bearer_reloader(
     client: Arc<CentralPersonLinkClient>,
     mut updates: watch::Receiver<PendingProvider>,
-    refresh_now: mpsc::Sender<()>,
-    reconnect_wake: watch::Sender<u64>,
+    login_pause: Arc<LoginPauseCoordinator>,
 ) {
     while updates.changed().await.is_ok() {
         let next = updates
@@ -301,8 +304,7 @@ pub(crate) async fn run_central_bearer_reloader(
             if client.update_provider(provider).await {
                 eprintln!("gateway-central-bearer-reloaded");
             }
-            let _ = refresh_now.try_send(());
-            reconnect_wake.send_modify(|n| *n = n.wrapping_add(1));
+            login_pause.wake_now();
         }
     }
 }

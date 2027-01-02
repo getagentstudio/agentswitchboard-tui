@@ -245,7 +245,11 @@ pub enum CredentialAcquisitionError {
     #[error("already-spent")]
     AlreadySpent,
     #[error("login-required")]
-    LoginRequired,
+    LoginRequired {
+        marker_at_attempt: Option<uuid::Uuid>,
+    },
+    #[error("login-pause-superseded")]
+    LoginPauseSuperseded,
     #[error("provider-unavailable")]
     ProviderUnavailable,
     #[error("target-mismatch")]
@@ -267,6 +271,14 @@ pub trait PersonUpgradeCredentialProvider<T = PersonLinkUrl>: Send {
         url: &'a T,
         previous: UpgradeAttemptOutcome,
     ) -> CredentialFuture<'a, T>;
+    fn acquire_with_permit<'a>(
+        &'a mut self,
+        url: &'a T,
+        previous: UpgradeAttemptOutcome,
+        _permit: super::login_pause::BrokerDialPermit,
+    ) -> CredentialFuture<'a, T> {
+        self.acquire(url, previous)
+    }
     fn configured_digest(&self) -> Option<[u8; 64]> {
         None
     }

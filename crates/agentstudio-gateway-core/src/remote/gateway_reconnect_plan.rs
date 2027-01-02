@@ -90,6 +90,11 @@ pub enum ReconnectState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReconnectEvent {
     LinkLost(ConnectionNumber),
+    LinkLostWhilePaused {
+        connection: ConnectionNumber,
+        delay: Duration,
+    },
+    LoginPausedUntil(Duration),
     DialSucceeded(ConnectionNumber),
     DialFailed,
     TicketAccepted(ConnectionNumber),
@@ -128,8 +133,8 @@ impl ReconnectMachine {
     pub fn apply(&mut self, event: ReconnectEvent) -> ReconnectAction {
         use ReconnectAction::{DialNow, Idle, PresentTicketNow, WaitBackoff};
         use ReconnectEvent::{
-            BackoffElapsed, DialFailed, DialSucceeded, LinkLost, TicketAccepted, TicketRefused,
-            TicketTimedOut, WakeImmediate,
+            BackoffElapsed, DialFailed, DialSucceeded, LinkLost, LinkLostWhilePaused,
+            LoginPausedUntil, TicketAccepted, TicketRefused, TicketTimedOut, WakeImmediate,
         };
         use ReconnectState::{AwaitingTicket, Connected, Disconnected};
 
@@ -141,6 +146,16 @@ impl ReconnectMachine {
                         backoff: FIRST_REDIAL_BACKOFF,
                     };
                     DialNow
+                }
+                LinkLostWhilePaused {
+                    connection: lost,
+                    delay,
+                } if lost == *connection => {
+                    self.state = Disconnected {
+                        last_lost: lost,
+                        backoff: FIRST_REDIAL_BACKOFF,
+                    };
+                    WaitBackoff(delay)
                 }
                 _ => Idle,
             },
@@ -154,6 +169,7 @@ impl ReconnectMachine {
                     Idle
                 }
                 DialFailed => WaitBackoff(advance_backoff(backoff)),
+                LoginPausedUntil(delay) => WaitBackoff(delay),
                 BackoffElapsed => DialNow,
                 WakeImmediate => {
                     *backoff = FIRST_REDIAL_BACKOFF;
@@ -174,6 +190,16 @@ impl ReconnectMachine {
                     };
                     WaitBackoff(delay)
                 }
+                LinkLostWhilePaused {
+                    connection: lost,
+                    delay,
+                } if lost == *connection => {
+                    self.state = Disconnected {
+                        last_lost: lost,
+                        backoff: *backoff,
+                    };
+                    WaitBackoff(delay)
+                }
                 TicketAccepted(answer) if answer == *connection => {
                     self.state = Connected { connection: answer };
                     Idle
@@ -181,6 +207,7 @@ impl ReconnectMachine {
                 TicketRefused(answer) | TicketTimedOut(answer) if answer == *connection => {
                     WaitBackoff(advance_backoff(backoff))
                 }
+                LoginPausedUntil(delay) => WaitBackoff(delay),
                 BackoffElapsed => PresentTicketNow,
                 WakeImmediate => {
                     *backoff = FIRST_REDIAL_BACKOFF;
