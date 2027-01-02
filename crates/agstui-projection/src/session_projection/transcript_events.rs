@@ -5,6 +5,30 @@ use super::{
 };
 
 impl SessionProjection {
+    pub fn account_event_revision(&self) -> u64 {
+        self.account_event_revision
+    }
+
+    /// A renewal continues the same attachment, including its saved event numbering.
+    pub fn continue_account_history(&mut self, previous: &Self) {
+        if self.target != previous.target || self.open_id != previous.open_id || previous.revoked {
+            return;
+        }
+        if self.account_event_revision == 0 {
+            self.current_account_profile_id
+                .clone_from(&previous.current_account_profile_id);
+            self.current_account_label
+                .clone_from(&previous.current_account_label);
+            self.account_switch_state
+                .clone_from(&previous.account_switch_state);
+            self.last_account_switch_outcome
+                .clone_from(&previous.last_account_switch_outcome);
+        }
+        self.account_event_revision = previous
+            .account_event_revision
+            .saturating_add(self.account_event_revision);
+    }
+
     pub(super) fn apply_event(
         &mut self,
         event: TranscriptEvent,
@@ -12,6 +36,7 @@ impl SessionProjection {
         let mut ended_outcome = None;
         match event {
             TranscriptEvent::AccountStateChanged { payload } => {
+                self.account_event_revision = self.account_event_revision.saturating_add(1);
                 if payload.current_label.is_some()
                     || payload.current_profile_id != self.current_account_profile_id
                 {

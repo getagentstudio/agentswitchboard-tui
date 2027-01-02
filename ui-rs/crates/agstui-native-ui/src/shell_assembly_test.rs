@@ -224,6 +224,7 @@ type ReplyGate = (
 #[derive(Default, Debug)]
 struct TabCalls {
     accounts: bool,
+    account_script: dialog_input::account_shell::Script,
     renewal: renewal_shell::Script,
     archived_first: bool,
     refuse_archived_pages: bool,

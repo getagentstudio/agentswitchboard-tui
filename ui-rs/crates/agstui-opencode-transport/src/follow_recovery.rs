@@ -232,6 +232,7 @@ impl SwitchboardTransport {
             a.forget_first_page();
             a.cursors.clear();
         }
+        projection.continue_account_history(&a.projection);
         a.projection = projection;
         a.labels.usage = crate::usage_readings::UsageWindow::read(&a.projection);
         if !kept_place {

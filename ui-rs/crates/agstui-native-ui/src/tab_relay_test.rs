@@ -163,6 +163,16 @@ pub(super) async fn serve_tabs(
                 frame.extend(late);
             }
         }
+        if let Some(stream) = follow
+            && let Some(live) = calls.lock().unwrap().account_script.event.take()
+        {
+            let event = format!("event: item\ndata: {live}\n\n");
+            let chunk = format!("{:x}\r\n{event}\r\n", event.len());
+            frame.extend(stream.to_le_bytes());
+            frame.push(2);
+            frame.extend(u32::try_from(chunk.len()).unwrap().to_le_bytes());
+            frame.extend(chunk.as_bytes());
+        }
         let update = {
             let mut peer = calls.lock().unwrap();
             if follow.is_some()

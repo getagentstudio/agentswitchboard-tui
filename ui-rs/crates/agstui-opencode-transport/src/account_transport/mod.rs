@@ -24,6 +24,16 @@ impl SwitchboardTransport {
         self.clock.now_unix_ms()
     }
     pub fn account_event(&self, id: &str) -> Option<AccountStateChangedPayload> {
+        self.versioned_account_event(id).map(|(_, payload)| payload)
+    }
+
+    pub fn account_event_revision(&self, id: &str) -> u64 {
+        self.versioned_account_event(id)
+            .map_or(0, |(revision, _)| revision)
+    }
+
+    /// Read the revision and its payload under the same attachment lock.
+    pub fn versioned_account_event(&self, id: &str) -> Option<(u64, AccountStateChangedPayload)> {
         let screen = self.lock();
         let a = screen.attachment.as_ref()?;
         if screen.focused.as_ref() != Some(&a.target)
@@ -33,12 +43,15 @@ impl SwitchboardTransport {
             return None;
         }
         let p = &a.projection;
-        Some(AccountStateChangedPayload {
-            current_profile_id: p.current_account_profile_id.clone(),
-            current_label: p.current_account_label.clone(),
-            switch_state: p.account_switch_state.clone(),
-            terminal_outcome: p.last_account_switch_outcome.clone(),
-        })
+        Some((
+            p.account_event_revision(),
+            AccountStateChangedPayload {
+                current_profile_id: p.current_account_profile_id.clone(),
+                current_label: p.current_account_label.clone(),
+                switch_state: p.account_switch_state.clone(),
+                terminal_outcome: p.last_account_switch_outcome.clone(),
+            },
+        ))
     }
     pub fn account_switch_state(&self, id: &str) -> SessionAccountSwitchState {
         self.account_event(id)

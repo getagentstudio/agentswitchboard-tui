@@ -39,6 +39,7 @@ pub struct SessionProjection {
     parts: LiveParts,
     cursor: Option<Cursor>,
     title: Option<String>,
+    account_event_revision: u64,
     pub current_account_profile_id: Option<String>,
     pub current_account_label: Option<String>,
     pub account_switch_state: SessionAccountSwitchState,
@@ -78,6 +79,7 @@ impl SessionProjection {
             parts: LiveParts::default(),
             cursor: None,
             title: None,
+            account_event_revision: 0,
             current_account_profile_id: None,
             current_account_label: None,
             account_switch_state: SessionAccountSwitchState::Idle,
@@ -584,16 +586,14 @@ impl SessionProjection {
 }
 
 #[cfg(test)]
-#[path = "session_projection_test.rs"]
-mod tests;
-
-#[cfg(test)]
 #[path = "live_observation_test.rs"]
 mod live_tests;
-
 #[cfg(test)]
 #[path = "session_notices_test.rs"]
 mod notice_tests;
+#[cfg(test)]
+#[path = "session_projection_test.rs"]
+mod tests;
 
 mod stream_endings;
 

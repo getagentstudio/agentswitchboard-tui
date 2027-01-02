@@ -2,8 +2,8 @@
 use crate::toast_notices;
 use agentstudio_gateway_contract::{
     session_commands_ext_wire::{
-        AccountEligibility as Eligibility, AccountStateChangedPayload,
-        AccountSwitchTiming as Timing, SessionAccountOption, SessionAccountSwitchState as View,
+        AccountEligibility as Eligibility, AccountSwitchTiming as Timing, SessionAccountOption,
+        SessionAccountSwitchState as View,
     },
     session_contract::SessionRef,
 };
@@ -23,7 +23,7 @@ use opencode_tui_ui::{
 };
 use opentui::keymap::Condition;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
     sync::Arc,
 };
@@ -59,7 +59,9 @@ struct Picker {
     context: (u64, SessionRef),
     key: String,
     state: RefCell<State>,
-    last: RefCell<Option<AccountStateChangedPayload>>,
+    last_revision: Cell<u64>,
+    last_live_revision: Cell<u64>,
+    focus_timing: Cell<bool>,
 }
 pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) {
     let active = Rc::new(RefCell::new(None::<Rc<Picker>>));
@@ -72,12 +74,20 @@ pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) {
                     receiving.borrow_mut().take();
                     return;
                 }
-                let event = picker.source.account_event(picker.id());
-                if event != *picker.last.borrow() {
-                    *picker.last.borrow_mut() = event.clone();
-                    if let Some(payload) = event {
-                        picker.dispatch(Event::FollowStateChanged(payload));
-                    }
+                let live = picker.source.live_revision();
+                let renewed = picker.last_live_revision.replace(live) != live;
+                if let Some((revision, payload)) =
+                    picker.source.versioned_account_event(picker.id())
+                    && revision > 0
+                    && revision != picker.last_revision.get()
+                {
+                    picker.last_revision.set(revision);
+                    picker.dispatch(Event::FollowStateChanged(payload));
+                }
+                if renewed && matches!(*picker.state.borrow(), State::InProgress { .. }) {
+                    picker.dispatch(Event::OpenRequested {
+                        generation: picker.context.0,
+                    });
                 }
             }
         });
@@ -100,7 +110,9 @@ pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) {
             context,
             key: format!("account-{}", source.account_request_id()),
             state: RefCell::new(State::Closed),
-            last: RefCell::new(source.account_event(id.as_str())),
+            last_revision: Cell::new(source.account_event_revision(id.as_str())),
+            last_live_revision: Cell::new(source.live_revision()),
+            focus_timing: Cell::new(false),
         });
         *active.borrow_mut() = Some(picker.clone());
         picker.dispatch(Event::OpenRequested { generation });
@@ -133,10 +145,18 @@ impl Picker {
             return;
         }
         let from_follow = matches!(event, Event::FollowStateChanged(_));
-        let previous = self.state.replace(State::Closed);
-        let (state, effects) = transition(previous, event);
-        self.state.replace(state.clone());
-        self.present(&ui, state);
+        match &event {
+            Event::SelectTiming { .. } => self.focus_timing.set(true),
+            Event::OpenRequested { .. }
+            | Event::OptionsAnswered { .. }
+            | Event::SelectProfile { .. } => self.focus_timing.set(false),
+            _ => {}
+        }
+        let (state, effects) = transition(self.state.borrow().clone(), event);
+        if state != *self.state.borrow() {
+            self.state.replace(state.clone());
+            self.present(&ui, state);
+        }
         for effect in effects {
             match effect {
                 Effect::FetchOptions { generation } => {
@@ -261,11 +281,15 @@ impl Picker {
                             .current_label
                             .as_deref()
                             .map(|s| format!("Account: {}", safe_label(s)));
-                        props.current = selected_profile_id.clone().map(Some).or_else(|| {
-                            rows.iter()
-                                .find(|r| !r.disabled && r.value.is_some())
-                                .map(|r| r.value.clone())
-                        });
+                        props.focus_target = if picker.focus_timing.get() {
+                            Some(None)
+                        } else {
+                            selected_profile_id.clone().map(Some).or_else(|| {
+                                rows.iter()
+                                    .find(|r| !r.disabled && r.value.is_some())
+                                    .map(|r| r.value.clone())
+                            })
+                        };
                         let picker = picker.clone();
                         let rows = rows.clone();
                         props.on_select = Some(Rc::new(move |row| {
@@ -277,6 +301,7 @@ impl Picker {
                                 return;
                             }
                             if let Some(profile_id) = row.value.clone() {
+                                picker.focus_timing.set(false);
                                 let state = picker.state.replace(State::Closed);
                                 picker.state.replace(
                                     transition(state, Event::SelectProfile { profile_id }).0,

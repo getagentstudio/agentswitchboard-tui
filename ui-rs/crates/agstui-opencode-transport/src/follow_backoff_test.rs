@@ -137,3 +137,75 @@ async fn a_stalled_renewal_becomes_lost_at_two_seconds() {
         agstui_driving_core::ChatConnection::Lost { .. }
     ));
 }
+
+#[tokio::test]
+async fn account_renewal_keeps_pending_switch() {
+    use agentstudio_gateway_contract::{
+        observation_records::{OrderedRecord, TranscriptEvent},
+        session_commands_ext_wire::{
+            AccountStateChangedPayload, AccountSwitchPhase, SessionAccountSwitchState as View,
+        },
+    };
+    let (mut transport, backend) = setup();
+    let clock = Arc::new(ManualLinkClock::new());
+    transport.clock = clock.clone();
+    open(&transport).await;
+    let mut updates = transport.attached.subscribe();
+    updates.mark_changed();
+    let mut task = std::pin::pin!(transport.follow_sessions(updates));
+    let feed = || {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = stream::unfold(
+            rx,
+            |mut rx| async move { rx.recv().await.map(|e| (Ok(e), rx)) },
+        );
+        tx.send(Event::SnapshotEnd(Cursor {
+            epoch: 10,
+            sequence: 1,
+        }))
+        .unwrap();
+        *backend.observation.lock().unwrap() = Some(events.boxed());
+        tx
+    };
+    let first = feed();
+    assert!(futures_util::poll!(&mut task).is_pending());
+    let view = View::Switching {
+        switch_id: "switch".into(),
+        target_profile_id: "green".into(),
+        phase: AccountSwitchPhase::PendingAtTurnEnd,
+    };
+    first
+        .send(Event::Live {
+            cursor: Cursor {
+                epoch: 10,
+                sequence: 2,
+            },
+            record: OrderedRecord {
+                sequence: 2,
+                event: TranscriptEvent::AccountStateChanged {
+                    payload: Box::new(AccountStateChangedPayload {
+                        current_profile_id: Some("blue".into()),
+                        current_label: Some("Demo blue".into()),
+                        switch_state: view.clone(),
+                        terminal_outcome: None,
+                    }),
+                },
+            },
+        })
+        .unwrap();
+    assert!(futures_util::poll!(&mut task).is_pending());
+    assert_eq!(
+        transport.account_switch_state("ses_demo"),
+        view,
+        "before renewal"
+    );
+    let _renewed = feed();
+    first.send(Event::Ended(EndReason::Stop)).unwrap();
+    assert!(futures_util::poll!(&mut task).is_pending());
+    assert!(transport.connection().live());
+    assert_eq!(
+        transport.account_switch_state("ses_demo"),
+        view,
+        "after renewal"
+    );
+}
