@@ -505,3 +505,73 @@ async fn refused_newest_does_not_end_the_cut_or_hide_a_later_small_item() {
     assert!(page.items[0].as_str().contains("later message"));
     assert!(matches!(page.older, PageEdge::More { .. }));
 }
+
+#[tokio::test]
+async fn account_repair_fixture_follow_omits_labels_except_on_success() {
+    use crate::fixture::{
+        fixture_script::ClientScenario, fixture_workspace_ext::FixtureWorkspaceExt,
+    };
+    use crate::session::session_workspace_ext::SessionWorkspaceExtSource;
+    use agentstudio_gateway_contract::{
+        observation_records::TranscriptEvent,
+        session_commands_ext_wire::{
+            AccountSwitchRefusalCode as Code, AccountSwitchTiming, ClientTool,
+            SessionAccountSwitchOutcome as Outcome,
+        },
+    };
+    for (scenario, id, count) in [
+        (ClientScenario::AccountStalled, "green", 1),
+        (ClientScenario::AccountSwitch, "progress", 5),
+    ] {
+        let source = Arc::new(FixtureSessionSource {
+            client_scenario: scenario,
+            ..Default::default()
+        });
+        let ext =
+            FixtureWorkspaceExt::new(source.clone(), Arc::new(TrackedClock::default())).unwrap();
+        let reply = ext
+            .client_tool(
+                ClientTool::SessionAccountSwitch {
+                    target: fixture_target(),
+                    request_id: "01938a3e-7c2d-7a11-8b22-334455667743".into(),
+                    target_profile_id: Some(id.into()),
+                    timing: AccountSwitchTiming::AtTurnEnd,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let (_, records) = source.snapshot().unwrap();
+        let events = records
+            .iter()
+            .filter_map(|record| match &record.event {
+                TranscriptEvent::AccountStateChanged { payload } => Some(payload),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), count);
+        for event in &events {
+            assert_eq!(
+                event.current_label.as_deref(),
+                matches!(event.terminal_outcome, Some(Outcome::Switched { .. }))
+                    .then_some("Demo progress")
+            );
+        }
+        if scenario == ClientScenario::AccountStalled {
+            assert_eq!(reply["code"], "turnStalledUseCancelAndContinue");
+            assert_eq!(
+                events[0].terminal_outcome,
+                Some(Outcome::Refused {
+                    code: Code::TurnStalledUseCancelAndContinue
+                })
+            );
+            assert_eq!(events[0].current_profile_id.as_deref(), Some("blue"));
+        } else {
+            assert_eq!(reply["kind"], "accepted");
+            assert_eq!(
+                events.last().unwrap().current_label.as_deref(),
+                Some("Demo progress")
+            );
+        }
+    }
+}

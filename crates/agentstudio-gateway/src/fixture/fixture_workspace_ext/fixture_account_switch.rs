@@ -22,12 +22,13 @@ pub(super) struct Accounts {
 fn label(id: &str) -> String {
     format!("Demo {id}")
 }
-fn pending(id: String, from: String) -> View {
+fn pending(id: String, from: String, timing: Timing) -> View {
     View::RollbackPending {
         switch_id: id.clone(),
         request_id: id,
         from_profile_id: from,
         to_profile_id: "restore".into(),
+        timing,
         reason: "Restore interrupted".into(),
     }
 }
@@ -53,15 +54,20 @@ impl FixtureWorkspaceExt {
         let state = sessions
             .entry(target.session_id.clone())
             .or_insert_with(|| Accounts {
-                pending: (scenario == ClientScenario::AccountRollback)
-                    .then(|| pending("01938a3e-7c2d-7a11-8b22-334455667743".into(), "blue".into())),
+                pending: (scenario == ClientScenario::AccountRollback).then(|| {
+                    pending(
+                        "01938a3e-7c2d-7a11-8b22-334455667743".into(),
+                        "blue".into(),
+                        Timing::AtTurnEnd,
+                    )
+                }),
                 ..Default::default()
             });
         let current = state.current.clone().unwrap_or_else(|| "blue".into());
         let reset_at_ms = i64::try_from(self.clock.now_unix_ms().saturating_add(3600000)).ok();
         let accounts = [
             "blue", "green", "floor", "empty", "cooldown", "stale", "disabled", "sign-in",
-            "progress", "locked", "restore", "rollback", "refused",
+            "progress", "locked", "restore", "rollback", "refused", "unknown",
         ]
         .into_iter()
         .map(|id| {
@@ -80,7 +86,7 @@ impl FixtureWorkspaceExt {
                 label: label(id),
                 is_current: id == current,
                 eligibility,
-                quota_summary: Some(SessionAccountQuotaSummary {
+                quota_summary: (id != "unknown").then_some(SessionAccountQuotaSummary {
                     remaining_basis_points: Some(match id {
                         "floor" => 500,
                         "empty" => 0,
@@ -153,7 +159,8 @@ impl FixtureWorkspaceExt {
                 TranscriptEvent::AccountStateChanged {
                     payload: Box::new(AccountStateChangedPayload {
                         current_profile_id: Some(current.into()),
-                        current_label: Some(label(current)),
+                        current_label: matches!(&terminal_outcome, Some(Outcome::Switched { .. }))
+                            .then(|| label(current)),
                         switch_state,
                         terminal_outcome,
                     }),
@@ -172,16 +179,25 @@ impl FixtureWorkspaceExt {
             }],
             Eligibility::Exhausted { reset_at_ms } => vec![Warning::QuotaExhausted { reset_at_ms }],
             Eligibility::Cooldown { until_ms } => vec![Warning::AccountInCooldown { until_ms }],
-            Eligibility::Eligible if id == "stale" => vec![Warning::QuotaReadingStale],
+            Eligibility::Eligible if matches!(id.as_str(), "stale" | "unknown") => {
+                vec![Warning::QuotaReadingStale]
+            }
             Eligibility::Eligible => vec![],
         };
         let answer = if let Some(View::RollbackPending {
-            request_id: prior, ..
+            request_id: prior,
+            timing: original_timing,
+            ..
         }) = &state.pending
         {
             if prior != &request_id || id != "restore" {
                 return Ok(json!(Outcome::Refused {
                     code: Code::RollbackPending
+                }));
+            }
+            if timing != *original_timing {
+                return Ok(json!(Outcome::Refused {
+                    code: Code::RequestIdConflict
                 }));
             }
             state.pending = None;
@@ -210,7 +226,7 @@ impl FixtureWorkspaceExt {
                     reason: "Restored".into(),
                 },
                 "restore" => {
-                    let view = pending(request_id, original.clone());
+                    let view = pending(request_id, original.clone(), timing);
                     state.pending = Some(view.clone());
                     emit(&original, view, None)?;
                     return Ok(json!(Outcome::RollbackPending {

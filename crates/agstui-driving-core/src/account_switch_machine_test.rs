@@ -45,6 +45,13 @@ fn account_switch_retries_preserve_the_intent_across_follow_races() {
         "switched",
         "restored",
         "isolation",
+        "reply first",
+        "follow first",
+        "lock",
+        "refusal",
+        "rollback reply",
+        "late accepted",
+        "superseded",
     ]);
     hegel::Hegel::new(|tc| retry_history(&tc, &mut reach))
         .settings(campaign_settings("account retry", 1000))
@@ -71,6 +78,45 @@ fn retry_history(tc: &hegel::TestCase, reach: &mut ReachTracker) {
         request_id: id.clone(),
         reply,
     };
+    let follow_first = tc.draw(gs::booleans());
+    stalled_pair(submitting.clone(), &id, &profile, follow_first);
+    reach.mark(if follow_first {
+        "follow first"
+    } else {
+        "reply first"
+    });
+    let switch_id = request(9);
+    let deliver = |outcome| transition(submitting.clone(), answer(AccountReply::Answer(outcome)));
+    assert_eq!(
+        deliver(Outcome::WaitingForLock {
+            switch_id: switch_id.clone(),
+            reason: "busy".into()
+        }),
+        (State::WaitingForLock, vec![])
+    );
+    reach.mark("lock");
+    let code = tc.draw(gs::sampled_from(vec![
+        Code::PermissionDenied,
+        Code::RequestIdConflict,
+        Code::TargetCollision,
+    ]));
+    assert_eq!(
+        deliver(Outcome::Refused { code }),
+        (State::Unavailable { reason: Some(code) }, vec![])
+    );
+    reach.mark("refusal");
+    let (pending, effects) = deliver(Outcome::RollbackPending {
+        switch_id: switch_id.clone(),
+        reason: "busy".into(),
+    });
+    assert!(effects.is_empty());
+    expect_submit(
+        transition(pending, Event::RetryRollback),
+        &id,
+        &profile,
+        timing,
+    );
+    reach.mark("rollback reply");
     let stale = Event::SwitchAnswered {
         request_id: format!("{id}-old"),
         reply: AccountReply::Uncertain,
@@ -119,7 +165,6 @@ fn retry_history(tc: &hegel::TestCase, reach: &mut ReachTracker) {
         Timing::CancelActiveTurnAndContinue,
     );
     reach.mark("stalled");
-    let switch_id = request(9);
     let rollback = || {
         changed(
             View::RollbackPending {
@@ -127,6 +172,7 @@ fn retry_history(tc: &hegel::TestCase, reach: &mut ReachTracker) {
                 switch_id: switch_id.clone(),
                 from_profile_id: "source".into(),
                 to_profile_id: profile.clone(),
+                timing,
                 reason: "busy".into(),
             },
             None,
@@ -137,7 +183,7 @@ fn retry_history(tc: &hegel::TestCase, reach: &mut ReachTracker) {
         transition(cold, Event::RetryRollback),
         &id,
         &profile,
-        Timing::AtTurnEnd,
+        timing,
     );
     reach.mark("cold");
     let accepted = transition(
@@ -163,6 +209,39 @@ fn retry_history(tc: &hegel::TestCase, reach: &mut ReachTracker) {
         P::RollingBack,
         P::RollbackPending,
     ]));
+    let (early, effects) = transition(
+        submitting.clone(),
+        changed(
+            View::Switching {
+                switch_id: switch_id.clone(),
+                target_profile_id: profile.clone(),
+                phase: P::Moving,
+            },
+            None,
+        ),
+    );
+    assert!(effects.is_empty());
+    assert!(matches!(
+        early,
+        State::InProgress {
+            phase: P::Moving,
+            ..
+        }
+    ));
+    assert_eq!(
+        transition(
+            early.clone(),
+            answer(AccountReply::Answer(Outcome::Accepted {
+                switch_id: switch_id.clone(),
+                phase: P::PendingAtTurnEnd,
+                warnings: vec![]
+            }))
+        ),
+        (early, vec![])
+    );
+    reach.mark("late accepted");
+    superseded(accepted.clone(), &profile);
+    reach.mark("superseded");
     let start = tc.draw(gs::sampled_from(vec![accepted, submitting, error]));
     let (live, effects) = transition(
         start.clone(),
@@ -227,6 +306,13 @@ fn retry_history(tc: &hegel::TestCase, reach: &mut ReachTracker) {
 fn account_switch_selection_obeys_warnings_and_exclusions() {
     let mut reach = ReachTracker::new(&[
         "generation",
+        "missing quota",
+        "missing remaining",
+        "open progress",
+        "open rollback",
+        "cold deferred",
+        "cold cancel",
+        "unsupported",
         "disabled",
         "current",
         "auth",
@@ -251,7 +337,9 @@ fn account_switch_selection_obeys_warnings_and_exclusions() {
             .draw(gs::booleans())
             .then(|| tc.draw(gs::integers::<i64>()));
         let floor = tc.draw(gs::integers::<u16>().max_value(10000));
-        let remaining = Some(tc.draw(gs::integers::<u16>().max_value(10000)));
+        let remaining = tc
+            .draw(gs::booleans())
+            .then(|| tc.draw(gs::integers::<u16>().max_value(10000)));
         let (eligibility, expected, label) = tc.draw(gs::sampled_from(vec![
             (Eligibility::Eligible, None, "eligible"),
             (Eligibility::AuthRequired, None, "auth"),
@@ -283,12 +371,13 @@ fn account_switch_selection_obeys_warnings_and_exclusions() {
                 "empty",
             ),
         ]));
+        let missing = label != "floor" && tc.draw(gs::booleans());
         let row = SessionAccountOption {
             profile_id: profile_id.clone(),
             label: "test".into(),
             is_current,
             eligibility,
-            quota_summary: Some(SessionAccountQuotaSummary {
+            quota_summary: (!missing).then_some(SessionAccountQuotaSummary {
                 remaining_basis_points: remaining,
                 floor_basis_points: Some(floor),
                 reset_at_ms: timestamp,
@@ -343,6 +432,67 @@ fn account_switch_selection_obeys_warnings_and_exclusions() {
             );
             reach.mark(label);
         }
+        let open_view = |switch_state| {
+            let mut snapshot = options.clone();
+            snapshot.can_switch_in_place = false;
+            snapshot.switch_state = switch_state;
+            transition(
+                loading.clone(),
+                Event::OptionsAnswered {
+                    generation,
+                    reply: AccountReply::Answer(snapshot),
+                },
+            )
+        };
+        assert_eq!(
+            open_view(View::Idle),
+            (State::Unavailable { reason: None }, vec![])
+        );
+        reach.mark("unsupported");
+        let active = View::Switching {
+            switch_id: id.clone(),
+            target_profile_id: profile_id.clone(),
+            phase: AccountSwitchPhase::Moving,
+        };
+        assert_eq!(
+            open_view(active),
+            (
+                State::InProgress {
+                    switch_id: id.clone(),
+                    target_profile_id: profile_id.clone(),
+                    phase: AccountSwitchPhase::Moving,
+                    timing: None,
+                    warnings: vec![]
+                },
+                vec![]
+            )
+        );
+        reach.mark("open progress");
+        let carried = tc.draw(gs::sampled_from(vec![
+            Timing::AtTurnEnd,
+            Timing::CancelActiveTurnAndContinue,
+        ]));
+        let pending = View::RollbackPending {
+            switch_id: id.clone(),
+            request_id: id.clone(),
+            from_profile_id: "old".into(),
+            to_profile_id: profile_id.clone(),
+            timing: carried,
+            reason: "busy".into(),
+        };
+        let (state, effects) = open_view(pending);
+        assert!(effects.is_empty());
+        expect_submit(
+            transition(state, Event::RetryRollback),
+            &id,
+            &profile_id,
+            carried,
+        );
+        reach.mark("open rollback");
+        reach.mark(match carried {
+            Timing::AtTurnEnd => "cold deferred",
+            Timing::CancelActiveTurnAndContinue => "cold cancel",
+        });
         let choosing = transition(
             loading,
             Event::OptionsAnswered {
@@ -379,7 +529,7 @@ fn account_switch_selection_obeys_warnings_and_exclusions() {
             reach.mark(if is_current { "current" } else { label });
             return;
         }
-        let warnings = stale
+        let warnings = (stale || missing)
             .then_some(Warning::QuotaReadingStale)
             .into_iter()
             .chain(expected)
@@ -406,9 +556,15 @@ fn account_switch_selection_obeys_warnings_and_exclusions() {
                 timing,
             );
             reach.mark("confirm");
-            if stale {
+            if missing {
+                reach.mark("missing quota");
+            }
+            if stale && !missing {
                 reach.mark("stale");
             }
+        }
+        if !missing && remaining.is_none() {
+            reach.mark("missing remaining");
         }
         reach.mark(label);
     })
@@ -417,3 +573,7 @@ fn account_switch_selection_obeys_warnings_and_exclusions() {
     println!("{reach:?}");
     reach.assert_all_reached();
 }
+
+#[path = "account_order_test.rs"]
+mod account_order;
+use account_order::{stalled_pair, superseded};

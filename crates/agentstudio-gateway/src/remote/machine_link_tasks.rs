@@ -41,7 +41,7 @@ impl Drop for OwnedTask {
 /// Why a machine's link did not open.
 #[derive(Debug, thiserror::Error)]
 pub enum MachineLinkRefusal {
-    #[error("daemon requires version 1")]
+    #[error("daemon requires an older wire version")]
     Legacy,
     #[error("the machine id is not one a ticket names")]
     MachineId,
@@ -102,17 +102,24 @@ pub(crate) async fn open_machine_link(
     directory: QuichePeerDirectoryAdapter,
     clock: Arc<dyn LinkClock>,
 ) -> Result<OpenedMachineLink, MachineLinkRefusal> {
-    let mut version = agentstudio_link_wire::CURRENT_WIRE_VERSION;
-    loop {
-        match open_version(
+    negotiate_machine_link(|version| {
+        open_version(
             machine_id,
             ticket.clone(),
             directory.clone(),
             clock.clone(),
             version,
         )
-        .await
-        {
+    })
+    .await
+}
+
+async fn negotiate_machine_link<T, F: Future<Output = Result<T, MachineLinkRefusal>>>(
+    mut dial: impl FnMut(agentstudio_link_wire::WireVersion) -> F,
+) -> Result<T, MachineLinkRefusal> {
+    let mut version = agentstudio_link_wire::CURRENT_WIRE_VERSION;
+    loop {
+        match dial(version).await {
             Err(MachineLinkRefusal::Legacy) if version.0 > 1 => version.0 -= 1,
             answer => return answer,
         }
@@ -327,39 +334,7 @@ async fn hand_on_outputs(
             }
             _ => None,
         };
-        let answer = match &output {
-            GatewayOutput::ControlRefused(
-                agentstudio_link_wire::ControlRefusal::UnsupportedVersion {
-                    offered: 2 | 3,
-                    served: 1 | 2,
-                },
-            ) => Some(TicketAnswer::Legacy),
-            GatewayOutput::WorkspaceTicketAccepted {
-                grant_generation, ..
-            } => {
-                eprintln!("gateway-link ticket-accepted grant_generation={grant_generation}");
-                Some(TicketAnswer::Accepted)
-            }
-            GatewayOutput::WorkspaceTicketRefused { reason, .. } => {
-                eprintln!("gateway-link ticket-refused reason={reason:?}");
-                Some(TicketAnswer::Refused(format!("{reason:?}")))
-            }
-            GatewayOutput::ConnectionLost { .. } => {
-                eprintln!("gateway-link connection-lost");
-                Some(TicketAnswer::Refused("connection-lost".to_owned()))
-            }
-            GatewayOutput::PeerIdentityNotCurrent { reason, .. } => {
-                eprintln!("gateway-link peer-identity-not-current reason={reason:?}");
-                Some(TicketAnswer::Refused(
-                    "peer-identity-not-current".to_owned(),
-                ))
-            }
-            GatewayOutput::IntroductionRefused { refusal, .. } => {
-                eprintln!("gateway-link introduction-refused reason={refusal:?}");
-                Some(TicketAnswer::Refused("introduction-refused".to_owned()))
-            }
-            _ => None,
-        };
+        let answer = first_ticket_answer(&output);
         if let Some(answer) = answer
             && let Some(waiting) = first_answer.take()
         {
@@ -371,6 +346,42 @@ async fn hand_on_outputs(
         if let Some(event) = event {
             let _ = events.send(event);
         }
+    }
+}
+
+fn first_ticket_answer(output: &GatewayOutput) -> Option<TicketAnswer> {
+    match output {
+        GatewayOutput::ControlRefused(
+            agentstudio_link_wire::ControlRefusal::UnsupportedVersion {
+                offered: 2 | 3,
+                served: 1 | 2,
+            },
+        ) => Some(TicketAnswer::Legacy),
+        GatewayOutput::WorkspaceTicketAccepted {
+            grant_generation, ..
+        } => {
+            eprintln!("gateway-link ticket-accepted grant_generation={grant_generation}");
+            Some(TicketAnswer::Accepted)
+        }
+        GatewayOutput::WorkspaceTicketRefused { reason, .. } => {
+            eprintln!("gateway-link ticket-refused reason={reason:?}");
+            Some(TicketAnswer::Refused(format!("{reason:?}")))
+        }
+        GatewayOutput::ConnectionLost { .. } => {
+            eprintln!("gateway-link connection-lost");
+            Some(TicketAnswer::Refused("connection-lost".to_owned()))
+        }
+        GatewayOutput::PeerIdentityNotCurrent { reason, .. } => {
+            eprintln!("gateway-link peer-identity-not-current reason={reason:?}");
+            Some(TicketAnswer::Refused(
+                "peer-identity-not-current".to_owned(),
+            ))
+        }
+        GatewayOutput::IntroductionRefused { refusal, .. } => {
+            eprintln!("gateway-link introduction-refused reason={refusal:?}");
+            Some(TicketAnswer::Refused("introduction-refused".to_owned()))
+        }
+        _ => None,
     }
 }
 

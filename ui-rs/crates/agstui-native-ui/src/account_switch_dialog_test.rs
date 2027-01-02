@@ -16,6 +16,7 @@ fn account_is_hidden_on_legacy_sessions_and_reachable_during_rollback() {
             request_id: "request".into(),
             from_profile_id: "blue".into(),
             to_profile_id: "green".into(),
+            timing: Timing::CancelActiveTurnAndContinue,
             reason: "busy".into()
         }
     ));
@@ -78,4 +79,33 @@ fn account_labels_do_not_render_private_details() {
         assert_eq!(safe_label(label), "Account");
     }
     assert_eq!(safe_label("Demo green"), "Demo green");
+}
+
+#[test]
+fn account_repair_reset_units() {
+    for (minutes, expected) in [
+        (0, "reset due"),
+        (45, "resets in 45m"),
+        (120, "resets in 2h"),
+        (195, "resets in 3h 15m"),
+        (8640, "resets in 6d"),
+        (7980, "resets in 5d 13h"),
+    ] {
+        let row = SessionAccountOption {
+            profile_id: "green".into(),
+            label: "Demo".into(),
+            is_current: false,
+            eligibility: Eligibility::Eligible,
+            quota_summary: Some(SessionAccountQuotaSummary {
+                remaining_basis_points: None,
+                floor_basis_points: None,
+                reset_at_ms: Some(1234 + minutes * 60000),
+                observed_at_ms: None,
+                stale: false,
+                window_label: None,
+                model_family: None,
+            }),
+        };
+        assert_eq!(summary(&row, 1234), format!("Eligible · {expected}"));
+    }
 }

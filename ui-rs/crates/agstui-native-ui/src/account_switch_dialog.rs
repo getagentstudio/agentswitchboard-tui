@@ -132,6 +132,7 @@ impl Picker {
         if self.source.account_context(self.id()).as_ref() != Some(&self.context) {
             return;
         }
+        let from_follow = matches!(event, Event::FollowStateChanged(_));
         let previous = self.state.replace(State::Closed);
         let (state, effects) = transition(previous, event);
         self.state.replace(state.clone());
@@ -173,6 +174,8 @@ impl Picker {
                         },
                     );
                 }
+                // The transport refreshes terminal follow events even with the dialog closed.
+                Effect::RefreshCapabilities if from_follow => {}
                 Effect::RefreshCapabilities => {
                     let source = self.source.clone();
                     let target = self.context.1.clone();
@@ -457,16 +460,26 @@ fn summary(row: &SessionAccountOption, now: u64) -> String {
     }
     if let Some(reset) = q.reset_at_ms.and_then(|t| u64::try_from(t).ok()) {
         let minutes = reset.saturating_sub(now).div_ceil(60000);
-        parts.push(if minutes == 0 {
-            "reset due".into()
-        } else {
-            format!("resets in {minutes}m")
-        });
+        parts.push(reset_countdown(minutes));
     }
     if q.stale {
         parts.push("stale".into());
     }
     parts.join(" · ")
+}
+
+fn reset_countdown(minutes: u64) -> String {
+    let (whole, unit, remainder, smaller) = match minutes {
+        0 => return "reset due".into(),
+        1..=59 => return format!("resets in {minutes}m"),
+        60..=1439 => (minutes / 60, "h", minutes % 60, "m"),
+        _ => (minutes / 1440, "d", minutes / 60 % 24, "h"),
+    };
+    if remainder == 0 {
+        format!("resets in {whole}{unit}")
+    } else {
+        format!("resets in {whole}{unit} {remainder}{smaller}")
+    }
 }
 
 #[cfg(test)]

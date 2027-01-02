@@ -53,7 +53,7 @@ pub enum AccountSwitchUiState {
         request_id: String,
         from_profile_id: String,
         to_profile_id: String,
-        timing: Option<Timing>,
+        timing: Timing,
         reason: String,
     },
     Stalled {
@@ -205,7 +205,7 @@ fn progress(state: State, view: View) -> Step {
                     switch_id: id,
                     timing,
                     ..
-                } if id == switch_id => (timing, vec![]),
+                } if id == switch_id => (Some(timing), vec![]),
                 _ => (None, vec![]),
             };
             stay(State::InProgress {
@@ -221,35 +221,16 @@ fn progress(state: State, view: View) -> Step {
             request_id,
             from_profile_id,
             to_profile_id,
+            timing,
             reason,
-        } => {
-            let timing = match state {
-                State::Submitting { request }
-                | State::Error {
-                    retry_request: Some(request),
-                    ..
-                } if request.request_id == request_id => Some(request.timing),
-                State::InProgress {
-                    switch_id: id,
-                    timing,
-                    ..
-                }
-                | State::RollbackPending {
-                    switch_id: id,
-                    timing,
-                    ..
-                } if id == switch_id => timing,
-                _ => None,
-            };
-            stay(State::RollbackPending {
-                switch_id,
-                request_id,
-                from_profile_id,
-                to_profile_id,
-                timing,
-                reason,
-            })
-        }
+        } => stay(State::RollbackPending {
+            switch_id,
+            request_id,
+            from_profile_id,
+            to_profile_id,
+            timing,
+            reason,
+        }),
     }
 }
 fn finished(tone: NoticeTone, text: &'static str) -> Step {
@@ -265,6 +246,7 @@ fn finished(tone: NoticeTone, text: &'static str) -> Step {
 fn outcome(state: State, reply: Outcome) -> Step {
     let target = match &state {
         State::Submitting { request } => Some(request.target_profile_id.clone()),
+        State::Stalled { target_profile_id } => Some(target_profile_id.clone()),
         State::InProgress {
             target_profile_id, ..
         } => Some(target_profile_id.clone()),
@@ -304,7 +286,7 @@ fn outcome(state: State, reply: Outcome) -> Step {
                 request_id: request.request_id,
                 to_profile_id: request.target_profile_id,
                 from_profile_id: String::new(),
-                timing: Some(request.timing),
+                timing: request.timing,
             }),
             other => stay(other),
         },
@@ -475,7 +457,7 @@ pub fn transition(state: State, event: Event) -> Step {
         ) => submit(RetrySwitchRequest {
             request_id,
             target_profile_id: to_profile_id,
-            timing: timing.unwrap_or(Timing::AtTurnEnd),
+            timing,
         }),
         (State::Stalled { target_profile_id }, Event::UseCancelAndContinue { request_id }) => {
             submit(RetrySwitchRequest {

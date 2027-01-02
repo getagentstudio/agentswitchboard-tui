@@ -593,3 +593,6 @@ async fn an_unknown_gateway_id_exhausts_only_status_queries_without_returning_th
 
 #[path = "follow_backoff_test.rs"]
 mod backoff;
+
+#[path = "account_follow_test.rs"]
+mod account_follow;
