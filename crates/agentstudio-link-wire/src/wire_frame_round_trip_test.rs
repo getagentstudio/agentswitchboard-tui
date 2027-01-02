@@ -81,6 +81,7 @@ const CODEC_REACH: &[&str] = &[
     "read start options",
     "machine start without a session",
     "find files",
+    "account options",
     "router call arguments of varied bytes at the 16 KiB limit",
     "router frame of varied bytes at the 512 KiB limit",
     "session id of varied characters at its byte limit",
@@ -249,6 +250,7 @@ fn page_queries(tc: &TestCase) -> PageQuery {
                 RouterReadTool::Capabilities,
                 RouterReadTool::StartOptions,
                 RouterReadTool::FilesFind,
+                RouterReadTool::AccountOptions,
             ])),
             arguments: tc.draw(router_call_arguments()),
         },
@@ -354,12 +356,11 @@ fn link_frames(tc: &TestCase) -> LinkFrame {
     let connection = ConnectionNumber(tc.draw(gs::integers::<u64>()));
     let message = tc.draw(link_messages());
     // Only messages valid for their declared version enter the round-trip stream.
-    if version.0 == 1
-        && (matches!(&message,LinkMessage::CommandCall(call) if call.kind==crate::CommandCallKind::SettingsChange)
-            || matches!(&message,LinkMessage::PageRequest(request) if request.query.requires_v2()))
-    {
-        version = WireVersion(2);
-    }
+    version = version.max(match &message {
+        LinkMessage::CommandCall(call) => call.kind.min_wire_version(),
+        LinkMessage::PageRequest(request) => request.query.min_wire_version(),
+        _ => version,
+    });
     LinkFrame {
         version,
         connection,
@@ -452,6 +453,7 @@ fn frame_labels(frame: &LinkFrame) -> Vec<&'static str> {
                 match tool {
                     RouterReadTool::Capabilities => labels.push("read capabilities"),
                     RouterReadTool::StartOptions => labels.push("read start options"),
+                    RouterReadTool::AccountOptions => labels.push("account options"),
                     RouterReadTool::FilesFind => labels.push("find files"),
                     _ => {}
                 }

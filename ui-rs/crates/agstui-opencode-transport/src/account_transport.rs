@@ -1,0 +1,127 @@
+//! Account calls share the FD 3 client-tool path and the active attachment.
+use crate::SwitchboardTransport;
+use agentstudio_gateway_contract::{
+    session_commands_ext_wire::{
+        AccountStateChangedPayload, AccountSwitchTiming, ClientTool, Routed, SessionAccountOptions,
+        SessionAccountSwitchOutcome, SessionAccountSwitchState, client::ClientReply,
+    },
+    session_contract::SessionRef,
+};
+use agstui_driving_core::{
+    COMMAND_CALL_BUDGET, account_switch_machine::AccountReply, run_with_budget,
+};
+
+impl SwitchboardTransport {
+    pub fn account_context(&self, id: &str) -> Option<(u64, SessionRef)> {
+        let screen = self.lock();
+        let target = screen.focused.as_ref().filter(|t| t.session_id == id)?;
+        Some((screen.generation, target.clone()))
+    }
+    pub fn account_request_id(&self) -> String {
+        (self.next_id)()
+    }
+    pub fn account_now_ms(&self) -> u64 {
+        self.clock.now_unix_ms()
+    }
+    pub fn account_event(&self, id: &str) -> Option<AccountStateChangedPayload> {
+        let screen = self.lock();
+        let a = screen.attachment.as_ref()?;
+        if screen.focused.as_ref() != Some(&a.target)
+            || a.target.session_id != id
+            || a.projection.revoked()
+        {
+            return None;
+        }
+        let p = &a.projection;
+        Some(AccountStateChangedPayload {
+            current_profile_id: p.current_account_profile_id.clone(),
+            current_label: p.current_account_label.clone(),
+            switch_state: p.account_switch_state.clone(),
+            terminal_outcome: p.last_account_switch_outcome.clone(),
+        })
+    }
+    pub fn account_switch_state(&self, id: &str) -> SessionAccountSwitchState {
+        self.account_event(id)
+            .map_or(SessionAccountSwitchState::Idle, |e| e.switch_state)
+    }
+    pub fn current_account_label(&self, id: &str) -> Option<String> {
+        self.account_event(id)
+            .and_then(|e| e.current_label)
+            .or_else(|| {
+                let screen = self.lock();
+                let (target, caps) = screen.selection.current.as_ref()?;
+                (target.session_id == id && screen.focused.as_ref() == Some(target))
+                    .then(|| caps.current_account_label.clone())
+                    .flatten()
+            })
+    }
+    pub fn account_switch_supported(&self, id: &str) -> bool {
+        let screen = self.lock();
+        screen.selection.current.as_ref().is_some_and(|(t, c)| {
+            t.session_id == id
+                && screen.focused.as_ref() == Some(t)
+                && c.account_switch_supported == Some(true)
+        })
+    }
+    async fn account_call<T: serde::de::DeserializeOwned>(
+        &self,
+        tool: ClientTool,
+    ) -> AccountReply<T> {
+        let Ok(bytes) = run_with_budget(
+            self.clock.as_ref(),
+            COMMAND_CALL_BUDGET,
+            self.backend.client_tool(tool),
+        )
+        .await
+        else {
+            return AccountReply::Uncertain;
+        };
+        match serde_json::from_value::<Routed<ClientReply<T>>>(bytes) {
+            Ok(Routed::Older(_)) => AccountReply::OlderRouter,
+            Ok(Routed::Reply(ClientReply::Answer(answer))) => AccountReply::Answer(answer),
+            Ok(Routed::Reply(ClientReply::End(_))) => AccountReply::Unavailable,
+            Err(_) => AccountReply::Uncertain,
+        }
+    }
+    pub async fn account_options(&self, id: &str) -> AccountReply<Box<SessionAccountOptions>> {
+        let Some((_, target)) = self.account_context(id) else {
+            return AccountReply::Unavailable;
+        };
+        self.account_call(ClientTool::SessionAccountOptions { target })
+            .await
+    }
+    pub async fn account_switch(
+        &self,
+        id: &str,
+        request_id: String,
+        target_profile_id: String,
+        timing: AccountSwitchTiming,
+    ) -> AccountReply<SessionAccountSwitchOutcome> {
+        let Some(context) = self.account_context(id) else {
+            return AccountReply::Unavailable;
+        };
+        self.switch_on_attachment(context, request_id, target_profile_id, timing)
+            .await
+    }
+
+    /// A delayed UI task must never retarget a switch to another endpoint with the same ID.
+    pub async fn switch_on_attachment(
+        &self,
+        context: (u64, SessionRef),
+        request_id: String,
+        target_profile_id: String,
+        timing: AccountSwitchTiming,
+    ) -> AccountReply<SessionAccountSwitchOutcome> {
+        if self.account_context(&context.1.session_id).as_ref() != Some(&context) {
+            return AccountReply::Unavailable;
+        }
+        let (_, target) = context;
+        self.account_call(ClientTool::SessionAccountSwitch {
+            target,
+            request_id,
+            target_profile_id: Some(target_profile_id),
+            timing,
+        })
+        .await
+    }
+}

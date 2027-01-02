@@ -12,6 +12,7 @@ use serde_json::Value;
 pub(super) enum Catalog {
     First,
     Second,
+    Third,
 }
 #[derive(Deserialize)]
 struct Listing {
@@ -76,6 +77,13 @@ impl RouterHttpClient {
             .result
             .tools
             .iter()
+            .any(|t| t.name == "session_account_options")
+        {
+            Catalog::Third
+        } else if list
+            .result
+            .tools
+            .iter()
             .any(|t| t.name == "session_capabilities")
         {
             Catalog::Second
@@ -97,8 +105,24 @@ impl RouterHttpClient {
             return Ok(Some(request));
         }
         let version = self.catalog(credential, reader).await?;
-        if version == Catalog::First {
-            if matches!(
+        let ceiling = match version {
+            Catalog::First => 1,
+            Catalog::Second => 2,
+            Catalog::Third => 3,
+        };
+        let effective = arguments
+            .get("readVersion")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .min(ceiling);
+        if effective < 3 && matches!(name, "session_account_options" | "session_account_switch") {
+            return Ok(None);
+        }
+        if let Some(v) = request.get_mut("readVersion") {
+            *v = effective.into();
+        }
+        if effective == 1
+            && (matches!(
                 name,
                 "session_capabilities"
                     | "session_start_options"
@@ -113,13 +137,9 @@ impl RouterHttpClient {
                     .and_then(Value::as_array)
                     .is_some_and(|parts| {
                         parts.iter().any(|part| part.get("attachmentId").is_some())
-                    })
-            {
-                return Ok(None);
-            }
-            if let Some(v) = request.get_mut("readVersion") {
-                *v = 1.into();
-            }
+                    }))
+        {
+            return Ok(None);
         }
         Ok(Some(request))
     }

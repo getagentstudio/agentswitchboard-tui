@@ -47,7 +47,7 @@ impl<S: crate::ports::task_spawner::TaskSpawner> LinkSessionSource<S> {
         connection: Option<ConnectionNumber>,
     ) -> Self {
         let owner = LinkCommandOwner::new(self.commands.clone(), clock, connection)
-            .with_structured_staging(self.version.0 == 2)
+            .with_structured_staging(self.version.0 >= 2)
             .start(&self.spawner);
         // Set once: a source given a second clock keeps its first owner.
         let _ = self.driving.set(owner);

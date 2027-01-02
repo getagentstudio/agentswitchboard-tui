@@ -102,25 +102,21 @@ pub(crate) async fn open_machine_link(
     directory: QuichePeerDirectoryAdapter,
     clock: Arc<dyn LinkClock>,
 ) -> Result<OpenedMachineLink, MachineLinkRefusal> {
-    let result = open_version(
-        machine_id,
-        ticket.clone(),
-        directory.clone(),
-        clock.clone(),
-        agentstudio_link_wire::CURRENT_WIRE_VERSION,
-    )
-    .await;
-    if matches!(result, Err(MachineLinkRefusal::Legacy)) {
-        return open_version(
+    let mut version = agentstudio_link_wire::CURRENT_WIRE_VERSION;
+    loop {
+        match open_version(
             machine_id,
-            ticket,
-            directory,
-            clock,
-            agentstudio_link_wire::WireVersion(1),
+            ticket.clone(),
+            directory.clone(),
+            clock.clone(),
+            version,
         )
-        .await;
+        .await
+        {
+            Err(MachineLinkRefusal::Legacy) if version.0 > 1 => version.0 -= 1,
+            answer => return answer,
+        }
     }
-    result
 }
 async fn open_version(
     machine_id: MachineId,
@@ -334,8 +330,8 @@ async fn hand_on_outputs(
         let answer = match &output {
             GatewayOutput::ControlRefused(
                 agentstudio_link_wire::ControlRefusal::UnsupportedVersion {
-                    offered: 2,
-                    served: 1,
+                    offered: 2 | 3,
+                    served: 1 | 2,
                 },
             ) => Some(TicketAnswer::Legacy),
             GatewayOutput::WorkspaceTicketAccepted {

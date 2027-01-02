@@ -11,6 +11,13 @@ impl SessionProjection {
     ) -> Result<ObservationDelta, PublishError> {
         let mut ended_outcome = None;
         match event {
+            TranscriptEvent::AccountStateChanged { payload } => {
+                self.current_account_profile_id = payload.current_profile_id;
+                self.current_account_label = payload.current_label;
+                self.account_switch_state = payload.switch_state;
+                self.last_account_switch_outcome = payload.terminal_outcome;
+                return Ok(ObservationDelta::AccountStateChanged);
+            }
             TranscriptEvent::ApprovalsChanged => return Ok(ObservationDelta::ApprovalsChanged),
             TranscriptEvent::TurnBaseline { open_turn_id } => {
                 if self.running_turn_id == open_turn_id && self.unobserved_turn.is_none() {

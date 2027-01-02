@@ -287,7 +287,7 @@ async fn router_replacement_changes_version_without_replaying_any_call() {
         }
         requests.into_inner().unwrap()
     });
-    let args = json!({"readVersion":2});
+    let args = json!({"readVersion":3});
     let call = |tool| {
         let client = client.clone();
         let args = args.clone();
@@ -314,6 +314,10 @@ async fn router_replacement_changes_version_without_replaying_any_call() {
         call(RouterReadTool::Inspect).await.as_str(),
         r#"{"kind":"ok"}"#
     );
+    assert_eq!(
+        call(RouterReadTool::AccountOptions).await.as_str(),
+        r#"{"kind":"olderRouter"}"#
+    );
     let calls = server.await.unwrap();
     assert_eq!(calls[0]["method"], "tools/list");
     assert_eq!(calls[1]["params"]["arguments"]["readVersion"], 1);
@@ -324,3 +328,36 @@ async fn router_replacement_changes_version_without_replaying_any_call() {
 
 #[path = "router_admission_test.rs"]
 mod admission;
+
+#[tokio::test]
+async fn account_catalog_clamps_each_link_before_dispatch() {
+    let listing = r#"{"result":{"tools":[{"name":"session_capabilities"},{"name":"session_account_options"}]}}"#;
+    let (address, seen, _closed) =
+        stub_router(Full::new(Bytes::from(listing)).boxed(), "application/json").await;
+    let client = RouterHttpClient::new(address);
+    for link in [3, 2, 1, 3] {
+        let args = serde_json::json!({"readVersion":link});
+        for name in [
+            "session_read_follow",
+            "session_capabilities",
+            "session_account_options",
+            "session_account_switch",
+        ] {
+            let value = client
+                .prepare(name, &args, &credential(), &reader())
+                .await
+                .unwrap();
+            let minimum = match name {
+                "session_read_follow" => 1,
+                "session_capabilities" => 2,
+                _ => 3,
+            };
+            assert_eq!(
+                value,
+                (link >= minimum).then(|| args.clone()),
+                "{name} on {link}"
+            );
+        }
+    }
+    assert_eq!(seen.await.unwrap().body["method"], "tools/list");
+}

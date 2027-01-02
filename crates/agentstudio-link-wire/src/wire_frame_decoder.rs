@@ -338,19 +338,17 @@ pub fn decode_link_body(body: &[u8]) -> Result<LinkFrame, FramingError> {
     let connection = ConnectionNumber(envelope.u64()?);
     let tag = envelope.u8()?;
     let message = decode_message(tag, &mut envelope, router_bytes)?;
-    if matches!(message, LinkMessage::StartOptions { .. }) && version.0 != 2 {
+    if matches!(message, LinkMessage::StartOptions { .. }) && !matches!(version.0, 2 | 3) {
         return Err(FramingError::MalformedEnvelope(
             "start options require wire two",
         ));
     }
-    if version.0 == 1 {
+    if version.0 < 3 {
         match &message {
-            LinkMessage::CommandCall(call)
-                if call.kind == crate::CommandCallKind::SettingsChange =>
-            {
+            LinkMessage::CommandCall(call) if version < call.kind.min_wire_version() => {
                 return Err(FramingError::MalformedEnvelope("unknown command kind"));
             }
-            LinkMessage::PageRequest(request) if request.query.requires_v2() => {
+            LinkMessage::PageRequest(request) if version < request.query.min_wire_version() => {
                 return Err(FramingError::MalformedEnvelope("unknown Router read tool"));
             }
             _ => {}

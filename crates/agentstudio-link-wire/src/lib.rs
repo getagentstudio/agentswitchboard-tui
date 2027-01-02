@@ -19,6 +19,7 @@ pub mod wire_limits;
 pub mod wire_messages;
 #[cfg(test)]
 mod wire_test_generators;
+mod wire_version;
 
 pub use command_messages::{
     CommandArguments, CommandCallKind, CommandKind, CommandPriority, CommandRefusalReason,

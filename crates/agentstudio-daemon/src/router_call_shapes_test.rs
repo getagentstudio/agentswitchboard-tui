@@ -134,6 +134,11 @@ fn an_authorized_ending_is_answered_and_a_garbled_reply_is_a_bad_frame() {
 fn client_reads_use_the_pinned_contract_and_only_session_reads_have_an_address() {
     for (tool, name, args) in [
         (
+            RouterReadTool::AccountOptions,
+            "session_account_options",
+            serde_json::json!({}),
+        ),
+        (
             RouterReadTool::Capabilities,
             "session_capabilities",
             serde_json::json!({}),
@@ -151,7 +156,7 @@ fn client_reads_use_the_pinned_contract_and_only_session_reads_have_an_address()
     ] {
         let body =
             router_request(tool, &arguments(&args.to_string()), MACHINE, &session()).unwrap();
-        assert_eq!(body["readVersion"], 2);
+        assert_eq!(body["readVersion"], 3);
         assert_eq!(http_tool(tool).name(), name);
         assert_eq!(
             body.get("address").is_some(),

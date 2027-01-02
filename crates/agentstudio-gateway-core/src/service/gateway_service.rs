@@ -322,6 +322,8 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
                 answer_search(raw_arguments.get(), scope, pages, context, cancellation).await
             }
             tool @ ("session_capabilities"
+            | "session_account_options"
+            | "session_account_switch"
             | "session_start_options"
             | "session_side_question"
             | "session_side_question_cancel"

@@ -141,6 +141,14 @@ pub fn bind(
                     screen.empty_home_catalogs = transport.empty_home_catalogs();
                 }
                 if let Some(active) = screen.active.as_mut() {
+                    let id = &active.target.session_id;
+                    use agentstudio_gateway_contract::session_commands_ext_wire::SessionAccountSwitchState as View;
+                    screen.account = transport.current_account_label(id).map(|label|(crate::account_switch_dialog::safe_label(&label),transport.account_switch_supported(id)));
+                    screen.account_progress = match transport.account_switch_state(id) {
+                        View::Idle=>None,
+                        View::RollbackPending{..}=>Some(("Account rollback pending · Run /account to retry".into(),true)),
+                        View::Switching{phase,..}=>Some((format!("Switching account ({})…", agstui_projection::router_reason_words::account_phase(phase)),false)),
+                    };
                     screen.send_block = transport.send_block(&active.target.session_id);
                     active.catalog_notice = transport.catalog_notice();
                     active.approvals_slow = transport.approvals_slow();

@@ -47,6 +47,8 @@ fn every_client_tool_exports_its_request_and_routed_reply() {
     for request in live["oneOf"].as_array().unwrap() {
         let tool = request["properties"]["tool"]["const"].as_str().unwrap();
         let (key, payload) = match tool {
+            "session_account_options" => (tool, "SessionAccountOptions"),
+            "session_account_switch" => (tool, "SessionAccountSwitchOutcome"),
             "session_capabilities" => ("session_capabilities_reply", "SessionCapabilities"),
             "session_start_options" => (tool, "StartOptions"),
             "session_files_find" => (tool, "FileResults"),

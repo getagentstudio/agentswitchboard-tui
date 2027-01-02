@@ -7,6 +7,9 @@ use crate::{
     pending_page::{PendingLive, PendingPage, PendingRead},
     retained_window::{LiveChange, RetainedWindow},
 };
+use agentstudio_gateway_contract::session_commands_ext_wire::{
+    SessionAccountSwitchOutcome, SessionAccountSwitchState,
+};
 use agentstudio_gateway_contract::{
     observation_records::{
         Cursor, EndReason, QueuePauseReason, SessionObservation, TranscriptEvent, TurnActivity,
@@ -36,6 +39,10 @@ pub struct SessionProjection {
     parts: LiveParts,
     cursor: Option<Cursor>,
     title: Option<String>,
+    pub current_account_profile_id: Option<String>,
+    pub current_account_label: Option<String>,
+    pub account_switch_state: SessionAccountSwitchState,
+    pub last_account_switch_outcome: Option<SessionAccountSwitchOutcome>,
     pub unreadable_waiting: Option<std::num::NonZeroU32>,
     waiting_prompts: Vec<WaitingPromptSummary>,
     queue_paused: Option<QueuePauseReason>,
@@ -71,6 +78,10 @@ impl SessionProjection {
             parts: LiveParts::default(),
             cursor: None,
             title: None,
+            current_account_profile_id: None,
+            current_account_label: None,
+            account_switch_state: SessionAccountSwitchState::Idle,
+            last_account_switch_outcome: None,
             unreadable_waiting: None,
             waiting_prompts: Vec::new(),
             queue_paused: None,

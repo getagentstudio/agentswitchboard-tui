@@ -570,3 +570,6 @@ async fn start_scope_is_checked_before_the_central_call() {
 
 #[path = "client_admission_test.rs"]
 mod client_admission;
+
+#[path = "account_routes_test.rs"]
+mod account_routes;

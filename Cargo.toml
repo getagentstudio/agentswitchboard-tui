@@ -129,3 +129,14 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 hegel = { package = "hegeltest", version = "=0.54.3", features = ["static-engine"] }
 turmoil = "=0.7.2"
 agentstudio-test-support = { path = "crates/agentstudio-test-support" }
+
+[patch."https://github.com/agentswitchboard/agent-collaboration"]
+collaboration-protocol = { path = "../codex-router.feat-manual-account-switch/crates/collaboration-protocol" }
+switchboard-session-calls = { path = "../codex-router.feat-manual-account-switch/crates/switchboard-session-calls" }
+switchboard-session-payloads = { path = "../codex-router.feat-manual-account-switch/crates/switchboard-session-payloads" }
+workspace-ids = { path = "../codex-router.feat-manual-account-switch/crates/workspace-ids" }
+workspace-capability-ticket = { path = "../codex-router.feat-manual-account-switch/crates/workspace-capability-ticket" }
+central-link-protocol = { path = "../codex-router.feat-manual-account-switch/crates/central-link-protocol" }
+approval-request-protocol = { path = "../codex-router.feat-manual-account-switch/crates/approval-request-protocol" }
+fleet-rpc = { path = "../codex-router.feat-manual-account-switch/crates/fleet-rpc" }
+fleet-identity-protocol = { path = "../codex-router.feat-manual-account-switch/crates/fleet-identity-protocol" }

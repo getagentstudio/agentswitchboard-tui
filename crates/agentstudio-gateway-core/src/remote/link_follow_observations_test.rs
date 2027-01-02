@@ -517,3 +517,17 @@ fn a_follow_baseline_reports_open_and_idle_even_without_items() {
         );
     }
 }
+
+#[test]
+fn account_state_is_a_saved_signal_with_the_original_label() {
+    let event = frame(
+        r#"{"kind":"event","record":{"payload":{"kind":"accountStateChanged","payload":{"currentProfileId":"green","currentLabel":"Demo green","switchState":{"kind":"idle"}}}}}"#,
+    );
+    let Some(SavedEvent::Signal(TranscriptEvent::AccountStateChanged { payload })) =
+        saved_event(&event)
+    else {
+        panic!("missing account signal")
+    };
+    assert_eq!(payload.current_label.as_deref(), Some("Demo green"));
+    assert_eq!(payload.current_profile_id.as_deref(), Some("green"));
+}

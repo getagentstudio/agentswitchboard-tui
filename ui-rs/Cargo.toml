@@ -93,3 +93,9 @@ debug-assertions = false
 
 [profile.dev.package.idna_adapter]
 debug-assertions = false
+
+[patch."https://github.com/agentswitchboard/agent-collaboration"]
+switchboard-session-calls = { path = "../../codex-router.feat-manual-account-switch/crates/switchboard-session-calls" }
+switchboard-session-payloads = { path = "../../codex-router.feat-manual-account-switch/crates/switchboard-session-payloads" }
+workspace-ids = { path = "../../codex-router.feat-manual-account-switch/crates/workspace-ids" }
+workspace-capability-ticket = { path = "../../codex-router.feat-manual-account-switch/crates/workspace-capability-ticket" }

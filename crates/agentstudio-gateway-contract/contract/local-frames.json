@@ -129,6 +129,12 @@
     "search_reply": {
       "$ref": "#/$defs/SearchReply"
     },
+    "session_account_options": {
+      "$ref": "#/$defs/Routed2"
+    },
+    "session_account_switch": {
+      "$ref": "#/$defs/Routed3"
+    },
     "session_approvals_arguments": {
       "$ref": "#/$defs/SessionApprovalsArguments"
     },
@@ -136,10 +142,10 @@
       "$ref": "#/$defs/SessionApprovalsReply"
     },
     "session_attachment_finalize": {
-      "$ref": "#/$defs/Routed10"
+      "$ref": "#/$defs/Routed12"
     },
     "session_attachment_stage": {
-      "$ref": "#/$defs/Routed9"
+      "$ref": "#/$defs/Routed11"
     },
     "session_body_range_arguments": {
       "$ref": "#/$defs/SessionBodyRangeArguments"
@@ -166,7 +172,7 @@
       "$ref": "#/$defs/SessionCreateReply"
     },
     "session_files_find": {
-      "$ref": "#/$defs/Routed7"
+      "$ref": "#/$defs/Routed9"
     },
     "session_focus_arguments": {
       "$ref": "#/$defs/SessionFocusArguments"
@@ -181,28 +187,28 @@
       "$ref": "#/$defs/SessionListReply"
     },
     "session_settings_change": {
-      "$ref": "#/$defs/Routed8"
+      "$ref": "#/$defs/Routed10"
     },
     "session_side_dispose": {
-      "$ref": "#/$defs/Routed5"
+      "$ref": "#/$defs/Routed7"
     },
     "session_side_fork": {
-      "$ref": "#/$defs/Routed3"
+      "$ref": "#/$defs/Routed5"
     },
     "session_side_keep": {
-      "$ref": "#/$defs/Routed4"
+      "$ref": "#/$defs/Routed6"
     },
     "session_side_question": {
-      "$ref": "#/$defs/Routed2"
+      "$ref": "#/$defs/Routed4"
     },
     "session_side_question_cancel": {
-      "$ref": "#/$defs/Routed2"
+      "$ref": "#/$defs/Routed4"
     },
     "session_side_question_status": {
-      "$ref": "#/$defs/Routed2"
+      "$ref": "#/$defs/Routed4"
     },
     "session_start_options": {
-      "$ref": "#/$defs/Routed6"
+      "$ref": "#/$defs/Routed8"
     },
     "snapshot_end": {
       "$ref": "#/$defs/SnapshotEndFrame"
@@ -223,6 +229,8 @@
     "session_capabilities_arguments",
     "session_capabilities_reply",
     "client_tool",
+    "session_account_options",
+    "session_account_switch",
     "session_side_question",
     "session_side_question_cancel",
     "session_side_question_status",
@@ -279,6 +287,280 @@
     "approval_decide_reply"
   ],
   "$defs": {
+    "AccountEligibility": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "eligible"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "floorProtected"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "exhausted"
+            },
+            "resetAtMs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cooldown"
+            },
+            "untilMs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "disabled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "authRequired"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "AccountModelFamily": {
+      "type": "string",
+      "enum": [
+        "gemini",
+        "thirdParty",
+        "claude",
+        "openAi"
+      ]
+    },
+    "AccountStateChangedPayload": {
+      "type": "object",
+      "properties": {
+        "currentLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "currentProfileId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "switchState": {
+          "$ref": "#/$defs/SessionAccountSwitchState"
+        },
+        "terminalOutcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionAccountSwitchOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "switchState"
+      ]
+    },
+    "AccountSwitchPhase": {
+      "type": "string",
+      "enum": [
+        "pendingAtTurnEnd",
+        "rebindingAffinity",
+        "quiescingSource",
+        "preflightCollisionCheck",
+        "backingUp",
+        "moving",
+        "pinUpdating",
+        "openingTarget",
+        "quiescingTargetForRollback",
+        "rollingBack",
+        "rollbackPending"
+      ]
+    },
+    "AccountSwitchRefusalCode": {
+      "type": "string",
+      "enum": [
+        "alreadyOnProfile",
+        "profileNotEligible",
+        "profileNotFound",
+        "switchAlreadyInProgress",
+        "requestIdConflict",
+        "turnStalledUseCancelAndContinue",
+        "supersededByNewSwitch",
+        "interruptedByRestart",
+        "targetCollision",
+        "unknownChatArtifact",
+        "unsupportedMediaCasFiles",
+        "unsafeProfilePath",
+        "backupFailed",
+        "databaseCorrupt",
+        "affinityRebindFailed",
+        "pinConflict",
+        "rollbackPending",
+        "singleAccountHarnessUntilProxyV2",
+        "targetRequiredUntilProxyV2",
+        "unsupportedHarness",
+        "permissionDenied"
+      ]
+    },
+    "AccountSwitchTiming": {
+      "type": "string",
+      "enum": [
+        "atTurnEnd",
+        "cancelActiveTurnAndContinue"
+      ]
+    },
+    "AccountSwitchWarning": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "floorBasisPoints": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "belowWeeklyFloor"
+            },
+            "remainingBasisPoints": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "floorBasisPoints"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "quotaExhausted"
+            },
+            "resetAtMs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "accountInCooldown"
+            },
+            "untilMs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "quotaReadingStale"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
     "ActionAvailability": {
       "oneOf": [
         {
@@ -740,10 +1022,20 @@
         }
       ]
     },
+    "ClientReply10": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SettingsChange"
+        },
+        {
+          "$ref": "#/$defs/ClientEnding"
+        }
+      ]
+    },
     "ClientReply2": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SideQuestionReply"
+          "$ref": "#/$defs/SessionAccountOptions"
         },
         {
           "$ref": "#/$defs/ClientEnding"
@@ -753,7 +1045,7 @@
     "ClientReply3": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SideFork"
+          "$ref": "#/$defs/SessionAccountSwitchOutcome"
         },
         {
           "$ref": "#/$defs/ClientEnding"
@@ -763,7 +1055,7 @@
     "ClientReply4": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SideKeep"
+          "$ref": "#/$defs/SideQuestionReply"
         },
         {
           "$ref": "#/$defs/ClientEnding"
@@ -773,7 +1065,7 @@
     "ClientReply5": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SideDispose"
+          "$ref": "#/$defs/SideFork"
         },
         {
           "$ref": "#/$defs/ClientEnding"
@@ -783,7 +1075,7 @@
     "ClientReply6": {
       "anyOf": [
         {
-          "$ref": "#/$defs/StartOptions"
+          "$ref": "#/$defs/SideKeep"
         },
         {
           "$ref": "#/$defs/ClientEnding"
@@ -793,7 +1085,7 @@
     "ClientReply7": {
       "anyOf": [
         {
-          "$ref": "#/$defs/FileResults"
+          "$ref": "#/$defs/SideDispose"
         },
         {
           "$ref": "#/$defs/ClientEnding"
@@ -803,7 +1095,17 @@
     "ClientReply8": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SettingsChange"
+          "$ref": "#/$defs/StartOptions"
+        },
+        {
+          "$ref": "#/$defs/ClientEnding"
+        }
+      ]
+    },
+    "ClientReply9": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FileResults"
         },
         {
           "$ref": "#/$defs/ClientEnding"
@@ -821,6 +1123,72 @@
     "ClientTool": {
       "description": "Local routing is removed before the daemon supplies the Router address.",
       "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "arguments": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "$ref": "#/$defs/SessionRef"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target"
+              ]
+            },
+            "tool": {
+              "type": "string",
+              "const": "session_account_options"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "arguments"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "arguments": {
+              "type": "object",
+              "properties": {
+                "requestId": {
+                  "type": "string"
+                },
+                "target": {
+                  "$ref": "#/$defs/SessionRef"
+                },
+                "targetProfileId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timing": {
+                  "$ref": "#/$defs/AccountSwitchTiming"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target",
+                "requestId",
+                "timing"
+              ]
+            },
+            "tool": {
+              "type": "string",
+              "const": "session_account_switch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "arguments"
+          ]
+        },
         {
           "type": "object",
           "properties": {
@@ -5237,6 +5605,26 @@
           "$ref": "#/$defs/Compatibility"
         },
         {
+          "$ref": "#/$defs/ClientReply10"
+        }
+      ]
+    },
+    "Routed11": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Compatibility"
+        },
+        {
+          "$ref": "#/$defs/StageResponse"
+        }
+      ]
+    },
+    "Routed12": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Compatibility"
+        },
+        {
           "$ref": "#/$defs/CommandResponse"
         }
       ]
@@ -5317,7 +5705,7 @@
           "$ref": "#/$defs/Compatibility"
         },
         {
-          "$ref": "#/$defs/StageResponse"
+          "$ref": "#/$defs/ClientReply9"
         }
       ]
     },
@@ -5491,6 +5879,405 @@
       "pattern": "^[^\\u0000]+$",
       "x-maxUtf8Bytes": 4096
     },
+    "SessionAccountOption": {
+      "type": "object",
+      "properties": {
+        "eligibility": {
+          "$ref": "#/$defs/AccountEligibility"
+        },
+        "isCurrent": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "quotaSummary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionAccountQuotaSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "profileId",
+        "label",
+        "isCurrent",
+        "eligibility"
+      ]
+    },
+    "SessionAccountOptions": {
+      "type": "object",
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionAccountOption"
+          }
+        },
+        "canSwitchInPlace": {
+          "type": "boolean"
+        },
+        "currentLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "currentProfileId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requiresSingleChatMove": {
+          "type": "boolean"
+        },
+        "routingMode": {
+          "$ref": "#/$defs/SessionAccountRoutingMode"
+        },
+        "supportedTimings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AccountSwitchTiming"
+          }
+        },
+        "switchState": {
+          "$ref": "#/$defs/SessionAccountSwitchState"
+        },
+        "turnActive": {
+          "type": "boolean"
+        },
+        "turnStalledOnQuota": {
+          "type": "boolean"
+        },
+        "unavailableReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountSwitchRefusalCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "routingMode",
+        "turnActive",
+        "turnStalledOnQuota",
+        "switchState",
+        "accounts",
+        "canSwitchInPlace",
+        "requiresSingleChatMove",
+        "supportedTimings"
+      ]
+    },
+    "SessionAccountQuotaSummary": {
+      "type": "object",
+      "properties": {
+        "floorBasisPoints": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "modelFamily": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountModelFamily"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "remainingBasisPoints": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "resetAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "windowLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stale"
+      ]
+    },
+    "SessionAccountRoutingMode": {
+      "type": "string",
+      "enum": [
+        "antigravityIsolated",
+        "proxyV1Affinity",
+        "singleAccountDirect"
+      ]
+    },
+    "SessionAccountSwitchOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "fromProfileId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "switched"
+            },
+            "switchId": {
+              "type": "string"
+            },
+            "toLabel": {
+              "type": "string"
+            },
+            "toProfileId": {
+              "type": "string"
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AccountSwitchWarning"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "switchId",
+            "toProfileId",
+            "toLabel",
+            "warnings"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "accepted"
+            },
+            "phase": {
+              "$ref": "#/$defs/AccountSwitchPhase"
+            },
+            "switchId": {
+              "type": "string"
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AccountSwitchWarning"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "switchId",
+            "phase",
+            "warnings"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "waitingForLock"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "switchId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "switchId",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rolledBack"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "restoredProfileId": {
+              "type": "string"
+            },
+            "switchId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "switchId",
+            "restoredProfileId",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rollbackPending"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "switchId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "switchId",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/AccountSwitchRefusalCode"
+            },
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "code"
+          ]
+        }
+      ]
+    },
+    "SessionAccountSwitchState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "idle"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "switching"
+            },
+            "phase": {
+              "$ref": "#/$defs/AccountSwitchPhase"
+            },
+            "switchId": {
+              "type": "string"
+            },
+            "targetProfileId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "switchId",
+            "targetProfileId",
+            "phase"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fromProfileId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "rollbackPending"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "switchId": {
+              "type": "string"
+            },
+            "toProfileId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "switchId",
+            "requestId",
+            "fromProfileId",
+            "toProfileId",
+            "reason"
+          ]
+        }
+      ]
+    },
     "SessionActions": {
       "type": "object",
       "properties": {
@@ -5611,6 +6398,12 @@
     "SessionCapabilities": {
       "type": "object",
       "properties": {
+        "accountSwitchSupported": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "agentProgram": {
           "$ref": "#/$defs/AgentProgram"
         },
@@ -5634,6 +6427,12 @@
         },
         "current": {
           "$ref": "#/$defs/SessionChoices"
+        },
+        "currentAccountLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "models": {
           "type": "array",
@@ -6916,6 +7715,23 @@
           "additionalProperties": false,
           "required": [
             "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "accountStateChanged"
+            },
+            "payload": {
+              "$ref": "#/$defs/AccountStateChangedPayload"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "payload"
           ]
         },
         {

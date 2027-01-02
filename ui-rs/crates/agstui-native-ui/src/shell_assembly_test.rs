@@ -223,6 +223,7 @@ type ReplyGate = (
 
 #[derive(Default, Debug)]
 struct TabCalls {
+    accounts: bool,
     renewal: renewal_shell::Script,
     archived_first: bool,
     refuse_archived_pages: bool,
@@ -275,14 +276,10 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
         return tab_json(rpc, reply);
     }
     let result = match name {
-        "session_capabilities" => json!({
-            "agentProgram":"codex", "state":"loaded","current":{},
-            "models":[], "modes":[], "skills":[{"name":"echo-tag","description":"Repeat a tag"},{"name":"compact","description":"Compact"}],
-            "commands":[{"name":"diff","description":"Compare drafts"},{"name":"auto-mode-setup","description":"Use echo"},{"name":"compact","description":"Compact"}],
-            "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
-            "can":{"changeSettings":{"no":"noCatalogue"},"attach":{"no":"agentCannot"},
-                   "findFiles":{"no":"agentCannot"},"fork":{"yes":true},"compact":{"yes":true}}
-        }),
+        "session_capabilities" => dialog_input::account_shell::capabilities(calls.accounts),
+        "session_account_options" | "session_account_switch" if calls.accounts => {
+            dialog_input::account_shell::answer(calls, name, args)
+        }
         "session_activity" => {
             if args["targets"][0]["sessionId"] == SECOND {
                 return tab_json(

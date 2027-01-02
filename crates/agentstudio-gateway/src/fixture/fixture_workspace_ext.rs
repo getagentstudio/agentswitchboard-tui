@@ -43,6 +43,7 @@ impl CreatedSession {
 
 #[derive(Clone)]
 pub struct FixtureWorkspaceExt {
+    accounts: Arc<Mutex<BTreeMap<String, fixture_account_switch::Accounts>>>,
     sides: Arc<Mutex<fixture_sides::SideSessions>>,
     source: Arc<FixtureSessionSource>,
     clock: std::sync::Arc<dyn agentstudio_link_core::LinkClock>,
@@ -68,6 +69,7 @@ impl FixtureWorkspaceExt {
             uploads: Arc::default(),
             sides: Arc::default(),
             creates: Arc::default(),
+            accounts: Arc::default(),
         })
     }
 
@@ -194,7 +196,10 @@ impl FixtureWorkspaceExt {
                     .or_else(|| claude.then(|| "default".into())),
             });
         let supported = client::ActionAvailability::Yes(client::Confirmed);
+        let account = self.fixture_options(target)?;
         Ok(SessionCapabilities {
+            current_account_label: account.as_ref().and_then(|o| o.current_label.clone()),
+            account_switch_supported: account.map(|o| o.can_switch_in_place),
             agent_program: match agent {
                 SessionAgentProgram::Claude => client::AgentProgram::Claude,
                 SessionAgentProgram::Cursor => client::AgentProgram::Cursor,
@@ -287,6 +292,18 @@ impl FixtureWorkspaceExt {
             | T::SessionSideFork { .. }
             | T::SessionSideKeep { .. }
             | T::SessionSideDispose { .. }) => return self.answer_side(side),
+            T::SessionAccountOptions { target } => match self.fixture_options(&target)? {
+                Some(options) => {
+                    serde_json::to_value(options).map_err(|_| SessionSourceError::Unavailable)?
+                }
+                None => json!({"kind":"olderRouter"}),
+            },
+            T::SessionAccountSwitch {
+                target,
+                request_id,
+                target_profile_id,
+                timing,
+            } => self.fixture_switch(&target, request_id, target_profile_id, timing)?,
             T::SessionCapabilities { target } => {
                 let mut caps = self.catalog(&target)?;
                 match self.source.client_scenario {
@@ -465,6 +482,7 @@ impl FixtureWorkspaceExt {
         Ok(reply)
     }
 }
+mod fixture_account_switch;
 mod fixture_uploads;
 fn strings<const N: usize>(values: [&str; N]) -> Vec<String> {
     values.into_iter().map(str::to_owned).collect()

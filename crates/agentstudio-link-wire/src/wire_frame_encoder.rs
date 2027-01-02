@@ -61,6 +61,7 @@ pub(crate) fn router_tool_code(tool: RouterReadTool) -> u8 {
         RouterReadTool::Capabilities => 5,
         RouterReadTool::StartOptions => 6,
         RouterReadTool::FilesFind => 7,
+        RouterReadTool::AccountOptions => 8,
     }
 }
 
@@ -74,6 +75,7 @@ pub(crate) fn router_tool_from_code(code: u8) -> Option<RouterReadTool> {
         RouterReadTool::Capabilities,
         RouterReadTool::StartOptions,
         RouterReadTool::FilesFind,
+        RouterReadTool::AccountOptions,
     ]
     .into_iter()
     .find(|tool| router_tool_code(*tool) == code)

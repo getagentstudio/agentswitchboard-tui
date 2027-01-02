@@ -359,6 +359,7 @@ impl SwitchboardTransport {
                 delta,
                 ObservationDelta::RunningTurnChanged { .. }
                     | ObservationDelta::StreamEnded { .. }
+                    | ObservationDelta::AccountStateChanged
                     | ObservationDelta::TitleChanged
                     | ObservationDelta::QueueChanged
                     | ObservationDelta::NeedsFreshCut { .. }
@@ -378,7 +379,7 @@ impl SwitchboardTransport {
         }
         let item_applied = matches!(delta, ObservationDelta::ItemApplied { .. });
         match delta {
-            ObservationDelta::QueueChanged => {}
+            ObservationDelta::AccountStateChanged | ObservationDelta::QueueChanged => {}
             ObservationDelta::ApprovalsChanged => {
                 if live
                     && let Some(wake) = a.approval_wake.as_ref().and_then(std::sync::Weak::upgrade)

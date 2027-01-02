@@ -11,10 +11,10 @@ impl PageAsk {
             Self::Start(id, _) => *id,
         }
     }
-    pub(super) fn requires_v2(&self) -> bool {
+    pub(super) fn min_wire_version(&self) -> agentstudio_link_wire::WireVersion {
         match self {
-            Self::Session(r) => r.query.requires_v2(),
-            Self::Start(..) => true,
+            Self::Session(r) => r.query.min_wire_version(),
+            Self::Start(..) => agentstudio_link_wire::WireVersion(2),
         }
     }
 }

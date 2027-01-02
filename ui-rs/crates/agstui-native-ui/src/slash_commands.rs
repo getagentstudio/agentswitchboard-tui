@@ -58,6 +58,10 @@ pub(super) fn bind(
                     crate::prompt_reason::refuse(&ui, reason);
                     return;
                 }
+                if name == "account" && !crate::account_switch_dialog::available(&ui, &source) {
+                    crate::prompt_reason::refuse(&ui,"Account switching is unavailable for this chat or Router version.");
+                    return;
+                }
                 if name == "remove-attachments" {
                     remove_files(&ui, &text);
                     return;
