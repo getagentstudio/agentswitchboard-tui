@@ -1,5 +1,34 @@
 use super::*;
 
+pub(super) fn changed(view: View, terminal_outcome: Option<Outcome>) -> Event {
+    Event::FollowStateChanged(AccountStateChangedPayload {
+        current_profile_id: None,
+        current_label: None,
+        switch_state: view,
+        terminal_outcome,
+    })
+}
+pub(super) fn request(n: u64) -> String {
+    format!("01938a3e-7c2d-7a11-8b22-{:012x}", n & 0xffff_ffff_ffff)
+}
+pub(super) fn expect_submit(step: Step, id: &str, profile: &str, timing: Timing) -> State {
+    let expected = RetrySwitchRequest {
+        request_id: id.into(),
+        target_profile_id: profile.into(),
+        timing,
+    };
+    assert_eq!(step.0, State::Submitting { request: expected });
+    assert_eq!(
+        step.1,
+        vec![Effect::SubmitSwitch {
+            request_id: id.into(),
+            target_profile_id: profile.into(),
+            timing
+        }]
+    );
+    step.0
+}
+
 pub(super) fn stalled_pair(submitting: State, id: &str, profile: &str, follow_first: bool) {
     let refusal = Outcome::Refused {
         code: Code::TurnStalledUseCancelAndContinue,

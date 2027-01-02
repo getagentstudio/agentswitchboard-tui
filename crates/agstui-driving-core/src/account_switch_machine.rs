@@ -131,6 +131,9 @@ use AccountSwitchEffect as Effect;
 use AccountSwitchEvent as Event;
 use AccountSwitchUiState as State;
 #[cfg(test)]
+#[path = "account_order_test.rs"]
+mod account_order;
+#[cfg(test)]
 #[path = "account_switch_machine_test.rs"]
 mod tests;
 type Step = (State, Vec<Effect>);

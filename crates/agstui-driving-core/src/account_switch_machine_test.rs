@@ -5,34 +5,8 @@ use agentstudio_gateway_contract::session_commands_ext_wire::{
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::generators as gs;
 
-fn changed(view: View, terminal_outcome: Option<Outcome>) -> Event {
-    Event::FollowStateChanged(AccountStateChangedPayload {
-        current_profile_id: None,
-        current_label: None,
-        switch_state: view,
-        terminal_outcome,
-    })
-}
-fn request(n: u64) -> String {
-    format!("01938a3e-7c2d-7a11-8b22-{:012x}", n & 0xffff_ffff_ffff)
-}
-fn expect_submit(step: Step, id: &str, profile: &str, timing: Timing) -> State {
-    let expected = RetrySwitchRequest {
-        request_id: id.into(),
-        target_profile_id: profile.into(),
-        timing,
-    };
-    assert_eq!(step.0, State::Submitting { request: expected });
-    assert_eq!(
-        step.1,
-        vec![Effect::SubmitSwitch {
-            request_id: id.into(),
-            target_profile_id: profile.into(),
-            timing
-        }]
-    );
-    step.0
-}
+use super::account_order::{changed, expect_submit, request, stalled_pair, superseded};
+
 #[test]
 fn account_switch_retries_preserve_the_intent_across_follow_races() {
     let mut reach = ReachTracker::new(&[
@@ -573,7 +547,3 @@ fn account_switch_selection_obeys_warnings_and_exclusions() {
     println!("{reach:?}");
     reach.assert_all_reached();
 }
-
-#[path = "account_order_test.rs"]
-mod account_order;
-use account_order::{stalled_pair, superseded};
