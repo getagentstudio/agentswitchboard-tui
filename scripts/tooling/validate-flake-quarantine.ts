@@ -1,3 +1,4 @@
+/* oxlint-disable no-restricted-properties -- T-0368 */
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 

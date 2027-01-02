@@ -21,6 +21,7 @@ fn main() -> ExitCode {
     }
     ExitCode::SUCCESS
 }
+#[expect(clippy::disallowed_methods, reason = "T-0368")]
 fn launch() -> Result<(), String> {
     let zero = process::Rlimit {
         current: Some(0),
@@ -52,11 +53,9 @@ fn launch() -> Result<(), String> {
     Ok(())
 }
 fn parse_args(input: impl Iterator<Item = OsString>) -> Result<Vec<OsString>, String> {
-    forwarded_args(input).map_err(|reason| format!("{reason}\n{USAGE}"))
+    forward_args(input).map_err(|reason| format!("{reason}\n{USAGE}"))
 }
-fn forwarded_args(
-    mut input: impl Iterator<Item = OsString>,
-) -> Result<Vec<OsString>, &'static str> {
+fn forward_args(mut input: impl Iterator<Item = OsString>) -> Result<Vec<OsString>, &'static str> {
     let mut args: Vec<OsString> = Vec::new();
     let info = ["-h", "-V", "--help", "--version"];
     while let Some(flag) = input.next() {

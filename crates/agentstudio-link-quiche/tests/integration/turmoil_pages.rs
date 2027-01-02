@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! V6 for pages: a version the daemon does not serve, named endings, cuts,
 //! an unreachable or silent daemon, and cancels and switches delayed behind
 //! other data each end as the rules say, and no page is lost or shown twice.

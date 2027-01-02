@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! A UDP relay on loopback between the gateway and the daemon: it can slow
 //! the path (a rate and a one-way delay per direction, the "phone" path of
 //! V8: 256 KiB/s and 150 ms round trip) and black it out (V13's fence case).

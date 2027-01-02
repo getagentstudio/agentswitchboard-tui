@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! The bridge's follow places: which page reads set where a follow starts,
 //! and that a closed connection lets go of its places.
 

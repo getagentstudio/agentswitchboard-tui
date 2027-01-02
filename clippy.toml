@@ -5,3 +5,22 @@ allow-unwrap-in-tests = true
 
 # Keep the lint baseline at Clippy's default 16 KiB future threshold.
 future-size-threshold = 16384
+
+# T-0368: read and advance time through the injected clock.
+disallowed-methods = [
+    "std::time::Instant::now",
+    "std::time::Instant::elapsed",
+    "std::time::SystemTime::now",
+    "std::time::SystemTime::elapsed",
+    "std::thread::sleep",
+    "std::thread::park_timeout",
+    # The portable iOS core builds Tokio without its time feature.
+    { path = "tokio::time::Instant::now", allow-invalid = true },
+    { path = "tokio::time::Instant::elapsed", allow-invalid = true },
+    { path = "tokio::time::sleep", allow-invalid = true },
+    { path = "tokio::time::sleep_until", allow-invalid = true },
+    { path = "tokio::time::interval", allow-invalid = true },
+    { path = "tokio::time::interval_at", allow-invalid = true },
+    { path = "tokio::time::timeout", allow-invalid = true },
+    { path = "tokio::time::timeout_at", allow-invalid = true },
+]

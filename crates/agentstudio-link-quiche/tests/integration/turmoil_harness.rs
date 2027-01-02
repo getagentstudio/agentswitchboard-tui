@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! The V6 harness: the real `GatewayLink` and `DaemonLink` run against
 //! each other on a Turmoil simulated network. Only the transport
 //! (`MuxTransport`), the Router (a scripted source) and the plugin's witness

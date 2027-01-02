@@ -1,3 +1,4 @@
+/* oxlint-disable no-restricted-properties -- T-0368 */
 // Run one scenario on its own rig: private gateway, socket, home and evidence directory.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";

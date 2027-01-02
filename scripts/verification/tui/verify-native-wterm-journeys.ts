@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+/* oxlint-disable no-restricted-properties -- T-0368 */
 // Run the signed native UI through a fixture relay on one real PTY. All observations
 // come from current terminal cells, the private gateway log or the tracked processes.
 import { shownForDecision } from "./approval-dialog-rows.ts";

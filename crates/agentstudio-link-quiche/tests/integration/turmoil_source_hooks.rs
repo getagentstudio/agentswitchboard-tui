@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! The daemon's source hooks for a source that answers later (the Router
 //! bridge, M10), on the real gateway and daemon links over the simulated
 //! network: an answer written once on the stream still waiting for it, never

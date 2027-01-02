@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "lint": "oxlint --deny-warnings .",
+    "lint": "oxlint --deny-warnings --report-unused-disable-directives-severity=error .",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "test": "node --test \"src/**/*.test.ts\""

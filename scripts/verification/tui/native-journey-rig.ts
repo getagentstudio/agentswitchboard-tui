@@ -1,3 +1,4 @@
+/* oxlint-disable no-restricted-properties -- T-0368 */
 // One private fixture gateway with one or more signed native UI processes in front of it.
 // Each scenario owns its gateway, socket, home and evidence directory, so scenarios can run
 // side by side. Observations come from terminal cells, the gateway log or gateway_stats.

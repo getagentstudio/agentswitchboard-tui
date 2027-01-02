@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 use agentstudio_gateway_core::ports::{
     id_issuer::CorrelationIdIssuer,
     task_spawner::{SpawnedTask, TaskSpawner},

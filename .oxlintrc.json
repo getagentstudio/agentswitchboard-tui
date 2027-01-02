@@ -1,0 +1,23 @@
+{
+  "rules": {
+    "no-restricted-properties": [
+      "error",
+      { "object": "Date", "property": "now" },
+      { "object": "performance", "property": "now" },
+      { "object": "process", "property": "hrtime" },
+      { "object": "globalThis", "property": "setTimeout" },
+      { "object": "globalThis", "property": "setInterval" },
+      { "object": "window", "property": "setTimeout" },
+      { "object": "window", "property": "setInterval" }
+    ],
+    "no-restricted-globals": ["error", "setTimeout", "setInterval"],
+    "no-restricted-imports": [
+      "error",
+      "timers",
+      "timers/promises",
+      "node:timers",
+      "node:timers/promises"
+    ],
+    "max-lines": ["error", { "max": 1000 }]
+  }
+}

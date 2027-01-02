@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! V8: on real sockets a stalled or abandoned page never blocks control or
 //! live text; exact sizes and clean endings hold.
 

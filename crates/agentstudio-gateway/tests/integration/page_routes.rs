@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! The one page route and the one search route over the real Unix socket (`M14`, `R16`, `R30`,
 //! `R34`-`R37`), through the public `GatewayServer`.
 

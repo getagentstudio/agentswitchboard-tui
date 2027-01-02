@@ -1,3 +1,4 @@
+/* oxlint-disable no-restricted-properties -- T-0368 */
 // The far end of the two-Mac chain: the signed daemon and its scripted Router, run by
 // `signed_two_mac_far_side` on this Mac or over ssh. Its stdout is a private control pipe that
 // carries short-lived tickets, so its lines are parsed in memory and never written anywhere.

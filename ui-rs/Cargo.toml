@@ -11,8 +11,9 @@ publish = false
 unsafe_code = "forbid"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(capture_keylogs)'] }
 
-# Same 34 deny rules as codex-router's workspace; see AGENTS.md "Standards".
+# Keep these rules in sync with the root workspace.
 [workspace.lints.clippy]
+disallowed_methods = "deny"
 wildcard_imports = "deny"
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"

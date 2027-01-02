@@ -1,3 +1,4 @@
+/* oxlint-disable no-restricted-properties -- T-0368 */
 import { appendFileSync } from "node:fs";
 
 import {

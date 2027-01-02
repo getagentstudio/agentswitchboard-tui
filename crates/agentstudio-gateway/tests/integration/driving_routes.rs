@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! The driving tools over the real Unix socket (M4, gw/DEL-05: R42–R44, R49, R50, A17), through
 //! the public `GatewayServer`, over the fixture source and over the link source with a scripted
 //! daemon. The scripted daemon reads what the gateway puts on the link and answers as the

@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 use agentstudio_gateway::{
     fixture::fixture_session_source::{FixtureSessionSource, fixture_target},
     unix_http::unix_gateway_server::GatewayServer,

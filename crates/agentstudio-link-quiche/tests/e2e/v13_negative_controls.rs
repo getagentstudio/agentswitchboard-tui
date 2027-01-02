@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "T-0368")]
 //! V13: the same real-socket pair with deliberate wrong builds, each failing
 //! its owning oracle while the product build passes the same run.
 
