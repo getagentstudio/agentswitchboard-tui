@@ -11,6 +11,9 @@ use agentstudio_link_wire::{
     StagePieceBytes, WireVersion, wire_limits::STAGE_PIECE_MAX_BYTES,
 };
 use serde_json::{Value, json};
+use switchboard_session_calls::session_account::{
+    SessionAccountOptionsResponse, SessionAccountSwitchResponse,
+};
 use switchboard_session_calls::{CommandResponse, StageResponse, session_client as client};
 
 fn checked<T: serde::de::DeserializeOwned + serde::Serialize>(
@@ -30,7 +33,7 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
     ) -> agentstudio_gateway_contract::session_activity::Activity {
         use agentstudio_gateway_contract::session_activity::Activity;
         use agentstudio_link_wire::{RouterCallArguments, RouterReadTool};
-        if self.version.0 != 2 {
+        if self.version.0 < 2 {
             return Activity::Unknown;
         }
         let Some(session) = self.addresses.link_session(&target) else {
@@ -94,7 +97,15 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
         tool: Tool,
         cancel: CancellationToken,
     ) -> Result<Value, SessionSourceError> {
-        if self.version.0 != 2 {
+        if self.version.0 < 2 {
+            return Ok(json!({"kind":"olderRouter"}));
+        }
+        if self.version.0 < 3
+            && matches!(
+                tool,
+                Tool::SessionAccountOptions { .. } | Tool::SessionAccountSwitch { .. }
+            )
+        {
             return Ok(json!({"kind":"olderRouter"}));
         }
         if let Tool::SessionStartOptions { workspace_id, .. } = &tool {
@@ -116,6 +127,25 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
             | Tool::SessionSideFork { .. }
             | Tool::SessionSideKeep { .. }
             | Tool::SessionSideDispose { .. } => return Ok(json!({"kind":"olderRouter"})),
+            Tool::SessionAccountOptions { .. } => {
+                return self
+                    .client_read::<SessionAccountOptionsResponse>(
+                        Some(session),
+                        Read::AccountOptions,
+                        json!({}),
+                        &cancel,
+                    )
+                    .await;
+            }
+            Tool::SessionAccountSwitch {
+                request_id,
+                target_profile_id,
+                timing,
+                ..
+            } => (
+                Kind::AccountSwitch,
+                json!({"requestId": request_id, "targetProfileId": target_profile_id, "timing": timing}),
+            ),
             Tool::SessionCapabilities { .. } => {
                 return self
                     .client_read::<client::CapabilitiesResponse>(
@@ -193,6 +223,7 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
             .direct(session, DirectCall::Call(kind, args), &cancel)
             .await?;
         match kind {
+            Kind::AccountSwitch => checked::<SessionAccountSwitchResponse>(&bytes),
             Kind::SettingsChange => checked::<client::SettingsChangeResponse>(&bytes),
             Kind::StageFinalize => checked::<CommandResponse>(&bytes),
             Kind::StageBegin | Kind::StageCancel => checked::<StageResponse>(&bytes),

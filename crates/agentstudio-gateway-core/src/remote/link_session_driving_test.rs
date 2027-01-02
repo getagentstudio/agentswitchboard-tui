@@ -207,3 +207,33 @@ async fn legacy_link_never_queues_a_client_tool() {
         assert!(commands.try_recv().is_err());
     }
 }
+
+#[tokio::test]
+async fn account_calls_do_not_cross_either_legacy_link() {
+    use crate::session::session_source::SessionSource;
+    use agentstudio_gateway_contract::session_commands_ext_wire::{
+        AccountSwitchTiming, ClientTool,
+    };
+    for version in [1, 2] {
+        let (source, _, mut commands) = connected_source();
+        let source = source.with_wire_version(agentstudio_link_wire::WireVersion(version));
+        for tool in [
+            ClientTool::SessionAccountOptions { target: target() },
+            ClientTool::SessionAccountSwitch {
+                target: target(),
+                request_id: REQUEST_ID.into(),
+                target_profile_id: Some("green".into()),
+                timing: AccountSwitchTiming::AtTurnEnd,
+            },
+        ] {
+            assert_eq!(
+                source
+                    .client_tool(tool, tokio_util::sync::CancellationToken::new())
+                    .await
+                    .unwrap(),
+                json!({"kind":"olderRouter"})
+            );
+            assert!(commands.try_recv().is_err());
+        }
+    }
+}

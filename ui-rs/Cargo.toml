@@ -49,8 +49,8 @@ unreachable = "deny"
 unwrap_used = "deny"
 
 [workspace.dependencies]
-state-machine-core = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "beec085d414b98cf5d156a2556fa050b6e56962c" }
-switchboard-session-payloads = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "beec085d414b98cf5d156a2556fa050b6e56962c" }
+state-machine-core = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "4b704182a7d0a4e60d31bebb29ebb04e97233326" }
+switchboard-session-payloads = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "4b704182a7d0a4e60d31bebb29ebb04e97233326" }
 base64 = "0.23"
 # Cargo 1.98 caches the enclosing root when resolving path dependencies.
 # Sort the vendored API before agentstudio-* so cli-rs inherits its own workspace.

@@ -432,3 +432,40 @@ fn inline_questions_poll_cancel_and_never_add_a_session() {
     }
     assert_eq!(ext.list_sessions(None), before);
 }
+
+#[test]
+fn fixture_account_recovery_reuses_the_pending_id_and_replays_the_receipt() {
+    use agentstudio_gateway_contract::session_commands_ext_wire::AccountSwitchTiming;
+    let mut source = FixtureSessionSource::default();
+    source.client_scenario = ClientScenario::AccountRollback;
+    let ext =
+        FixtureWorkspaceExt::new(Arc::new(source), Arc::new(TrackedClock::default())).unwrap();
+    let options = || {
+        ext.answer_client(ClientTool::SessionAccountOptions {
+            target: fixture_target(),
+        })
+        .unwrap()
+    };
+    let snapshot = options();
+    let pending = &snapshot["switchState"];
+    assert_eq!(pending["kind"], "rollbackPending");
+    let retry = |request_id: &str| {
+        ext.answer_client(ClientTool::SessionAccountSwitch {
+            target: fixture_target(),
+            request_id: request_id.to_owned(),
+            target_profile_id: Some("restore".into()),
+            timing: AccountSwitchTiming::AtTurnEnd,
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        retry("01938a3e-7c2d-7a11-8b22-334455667711")["code"],
+        "rollbackPending"
+    );
+    assert_eq!(&options()["switchState"], pending);
+    let id = pending["requestId"].as_str().unwrap();
+    let answer = retry(id);
+    assert_eq!(answer["kind"], "rolledBack");
+    assert_eq!(retry(id), answer);
+    assert_eq!(options()["switchState"]["kind"], "idle");
+}

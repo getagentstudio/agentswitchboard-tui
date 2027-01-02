@@ -167,6 +167,7 @@ pub fn command(reason: CommandRefusalCode) -> &'static str {
 }
 pub fn waiting(reason: WaitingReason) -> &'static str {
     match reason {
+        WaitingReason::AccountSwitching => "waiting for the account switch to finish",
         WaitingReason::TurnRunning => "after this turn",
         WaitingReason::StopSettling => "the stop isn't finished yet",
         WaitingReason::RecordingBehind => "the Mac is behind with saving",
@@ -414,3 +415,57 @@ pub fn not_taken(
 #[cfg(test)]
 #[path = "router_reason_words_test.rs"]
 mod tests;
+
+use agentstudio_gateway_contract::session_commands_ext_wire::{
+    AccountSwitchPhase as Phase, AccountSwitchRefusalCode as Code, AccountSwitchWarning as Warning,
+};
+pub fn account_phase(phase: Phase) -> &'static str {
+    match phase {
+        Phase::PendingAtTurnEnd => "Waiting for this turn to finish",
+        Phase::RebindingAffinity => "Updating account selection",
+        Phase::QuiescingSource => "Closing the original chat",
+        Phase::PreflightCollisionCheck => "Checking the destination",
+        Phase::BackingUp => "Backing up chat",
+        Phase::Moving => "Moving chat",
+        Phase::PinUpdating => "Saving account selection",
+        Phase::OpeningTarget => "Opening the new account",
+        Phase::QuiescingTargetForRollback => "Closing the new account",
+        Phase::RollingBack => "Restoring the original account",
+        Phase::RollbackPending => "Rollback pending",
+    }
+}
+pub fn account_warning(warning: &Warning) -> &'static str {
+    match warning {
+        Warning::BelowWeeklyFloor { .. } => "Remaining quota is at or below the weekly floor.",
+        Warning::QuotaExhausted { .. } => "This account has used its quota.",
+        Warning::AccountInCooldown { .. } => "This account is cooling down.",
+        Warning::QuotaReadingStale => "Quota information is missing or out of date.",
+    }
+}
+pub fn account_refusal(code: Code) -> &'static str {
+    match code {
+        Code::AlreadyOnProfile => "This account is already active.",
+        Code::ProfileNotEligible => "This account cannot be selected.",
+        Code::ProfileNotFound => "That account is no longer available.",
+        Code::SwitchAlreadyInProgress => "An account switch is already in progress.",
+        Code::RequestIdConflict => "The retry details do not match the original request.",
+        Code::TurnStalledUseCancelAndContinue => {
+            "This turn is out of quota. Cancel it and continue on another account."
+        }
+        Code::SupersededByNewSwitch => "A newer switch replaced this one.",
+        Code::InterruptedByRestart => "The Router restarted during the switch.",
+        Code::TargetCollision => "A copy of this chat already exists on the other account.",
+        Code::UnknownChatArtifact => "This chat contains files the Router cannot move.",
+        Code::UnsupportedMediaCasFiles => "This chat contains media that cannot be moved.",
+        Code::UnsafeProfilePath => "The account location cannot be used safely.",
+        Code::BackupFailed => "Could not back up this chat.",
+        Code::DatabaseCorrupt => "The chat database is damaged.",
+        Code::AffinityRebindFailed => "Could not update the session account.",
+        Code::PinConflict => "The session account changed elsewhere.",
+        Code::RollbackPending => "Prompts are paused until the original account is restored.",
+        Code::SingleAccountHarnessUntilProxyV2 => "This session uses a single account.",
+        Code::TargetRequiredUntilProxyV2 => "Choose a destination account.",
+        Code::UnsupportedHarness => "This agent does not support switching accounts.",
+        Code::PermissionDenied => "You do not have permission to switch accounts.",
+    }
+}

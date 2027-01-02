@@ -270,7 +270,7 @@ impl GatewayLink {
     /// waits until the screen takes them (R14, R17).
     fn take_ask(&mut self, number: ConnectionNumber, request: PageAsk) -> Result<(), PageAsk> {
         let id = request.id();
-        if self.version.0 == 1 && request.requires_v2() {
+        if self.version < request.min_wire_version() {
             self.emit(GatewayOutput::PageEnded {
                 request: id,
                 end: agentstudio_link_wire::PageEnd::Refused {
@@ -319,6 +319,7 @@ impl GatewayLink {
                         | RouterReadTool::WaitingApprovals
                         | RouterReadTool::Capabilities
                         | RouterReadTool::StartOptions
+                        | RouterReadTool::AccountOptions
                         | RouterReadTool::FilesFind,
                     ..
                 } => PageKind::Inspect,

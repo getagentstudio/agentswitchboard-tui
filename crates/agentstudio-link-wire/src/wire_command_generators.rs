@@ -28,6 +28,7 @@ pub(crate) const COMMAND_CODEC_REACH: &[&str] = &[
     "command call: stage cancel",
     "command call: body range",
     "command call: settings change",
+    "command call: account switch",
     "command call arguments of varied bytes at the 384 KiB inline bound",
     "command call arguments of one byte",
     "command piece",
@@ -150,6 +151,7 @@ pub(crate) fn command_frame_labels(message: &LinkMessage) -> Vec<&'static str> {
                 CommandCallKind::StageFinalize => "command call: stage finalize",
                 CommandCallKind::StageCancel => "command call: stage cancel",
                 CommandCallKind::BodyRange => "command call: body range",
+                CommandCallKind::AccountSwitch => "command call: account switch",
                 CommandCallKind::SettingsChange => "command call: settings change",
             }];
             let arguments = call.arguments.as_bytes();

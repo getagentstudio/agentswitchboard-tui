@@ -8,12 +8,10 @@ use crate::command_messages::{
 use crate::read_endings::{ControlRefusal, FollowEnd, PageEnd, StreamRefusal, TicketRefusalReason};
 use crate::wire_limits::{MAX_ROUTER_FRAME_BYTES, MAX_WORKSPACE_TICKET_BYTES};
 
-/// The wire version every message names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WireVersion(pub u16);
+pub use crate::wire_version::WireVersion;
 
-/// The version offered on a new link. A daemon also accepts version one.
-pub const CURRENT_WIRE_VERSION: WireVersion = WireVersion(2);
+/// The version offered on a new link. A daemon also accepts versions one and two.
+pub const CURRENT_WIRE_VERSION: WireVersion = WireVersion(3);
 
 /// The gateway's number for one connection; only data naming the current
 /// number is let through (M5, R33).
@@ -107,18 +105,24 @@ pub enum RouterReadTool {
     Capabilities,
     StartOptions,
     FilesFind,
+    AccountOptions,
 }
 impl PageQuery {
-    pub fn requires_v2(&self) -> bool {
-        matches!(
-            self,
+    pub fn min_wire_version(&self) -> WireVersion {
+        WireVersion(match self {
             Self::RouterCall {
-                tool: RouterReadTool::Capabilities
+                tool: RouterReadTool::AccountOptions,
+                ..
+            } => 3,
+            Self::RouterCall {
+                tool:
+                    RouterReadTool::Capabilities
                     | RouterReadTool::StartOptions
                     | RouterReadTool::FilesFind,
                 ..
-            }
-        )
+            } => 2,
+            _ => 1,
+        })
     }
 }
 

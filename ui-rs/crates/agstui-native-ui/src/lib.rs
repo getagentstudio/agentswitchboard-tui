@@ -1,4 +1,5 @@
 //! Native Switchboard desktop composition over the inherited launcher socket.
+mod account_switch_dialog;
 mod agstui_config;
 mod attachment_editor;
 mod catalog_loading;

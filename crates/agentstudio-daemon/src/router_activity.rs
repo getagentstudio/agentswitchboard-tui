@@ -70,7 +70,7 @@ impl RouterReadBridge {
         session: SessionRef,
         ticket: Option<&WorkspaceTicketBytes>,
     ) -> SourcePage {
-        if self.legacy_links.contains(&read.link) {
+        if self.link_versions.get(&read.link).is_some_and(|v| v.0 == 1) {
             return refused(PageRefusalReason::BadRequest);
         }
         let Some(credential) =

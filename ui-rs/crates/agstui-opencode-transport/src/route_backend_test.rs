@@ -1,12 +1,15 @@
 use agentstudio_gateway_contract::local_approval_wire::{
     ApprovalDecideArguments, ApprovalDecideReply, SessionApprovalsArguments, SessionApprovalsReply,
 };
+use agentstudio_gateway_contract::session_activity::{
+    Activity, ActivityQuery, ActivityReply, ActivityRow,
+};
 use agentstudio_gateway_contract::session_command_wire::{
     SessionBodyRangeArguments, SessionCommandArguments, SessionCommandOutcome,
     SessionCommandResult, SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
+    SessionCapabilities, SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
@@ -16,28 +19,23 @@ use agentstudio_gateway_contract::session_list_wire::{
 use agentstudio_gateway_contract::session_read_wire::{
     ReadPageArguments, ReadPageReply, SearchArguments, SearchReply,
 };
-use futures_util::future::BoxFuture;
 
 use agentstudio_gateway_contract::observation_records::{
     Cursor, OrderedRecord, SessionObservation, TranscriptEvent,
 };
 use agstui_driving_core::{BackendError, GatewayBackendPort, ObservationStream};
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, future::BoxFuture, stream};
 use serde_json::json;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-
 #[derive(Default)]
 pub struct Backend {
+    pub account_options: Mutex<Option<serde_json::Value>>,
     pub status_calls: Mutex<Vec<String>>,
     pub samples: Mutex<Vec<Vec<SessionRef>>>,
-    pub activity_answers: Mutex<
-        std::collections::VecDeque<
-            Option<Vec<agentstudio_gateway_contract::session_activity::Activity>>,
-        >,
-    >,
+    pub activity_answers: Mutex<std::collections::VecDeque<Option<Vec<Activity>>>>,
     pub block_activity: AtomicBool,
     pub release_activity: tokio::sync::Notify,
     /// Answers page reads for `ses_demo` from one numbered history.
@@ -65,10 +63,8 @@ pub struct Backend {
     pub directory_reads: AtomicUsize,
     pub catalog_reads: AtomicUsize,
     pub stall_catalog: AtomicBool,
-    pub catalog_override:
-        Mutex<Option<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>>,
-    pub catalog:
-        Option<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>,
+    pub catalog_override: Mutex<Option<SessionCapabilities>>,
+    pub catalog: Option<SessionCapabilities>,
     #[cfg(unix)]
     pub upload_socket: Mutex<Option<std::os::unix::net::UnixStream>>,
     pub upload_replies: Mutex<std::collections::VecDeque<Option<serde_json::Value>>>,
@@ -365,18 +361,11 @@ impl GatewayBackendPort for Backend {
     }
     fn session_activity(
         &self,
-        query: agentstudio_gateway_contract::session_activity::ActivityQuery,
-    ) -> BoxFuture<
-        '_,
-        Result<Option<agentstudio_gateway_contract::session_activity::ActivityReply>, BackendError>,
-    > {
-        use agentstudio_gateway_contract::session_activity::{ActivityReply, ActivityRow};
+        query: ActivityQuery,
+    ) -> BoxFuture<'_, Result<Option<ActivityReply>, BackendError>> {
         Box::pin(async move {
             self.samples.lock().unwrap().push(query.targets.clone());
-            if self
-                .block_activity
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
+            if self.block_activity.load(Ordering::SeqCst) {
                 self.release_activity.notified().await;
             }
             let Some(answer) = self.activity_answers.lock().unwrap().pop_front() else {
@@ -505,10 +494,21 @@ impl GatewayBackendPort for Backend {
             return Box::pin(async { Err(offline()) });
         }
         Box::pin(async move {
-            if matches!(tool, ClientTool::SessionStartOptions { .. }) {
+            if matches!(
+                tool,
+                ClientTool::SessionStartOptions { .. } | ClientTool::SessionAccountOptions { .. }
+            ) {
                 let held = self.hold_options.lock().unwrap().take();
                 if let Some(hold) = held {
                     hold.notified().await;
+                }
+                if matches!(tool, ClientTool::SessionAccountOptions { .. }) {
+                    return self
+                        .account_options
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .ok_or_else(offline);
                 }
                 if let Some(options) = &self.start_options {
                     return Ok(options.clone());

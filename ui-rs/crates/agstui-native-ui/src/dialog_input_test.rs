@@ -589,3 +589,6 @@ fn known_central_loss_names_the_service() {
 
 #[path = "idle_frame_test.rs"]
 mod idle_frame;
+
+#[path = "account_switch_dialog/account_shell_test.rs"]
+pub(super) mod account_shell;

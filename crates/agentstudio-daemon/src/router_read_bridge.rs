@@ -75,7 +75,7 @@ pub struct RouterReadBridge {
     daemon: DaemonSlot,
     reads: HashMap<ReadKey, AbortHandle>,
     follows: HashMap<FollowKey, tokio::task::JoinHandle<FollowEnd>>,
-    legacy_links: std::collections::HashSet<LinkSerial>,
+    link_versions: std::collections::BTreeMap<LinkSerial, agentstudio_link_wire::WireVersion>,
     activity: router_activity::ActivityCache,
     replay_slots: Arc<tokio::sync::Semaphore>,
     clock: Arc<dyn agentstudio_link_core::LinkClock>,
@@ -104,7 +104,7 @@ impl RouterReadBridge {
             daemon,
             reads: HashMap::new(),
             follows: HashMap::new(),
-            legacy_links: Default::default(),
+            link_versions: Default::default(),
             activity: HashMap::new(),
             replay_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             clock,
@@ -226,6 +226,7 @@ impl RouterReadBridge {
                         tool,
                         RouterReadTool::Capabilities
                             | RouterReadTool::StartOptions
+                            | RouterReadTool::AccountOptions
                             | RouterReadTool::FilesFind
                     ) {
                         match agentstudio_link_wire::RouterReply::new(
@@ -437,10 +438,10 @@ fn failed(reason: PageFailureReason) -> SourcePage {
 
 impl RouterReadBridge {
     fn apply_version(&self, link: LinkSerial, body: &mut serde_json::Value) {
-        if self.legacy_links.contains(&link)
+        if let Some(negotiated) = self.link_versions.get(&link)
             && let Some(version) = body.get_mut("readVersion")
         {
-            *version = 1.into();
+            *version = negotiated.0.into();
         }
     }
 }
@@ -454,9 +455,7 @@ impl ScriptedSource for RouterReadBridge {
         self.start_router_read(read, RouterReadTool::StartOptions, arguments, None, ticket)
     }
     fn link_version(&mut self, link: LinkSerial, version: agentstudio_link_wire::WireVersion) {
-        if version.0 == 1 {
-            self.legacy_links.insert(link);
-        }
+        self.link_versions.insert(link, version);
     }
     fn read_page(&mut self, _request: &PageRequest) -> SourcePage {
         // Only admitted router calls are read; see `read_page_on`.
@@ -545,7 +544,7 @@ impl ScriptedSource for RouterReadBridge {
                 task.abort();
             }
         }
-        self.legacy_links.remove(&link);
+        self.link_versions.remove(&link);
         lock(&self.places).retain(|(place_link, _), _| *place_link != link);
         self.pin_readers.close_link(link);
         self.close_commands_on(link);

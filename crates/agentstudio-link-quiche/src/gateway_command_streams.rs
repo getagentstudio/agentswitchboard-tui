@@ -124,8 +124,7 @@ impl GatewayLink {
         let request = send.request();
         if connection != number
             || !self.reads_admitted(number)
-            || (self.version.0 == 1
-                && matches!(&send,UpwardSend::Call(call) if call.kind==agentstudio_link_wire::CommandCallKind::SettingsChange))
+            || matches!(&send, UpwardSend::Call(call) if self.version < call.kind.min_wire_version())
         {
             self.command_failed(connection, request, CommandStreamFailure::NotSent);
             return;

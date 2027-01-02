@@ -86,6 +86,8 @@ pub struct ActiveSession {
 
 #[derive(Clone)]
 pub struct ScreenSnapshot {
+    pub account: Option<(String, bool)>,
+    pub account_progress: Option<(String, bool)>,
     pub confirmed_returns: std::collections::BTreeSet<String>,
     pub background: std::collections::HashMap<SessionRef, agstui_driving_core::TabMark>,
     pub fork_parent: Option<ListedSession>,
@@ -111,6 +113,8 @@ impl Default for ScreenSnapshot {
         Self {
             confirmed_returns: Default::default(),
             background: Default::default(),
+            account: None,
+            account_progress: None,
             fork_parent: None,
             admission_notice: None,
             send_block: None,
@@ -224,6 +228,8 @@ impl ScreenSnapshot {
         Self {
             confirmed_returns,
             background: Default::default(),
+            account: None,
+            account_progress: None,
             fork_parent: None,
             admission_notice: None,
             send_block: None,

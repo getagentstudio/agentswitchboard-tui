@@ -217,14 +217,15 @@ impl DaemonLink {
         if hello_done
             && (frame.version != self.served_version
                 || matches!(&frame.message, LinkMessage::Hello)
-                || (self.served_version.0 == 1
-                    && match &frame.message {
-                        LinkMessage::PageRequest(request) => request.query.requires_v2(),
-                        LinkMessage::CommandCall(call) => {
-                            call.kind == agentstudio_link_wire::CommandCallKind::SettingsChange
-                        }
-                        _ => false,
-                    }))
+                || match &frame.message {
+                    LinkMessage::PageRequest(request) => {
+                        self.served_version < request.query.min_wire_version()
+                    }
+                    LinkMessage::CommandCall(call) => {
+                        self.served_version < call.kind.min_wire_version()
+                    }
+                    _ => false,
+                })
         {
             self.refuse_stream(stream_id, StreamRefusal::UnknownApplication, transport);
             return;
@@ -269,7 +270,7 @@ impl DaemonLink {
                     request_id,
                     arguments,
                 },
-            ) if hello_done && self.served_version.0 == 2 => {
+            ) if hello_done && self.served_version.0 >= 2 => {
                 let read = ReadKey {
                     link: self.serial,
                     request: request_id,
@@ -358,7 +359,7 @@ impl DaemonLink {
         transport: &mut dyn LinkTransport,
     ) {
         self.connection = Some(connection);
-        let reply = if matches!(version.0, 1 | 2) && !self.version_refused {
+        let reply = if matches!(version.0, 1..=3) && !self.version_refused {
             self.served_version = version;
             LinkMessage::HelloAccepted
         } else {

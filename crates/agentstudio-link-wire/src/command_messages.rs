@@ -33,6 +33,7 @@ pub enum CommandKind {
     /// A read of a range of a large message body.
     BodyRange,
     SettingsChange,
+    AccountSwitch,
 }
 
 /// Where a command call goes in the upward order (R49): rank 1 first, then
@@ -58,7 +59,8 @@ impl CommandKind {
             | Self::StageFinalize
             | Self::StageCancel
             | Self::BodyRange
-            | Self::SettingsChange => CommandPriority::Normal,
+            | Self::SettingsChange
+            | Self::AccountSwitch => CommandPriority::Normal,
             Self::StagePiece => CommandPriority::UploadPiece,
         }
     }
@@ -76,6 +78,17 @@ pub enum CommandCallKind {
     StageCancel,
     BodyRange,
     SettingsChange,
+    AccountSwitch,
+}
+
+impl CommandCallKind {
+    pub fn min_wire_version(self) -> crate::wire_version::WireVersion {
+        crate::wire_version::WireVersion(match self {
+            Self::AccountSwitch => 3,
+            Self::SettingsChange => 2,
+            _ => 1,
+        })
+    }
 }
 
 impl From<CommandCallKind> for CommandKind {
@@ -88,13 +101,14 @@ impl From<CommandCallKind> for CommandKind {
             CommandCallKind::StageFinalize => Self::StageFinalize,
             CommandCallKind::StageCancel => Self::StageCancel,
             CommandCallKind::BodyRange => Self::BodyRange,
+            CommandCallKind::AccountSwitch => Self::AccountSwitch,
             CommandCallKind::SettingsChange => Self::SettingsChange,
         }
     }
 }
 
 /// Every call kind, in wire-code order.
-pub(crate) const COMMAND_CALL_KINDS: [CommandCallKind; 8] = [
+pub(crate) const COMMAND_CALL_KINDS: [CommandCallKind; 9] = [
     CommandCallKind::Submit,
     CommandCallKind::Interrupt,
     CommandCallKind::Status,
@@ -103,6 +117,7 @@ pub(crate) const COMMAND_CALL_KINDS: [CommandCallKind; 8] = [
     CommandCallKind::StageCancel,
     CommandCallKind::BodyRange,
     CommandCallKind::SettingsChange,
+    CommandCallKind::AccountSwitch,
 ];
 
 /// The wire code of each call kind; the decoder reads it back.
@@ -116,6 +131,7 @@ pub(crate) fn command_call_kind_code(kind: CommandCallKind) -> u8 {
         CommandCallKind::StageCancel => 6,
         CommandCallKind::BodyRange => 7,
         CommandCallKind::SettingsChange => 8,
+        CommandCallKind::AccountSwitch => 9,
     }
 }
 

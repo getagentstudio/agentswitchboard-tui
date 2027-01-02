@@ -232,6 +232,12 @@ impl SwitchboardTransport {
             a.forget_first_page();
             a.cursors.clear();
         }
+        let no_account_event = projection.account_event_revision() == 0;
+        projection.continue_account_history(&a.projection);
+        let confirm_account=no_account_event && !matches!(projection.account_switch_state,
+            agentstudio_gateway_contract::session_commands_ext_wire::SessionAccountSwitchState::Idle);
+        let event_revision = projection.account_event_revision();
+        a.return_options = Default::default();
         a.projection = projection;
         a.labels.usage = crate::usage_readings::UsageWindow::read(&a.projection);
         if !kept_place {
@@ -253,6 +259,7 @@ impl SwitchboardTransport {
         state.selection.choices_read = Default::default();
         state.connection.restored();
         state.live_revision = state.live_revision.wrapping_add(1);
+        let live_revision = state.live_revision;
         self.track_execution(
             &mut state,
             &target.session_id,
@@ -270,7 +277,14 @@ impl SwitchboardTransport {
         tokio::spawn(async move {
             let _ = tokio::join!(
                 owner.catchup_sessions(),
-                owner.return_choices(chat, revision)
+                owner.return_choices(chat.clone(), revision),
+                async {
+                    if confirm_account {
+                        owner
+                            .confirm_returned_account(chat.clone(), live_revision, event_revision)
+                            .await;
+                    }
+                }
             );
         });
         Ok(())

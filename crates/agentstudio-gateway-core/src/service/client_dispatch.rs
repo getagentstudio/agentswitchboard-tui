@@ -144,7 +144,17 @@ pub(super) async fn dispatch(
             .into_iter()
             .flatten()
             .all(|s| crate::session::session_workspace_ext::setting(s)),
-        Tool::SessionCapabilities { .. } => true,
+        Tool::SessionCapabilities { .. } | Tool::SessionAccountOptions { .. } => true,
+        Tool::SessionAccountSwitch {
+            request_id,
+            target_profile_id,
+            ..
+        } => {
+            uuid_v7(request_id)
+                && target_profile_id.as_deref().is_none_or(|id| {
+                    !id.trim().is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)
+                })
+        }
     };
     if !valid {
         return refusal(EnvelopeCode::InvalidFrame);

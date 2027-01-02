@@ -28,8 +28,8 @@ use switchboard_session_calls::{
 
 use crate::router_http_client::RouterReadTool as HttpTool;
 
-/// The read-contract version the daemon reads: version two unless the peer negotiated version one.
-pub const READ_CONTRACT_VERSION: u32 = switchboard_session_calls::ReadContractVersion::V2.get();
+/// The read-contract version the daemon reads: version three before link and catalog negotiation.
+pub const READ_CONTRACT_VERSION: u32 = switchboard_session_calls::ReadContractVersion::V3.get();
 /// The most encoded bytes the daemon lets one page reply take: a page room
 /// less room for every item's slot and the ending (R14, R16: a 384 KiB item
 /// still fits).
@@ -49,6 +49,7 @@ pub enum CallRefusal {
 /// The HTTP tool a link tool calls.
 pub fn http_tool(tool: RouterReadTool) -> HttpTool {
     match tool {
+        RouterReadTool::AccountOptions => HttpTool::AccountOptions,
         RouterReadTool::Page => HttpTool::Page,
         RouterReadTool::Capabilities => HttpTool::Capabilities,
         RouterReadTool::StartOptions => HttpTool::StartOptions,
@@ -96,6 +97,7 @@ pub(crate) fn router_request_for(
         }
         RouterReadTool::StartOptions => {}
         RouterReadTool::Capabilities
+        | RouterReadTool::AccountOptions
         | RouterReadTool::FilesFind
         | RouterReadTool::Page
         | RouterReadTool::Inspect
@@ -120,6 +122,10 @@ pub(crate) fn router_request_for(
     let request = serde_json::Value::Object(object);
     use switchboard_session_calls::session_client as client;
     let typed = match tool {
+        RouterReadTool::AccountOptions => serde_json::from_value::<
+            switchboard_session_calls::session_account::SessionAccountOptionsRequest,
+        >(request.clone())
+        .is_ok(),
         RouterReadTool::Capabilities => {
             serde_json::from_value::<client::CapabilitiesRequest>(request.clone()).is_ok()
         }

@@ -184,6 +184,9 @@ pub enum TranscriptEvent {
     },
     /// Re-read this session’s authorized waiting list.
     ApprovalsChanged,
+    AccountStateChanged {
+        payload: Box<crate::session_commands_ext_wire::AccountStateChangedPayload>,
+    },
     ReceiptStep,
     TitleChanged {
         title: String,

@@ -92,6 +92,13 @@ pub struct SessionCapabilitiesArguments {
     pub target: SessionRef,
 }
 
+pub use switchboard_session_calls::session_account::{
+    AccountEligibility, AccountModelFamily, AccountStateChangedPayload, AccountSwitchPhase,
+    AccountSwitchRefusalCode, AccountSwitchTiming, AccountSwitchWarning, SessionAccountOption,
+    SessionAccountOptions, SessionAccountOptionsResponse, SessionAccountQuotaSummary,
+    SessionAccountRoutingMode, SessionAccountSwitchOutcome, SessionAccountSwitchResponse,
+    SessionAccountSwitchState,
+};
 pub use switchboard_session_calls::session_client::{
     self as client, FileFilter, SessionCapabilities,
 };
@@ -139,6 +146,15 @@ pub enum Routed<T> {
     deny_unknown_fields
 )]
 pub enum ClientTool {
+    SessionAccountOptions {
+        target: SessionRef,
+    },
+    SessionAccountSwitch {
+        target: SessionRef,
+        request_id: String,
+        target_profile_id: Option<String>,
+        timing: AccountSwitchTiming,
+    },
     SessionSideQuestion {
         target: SessionRef,
         request_id: String,
@@ -220,6 +236,8 @@ impl ClientTool {
             | Self::SessionSideFork { target, .. }
             | Self::SessionSideKeep { target, .. }
             | Self::SessionSideDispose { target, .. }
+            | Self::SessionAccountOptions { target }
+            | Self::SessionAccountSwitch { target, .. }
             | Self::SessionCapabilities { target }
             | Self::SessionFilesFind { target, .. }
             | Self::SessionSettingsChange { target, .. }

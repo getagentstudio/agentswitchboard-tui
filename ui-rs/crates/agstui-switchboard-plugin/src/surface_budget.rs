@@ -187,6 +187,14 @@ fn session(
         }
         return show(message, None);
     }
+    if active.is_some()
+        && let Some((message, recover)) = &screen.account_progress
+    {
+        return show(
+            message,
+            recover.then(|| Click::command("switchboard.account")),
+        );
+    }
     let transient = transient(active, opencode_running);
     let ready = transient.is_some_and(|label| delay.elapsed(session, label, now, state) >= 2000);
     if transient.is_none() {
@@ -234,6 +242,14 @@ fn session(
     }
     if let Some(label) = transient.filter(|_| ready) {
         return show(label, None);
+    }
+    if active.is_some()
+        && let Some((label, supported)) = &screen.account
+    {
+        return show(
+            &format!("Account: {label}"),
+            supported.then(|| Click::command("switchboard.account")),
+        );
     }
     Render::Hide
 }

@@ -207,6 +207,9 @@ impl SwitchboardTransport {
         } else {
             std::collections::HashMap::new()
         };
+        let profile_changed = matches!(&observation, Event::Live {record, ..}
+            if matches!(&record.event, TranscriptEvent::AccountStateChanged {payload}
+                if payload.current_profile_id != projection.current_account_profile_id));
         let previous_turn = projection.running_turn_id().map(str::to_owned);
         let was_trimmed = projection.newer_trimmed();
         let delta = projection
@@ -334,6 +337,22 @@ impl SwitchboardTransport {
                         | State::AdmissionPending(_)
                         | State::Unavailable(Reason::Refused | Reason::ReadFailed)
                 ));
+        let refresh_account = live
+            && matches!(delta, ObservationDelta::AccountStateChanged)
+            && !projection.revoked()
+            && screen.focused.as_ref() == Some(&a.target)
+            && (profile_changed || projection.last_account_switch_outcome.is_some());
+        if refresh_account
+            && profile_changed
+            && let Some((_, caps)) = screen
+                .selection
+                .current
+                .as_mut()
+                .filter(|(target, _)| target == &a.target)
+        {
+            // Capabilities carry no profile ID. Retire the old fallback before publishing this event.
+            caps.current_account_label = None;
+        }
         let refresh = if live
             && projection.running_turn_id().is_some()
             && previous_turn.as_deref() != projection.running_turn_id()
@@ -348,7 +367,8 @@ impl SwitchboardTransport {
                 a.labels.observe_start(turn, caps);
             }
             Some(a.target.clone())
-        } else if refresh_after_turn || (settings_hint && !projection.revoked()) {
+        } else if refresh_after_turn || refresh_account || (settings_hint && !projection.revoked())
+        {
             Some(a.target.clone())
         } else {
             None
@@ -359,6 +379,7 @@ impl SwitchboardTransport {
                 delta,
                 ObservationDelta::RunningTurnChanged { .. }
                     | ObservationDelta::StreamEnded { .. }
+                    | ObservationDelta::AccountStateChanged
                     | ObservationDelta::TitleChanged
                     | ObservationDelta::QueueChanged
                     | ObservationDelta::NeedsFreshCut { .. }
@@ -378,7 +399,7 @@ impl SwitchboardTransport {
         }
         let item_applied = matches!(delta, ObservationDelta::ItemApplied { .. });
         match delta {
-            ObservationDelta::QueueChanged => {}
+            ObservationDelta::AccountStateChanged | ObservationDelta::QueueChanged => {}
             ObservationDelta::ApprovalsChanged => {
                 if live
                     && let Some(wake) = a.approval_wake.as_ref().and_then(std::sync::Weak::upgrade)
@@ -503,7 +524,8 @@ impl SwitchboardTransport {
         if state.connection.live() || matches!(signal, ExecutionSignal::LinkLost) {
             self.track_execution(&mut state, &session_id, signal);
         }
-        if refresh_after_turn {
+        let refresh_metadata = refresh_after_turn || refresh_account;
+        if refresh_metadata {
             state.selection.choices_read = Default::default();
         }
         let refresh = refresh.map(|target| (target, state.selection.choices_read.clone()));
@@ -513,7 +535,7 @@ impl SwitchboardTransport {
         {
             let owner = self.clone();
             runtime.spawn(async move {
-                owner.read_choices(target, refresh_after_turn, gate).await;
+                owner.read_choices(target, refresh_metadata, gate).await;
             });
         }
         if controls_changed || named || refresh_refused {

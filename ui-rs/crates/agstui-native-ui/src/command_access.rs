@@ -41,6 +41,7 @@ pub(super) fn capability(id: &str) -> Option<Capability> {
         "session.fork"
         | "session.rename"
         | "session.compact"
+        | "switchboard.account"
         | "switchboard.waiting_prompts"
         | "switchboard.archive"
         | "switchboard.close"

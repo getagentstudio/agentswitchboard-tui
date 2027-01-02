@@ -5,6 +5,7 @@
 //! injected clock and UUIDv7 source. Install both refusing connectors when
 //! mounting the shell directly. This library starts no discovery worker.
 
+mod account_transport;
 mod answer_events;
 mod answer_labels;
 mod approval_forms;

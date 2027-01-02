@@ -1,4 +1,5 @@
 //! Portable state transitions and backend calls for driving gateway sessions.
+pub mod account_switch_machine;
 mod approval_tracking;
 mod backend_port;
 mod choices;

@@ -65,6 +65,23 @@ fn fix_prefix(encoded: &mut [u8]) {
 const CALL_KIND_OFFSET: usize = 4 + 2 + 2 + 8 + 1 + 8 + 2 + 1 + 8;
 
 #[test]
+fn account_switch_wire_code_requires_version_three() {
+    for version in [1, 2, 3] {
+        let mut sent = call(CommandCallKind::Submit, 2);
+        sent.version = WireVersion(version);
+        let mut bytes = encode_link_frame(&sent).unwrap();
+        bytes[CALL_KIND_OFFSET] = 9;
+        let decoded = decode_all(&bytes);
+        if version < 3 {
+            assert!(decoded.is_err());
+        } else {
+            let frames = decoded.expect("v3 must recognize account switch code 9");
+            assert_eq!(encode_link_frame(&frames[0]).unwrap(), bytes);
+        }
+    }
+}
+
+#[test]
 fn interrupt_and_status_travel_in_rank_one_ahead_of_commands_and_pieces() {
     let urgent = [CommandKind::Interrupt, CommandKind::Status];
     let normal = [
@@ -74,6 +91,7 @@ fn interrupt_and_status_travel_in_rank_one_ahead_of_commands_and_pieces() {
         CommandKind::StageCancel,
         CommandKind::BodyRange,
         CommandKind::SettingsChange,
+        CommandKind::AccountSwitch,
     ];
     for kind in urgent {
         assert_eq!(kind.priority(), CommandPriority::Urgent, "{kind:?}");
@@ -94,9 +112,7 @@ fn every_call_kind_maps_to_its_command_kind_and_round_trips() {
     for kind in COMMAND_CALL_KINDS {
         assert_ne!(CommandKind::from(kind), CommandKind::StagePiece);
         let mut sent = call(kind, 3);
-        if kind == CommandCallKind::SettingsChange {
-            sent.version = WireVersion(2);
-        }
+        sent.version = kind.min_wire_version();
         assert_eq!(
             decode_all(&encode_link_frame(&sent).unwrap()).unwrap(),
             vec![sent]

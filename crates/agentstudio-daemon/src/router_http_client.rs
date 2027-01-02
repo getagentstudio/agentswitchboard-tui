@@ -53,6 +53,7 @@ pub enum RouterReadTool {
     Capabilities,
     StartOptions,
     FilesFind,
+    AccountOptions,
     Follow,
 }
 
@@ -64,6 +65,7 @@ impl RouterReadTool {
             Self::Search => "session_read_search",
             Self::Capabilities => "session_capabilities",
             Self::StartOptions => "session_start_options",
+            Self::AccountOptions => "session_account_options",
             Self::FilesFind => "session_files_find",
             Self::WaitingApprovals => "session_read_waiting_approvals",
             Self::Follow => "session_read_follow",
@@ -83,6 +85,7 @@ pub enum RouterCommandTool {
     Status,
     BodyRange,
     SettingsChange,
+    AccountSwitch,
 }
 
 impl RouterCommandTool {
@@ -94,6 +97,7 @@ impl RouterCommandTool {
             Self::StageFinalize => "session_command_stage_finalize",
             Self::StageCancel => "session_command_stage_cancel",
             Self::Status => "session_command_status",
+            Self::AccountSwitch => "session_account_switch",
             Self::SettingsChange => "session_settings_change",
             Self::BodyRange => "session_command_body_range",
         }

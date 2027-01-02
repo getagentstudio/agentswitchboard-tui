@@ -167,6 +167,7 @@ pub(super) fn expose_guarded_commands(
     use opentui::keymap::Layer;
     use std::rc::Rc;
     let window = ui.weak();
+    crate::account_switch_dialog::install(ui, source.clone());
     let mut installed = None;
     let mut initial = Some([
         mode_alias(ui),

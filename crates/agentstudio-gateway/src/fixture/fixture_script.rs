@@ -52,6 +52,9 @@ impl ReadTiming {
 pub enum ClientScenario {
     #[default]
     Standard,
+    AccountSwitch,
+    AccountStalled,
+    AccountRollback,
     OneWorkspace,
     EmptyMachine,
     BackgroundTabs,

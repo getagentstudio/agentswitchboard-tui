@@ -238,7 +238,7 @@ fn saved_event(frame: &RouterFrame) -> Option<SavedEvent> {
         "item" => payload
             .item
             .map(|item| SavedEvent::Item(RawRouterItem::from_raw(item.to_owned()))),
-        "turnChanged" | "approvalsChanged" => {
+        "turnChanged" | "approvalsChanged" | "accountStateChanged" => {
             saved_signal(serde_json::from_str(raw).ok()?).map(SavedEvent::Signal)
         }
         "receiptStep" => Some(SavedEvent::Redacted),
@@ -256,6 +256,9 @@ pub fn saved_signal(
     use agentstudio_gateway_contract::observation_records::{TurnLostReason, TurnOutcome};
     use switchboard_session_payloads::{SessionEventPayload as Payload, TurnState};
     match payload {
+        Payload::AccountStateChanged { payload } => {
+            Some(TranscriptEvent::AccountStateChanged { payload })
+        }
         Payload::ApprovalsChanged { .. } => Some(TranscriptEvent::ApprovalsChanged),
         Payload::TurnChanged {
             turn_id,

@@ -249,7 +249,18 @@ impl RouterReadBridge {
         let Ok(mut body) = command_request(&call.arguments, &self.machine_id, &call.session) else {
             return refused(CommandRefusalReason::BadRequest);
         };
-        if self.legacy_links.contains(&command.link)
+        if call.kind == CommandCallKind::AccountSwitch
+            && serde_json::from_value::<
+                switchboard_session_calls::session_account::SessionAccountSwitchRequest,
+            >(body.clone())
+            .is_err()
+        {
+            return refused(CommandRefusalReason::BadRequest);
+        }
+        if self
+            .link_versions
+            .get(&command.link)
+            .is_some_and(|v| v.0 == 1)
             && (call.kind == CommandCallKind::SettingsChange
                 || body
                     .pointer("/verb/kind")

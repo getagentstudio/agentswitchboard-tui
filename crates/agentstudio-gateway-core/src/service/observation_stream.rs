@@ -72,7 +72,9 @@ fn needs_turn_events(record: &OrderedRecord) -> bool {
     use agentstudio_gateway_contract::observation_records::TranscriptEvent;
     matches!(
         record.event,
-        TranscriptEvent::TurnBaseline { .. } | TranscriptEvent::ApprovalsChanged
+        TranscriptEvent::TurnBaseline { .. }
+            | TranscriptEvent::ApprovalsChanged
+            | TranscriptEvent::AccountStateChanged { .. }
     )
 }
 
