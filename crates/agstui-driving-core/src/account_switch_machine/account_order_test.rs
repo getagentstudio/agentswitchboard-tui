@@ -128,3 +128,62 @@ fn account_repair_superseded_event_follows_the_replacement() {
         "new",
     );
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum History {
+    Race,
+    Lock,
+    Refusal,
+    PendingReply,
+    StaleReply,
+    SessionChange,
+    Uncertain,
+    Stalled,
+    Cold,
+    LateAccepted,
+    Superseded,
+    Progress,
+    EventLock,
+    EventRefusal,
+    EventStall,
+}
+
+pub(super) fn finish_progress(
+    tc: &hegel::TestCase,
+    live: State,
+    switch_id: String,
+    profile: String,
+    reach: &mut agentstudio_test_support::ReachTracker,
+) {
+    let (outcome, tone, branch) = if tc.draw(hegel::generators::booleans()) {
+        (
+            Outcome::Switched {
+                switch_id,
+                from_profile_id: None,
+                to_profile_id: profile,
+                to_label: "new".into(),
+                warnings: vec![],
+            },
+            NoticeTone::Success,
+            "switched",
+        )
+    } else {
+        (
+            Outcome::RolledBack {
+                switch_id,
+                restored_profile_id: "source".into(),
+                reason: "busy".into(),
+            },
+            NoticeTone::Info,
+            "restored",
+        )
+    };
+    let event = changed(View::Idle, Some(outcome));
+    let (closed, effects) = transition(live, event.clone());
+    assert_eq!(closed, State::Closed);
+    assert!(
+        matches!(effects.as_slice(),[Effect::RefreshCapabilities,Effect::ShowNotice{tone:t,..},Effect::CloseDialog] if *t==tone)
+    );
+    assert_eq!(transition(closed, event), (State::Closed, vec![]));
+    reach.mark(branch);
+}

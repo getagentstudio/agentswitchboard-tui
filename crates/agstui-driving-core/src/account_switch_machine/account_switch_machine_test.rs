@@ -5,7 +5,9 @@ use agentstudio_gateway_contract::session_commands_ext_wire::{
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::generators as gs;
 
-use super::account_order::{changed, expect_submit, request, stalled_pair, superseded};
+use super::account_order::{
+    History, changed, expect_submit, finish_progress, request, stalled_pair, superseded,
+};
 
 #[test]
 fn account_switch_retries_preserve_the_intent_across_follow_races() {
@@ -24,6 +26,11 @@ fn account_switch_retries_preserve_the_intent_across_follow_races() {
         "lock",
         "refusal",
         "rollback reply",
+        "event denied",
+        "event conflict",
+        "event collision",
+        "event lock",
+        "event stalled",
         "late accepted",
         "superseded",
     ]);
@@ -35,12 +42,36 @@ fn account_switch_retries_preserve_the_intent_across_follow_races() {
 }
 
 fn retry_history(tc: &hegel::TestCase, reach: &mut ReachTracker) {
+    use AccountSwitchPhase as P;
+    use History as H;
+    let history = tc.draw(gs::sampled_from(vec![
+        H::Race,
+        H::Lock,
+        H::Refusal,
+        H::PendingReply,
+        H::StaleReply,
+        H::SessionChange,
+        H::Uncertain,
+        H::Stalled,
+        H::Cold,
+        H::LateAccepted,
+        H::Superseded,
+        H::Progress,
+        H::EventLock,
+        H::EventRefusal,
+        H::EventStall,
+    ]));
     let id = request(tc.draw(gs::integers::<u64>()));
     let profile = tc.draw(gs::integers::<u64>()).to_string();
-    let timing = tc.draw(gs::sampled_from(vec![
-        Timing::AtTurnEnd,
-        Timing::CancelActiveTurnAndContinue,
-    ]));
+    let timing = match history {
+        H::EventLock | H::EventRefusal | H::EventStall | H::Race | H::Stalled | H::Superseded => {
+            Timing::AtTurnEnd
+        }
+        _ => tc.draw(gs::sampled_from(vec![
+            Timing::AtTurnEnd,
+            Timing::CancelActiveTurnAndContinue,
+        ])),
+    };
     let submitting = State::Submitting {
         request: RetrySwitchRequest {
             request_id: id.clone(),
@@ -48,102 +79,38 @@ fn retry_history(tc: &hegel::TestCase, reach: &mut ReachTracker) {
             timing,
         },
     };
+    let switch_id = request(9);
     let answer = |reply| Event::SwitchAnswered {
         request_id: id.clone(),
         reply,
     };
-    let follow_first = tc.draw(gs::booleans());
-    stalled_pair(submitting.clone(), &id, &profile, follow_first);
-    reach.mark(if follow_first {
-        "follow first"
-    } else {
-        "reply first"
-    });
-    let switch_id = request(9);
     let deliver = |outcome| transition(submitting.clone(), answer(AccountReply::Answer(outcome)));
-    assert_eq!(
-        deliver(Outcome::WaitingForLock {
-            switch_id: switch_id.clone(),
-            reason: "busy".into()
-        }),
-        (State::WaitingForLock, vec![])
-    );
-    reach.mark("lock");
-    let code = tc.draw(gs::sampled_from(vec![
-        Code::PermissionDenied,
-        Code::RequestIdConflict,
-        Code::TargetCollision,
-    ]));
-    assert_eq!(
-        deliver(Outcome::Refused { code }),
-        (State::Unavailable { reason: Some(code) }, vec![])
-    );
-    reach.mark("refusal");
-    let (pending, effects) = deliver(Outcome::RollbackPending {
+    let accepted = || Outcome::Accepted {
         switch_id: switch_id.clone(),
-        reason: "busy".into(),
-    });
-    assert!(effects.is_empty());
-    expect_submit(
-        transition(pending, Event::RetryRollback),
-        &id,
-        &profile,
-        timing,
-    );
-    reach.mark("rollback reply");
-    let stale = Event::SwitchAnswered {
-        request_id: format!("{id}-old"),
-        reply: AccountReply::Uncertain,
+        phase: P::PendingAtTurnEnd,
+        warnings: vec![],
     };
-    assert_eq!(
-        transition(submitting.clone(), stale),
-        (submitting.clone(), vec![])
-    );
-    reach.mark("stale");
-    let (closed, effects) = transition(submitting.clone(), Event::SessionChanged);
-    assert_eq!(effects, [Effect::CloseDialog]);
-    assert_eq!(
-        transition(closed, answer(AccountReply::Uncertain)),
-        (State::Closed, vec![])
-    );
-    reach.mark("isolation");
-    let error = transition(submitting.clone(), answer(AccountReply::Uncertain)).0;
-    expect_submit(
-        transition(error.clone(), Event::RetryUncertain),
-        &id,
-        &profile,
-        timing,
-    );
-    reach.mark("uncertain");
-    let stalled = transition(
-        submitting.clone(),
-        answer(AccountReply::Answer(Outcome::Refused {
-            code: Code::TurnStalledUseCancelAndContinue,
-        })),
-    )
-    .0;
-    let next = if id == request(0) {
-        request(1)
-    } else {
-        request(0)
+    let in_progress = || {
+        let (state, effects) = deliver(accepted());
+        assert!(effects.is_empty());
+        assert_eq!(
+            state,
+            State::InProgress {
+                switch_id: switch_id.clone(),
+                target_profile_id: profile.clone(),
+                timing: Some(timing),
+                phase: P::PendingAtTurnEnd,
+                warnings: vec![]
+            }
+        );
+        state
     };
-    expect_submit(
-        transition(
-            stalled,
-            Event::UseCancelAndContinue {
-                request_id: next.clone(),
-            },
-        ),
-        &next,
-        &profile,
-        Timing::CancelActiveTurnAndContinue,
-    );
-    reach.mark("stalled");
+    let event_only = |outcome| transition(in_progress(), changed(View::Idle, Some(outcome)));
     let rollback = || {
         changed(
             View::RollbackPending {
-                request_id: id.clone(),
                 switch_id: switch_id.clone(),
+                request_id: id.clone(),
                 from_profile_id: "source".into(),
                 to_profile_id: profile.clone(),
                 timing,
@@ -152,73 +119,7 @@ fn retry_history(tc: &hegel::TestCase, reach: &mut ReachTracker) {
             None,
         )
     };
-    let cold = transition(State::LoadingOptions { generation: 5 }, rollback()).0;
-    expect_submit(
-        transition(cold, Event::RetryRollback),
-        &id,
-        &profile,
-        timing,
-    );
-    reach.mark("cold");
-    let accepted = transition(
-        submitting.clone(),
-        answer(AccountReply::Answer(Outcome::Accepted {
-            switch_id: switch_id.clone(),
-            phase: AccountSwitchPhase::PendingAtTurnEnd,
-            warnings: vec![],
-        })),
-    )
-    .0;
-    use AccountSwitchPhase as P;
-    let phase = tc.draw(gs::sampled_from(vec![
-        P::PendingAtTurnEnd,
-        P::RebindingAffinity,
-        P::QuiescingSource,
-        P::PreflightCollisionCheck,
-        P::BackingUp,
-        P::Moving,
-        P::PinUpdating,
-        P::OpeningTarget,
-        P::QuiescingTargetForRollback,
-        P::RollingBack,
-        P::RollbackPending,
-    ]));
-    let (early, effects) = transition(
-        submitting.clone(),
-        changed(
-            View::Switching {
-                switch_id: switch_id.clone(),
-                target_profile_id: profile.clone(),
-                phase: P::Moving,
-            },
-            None,
-        ),
-    );
-    assert!(effects.is_empty());
-    assert!(matches!(
-        early,
-        State::InProgress {
-            phase: P::Moving,
-            ..
-        }
-    ));
-    assert_eq!(
-        transition(
-            early.clone(),
-            answer(AccountReply::Answer(Outcome::Accepted {
-                switch_id: switch_id.clone(),
-                phase: P::PendingAtTurnEnd,
-                warnings: vec![]
-            }))
-        ),
-        (early, vec![])
-    );
-    reach.mark("late accepted");
-    superseded(accepted.clone(), &profile);
-    reach.mark("superseded");
-    let start = tc.draw(gs::sampled_from(vec![accepted, submitting, error]));
-    let (live, effects) = transition(
-        start.clone(),
+    let switching = |phase| {
         changed(
             View::Switching {
                 switch_id: switch_id.clone(),
@@ -226,54 +127,190 @@ fn retry_history(tc: &hegel::TestCase, reach: &mut ReachTracker) {
                 phase,
             },
             None,
-        ),
-    );
-    assert!(effects.is_empty());
-    assert!(
-        matches!(&live,State::InProgress{phase:p,timing:Some(t),..} if *p==phase && *t==timing)
-    );
-    reach.mark("progress");
-    for prior in [start, live.clone()] {
-        let pending = transition(prior, rollback()).0;
-        expect_submit(
-            transition(pending, Event::RetryRollback),
-            &id,
-            &profile,
-            timing,
-        );
-    }
-    reach.mark("rollback");
-    let (outcome, tone, branch) = if tc.draw(gs::booleans()) {
-        (
-            Outcome::Switched {
-                switch_id,
-                from_profile_id: None,
-                to_profile_id: profile,
-                to_label: "new".into(),
-                warnings: vec![],
-            },
-            NoticeTone::Success,
-            "switched",
-        )
-    } else {
-        (
-            Outcome::RolledBack {
-                switch_id,
-                restored_profile_id: "source".into(),
-                reason: "busy".into(),
-            },
-            NoticeTone::Info,
-            "restored",
         )
     };
-    let event = changed(View::Idle, Some(outcome));
-    let (closed, effects) = transition(live, event.clone());
-    assert_eq!(closed, State::Closed);
-    assert!(
-        matches!(effects.as_slice(),[Effect::RefreshCapabilities,Effect::ShowNotice{tone:t,..},Effect::CloseDialog] if *t==tone)
-    );
-    assert_eq!(transition(closed, event), (State::Closed, vec![]));
-    reach.mark(branch);
+    let uncertain = || transition(submitting.clone(), answer(AccountReply::Uncertain)).0;
+    match history {
+        H::Race => {
+            let follow_first = tc.draw(gs::booleans());
+            stalled_pair(submitting, &id, &profile, follow_first);
+            reach.mark(if follow_first {
+                "follow first"
+            } else {
+                "reply first"
+            });
+        }
+        H::Lock | H::EventLock => {
+            let outcome = Outcome::WaitingForLock {
+                switch_id: switch_id.clone(),
+                reason: "busy".into(),
+            };
+            let by_event = matches!(history, H::EventLock);
+            let step = if by_event {
+                event_only(outcome)
+            } else {
+                deliver(outcome)
+            };
+            assert_eq!(step, (State::WaitingForLock, vec![]));
+            reach.mark(if by_event { "event lock" } else { "lock" });
+        }
+        H::Refusal | H::EventRefusal => {
+            let (code, label) = tc.draw(gs::sampled_from(vec![
+                (Code::PermissionDenied, "event denied"),
+                (Code::RequestIdConflict, "event conflict"),
+                (Code::TargetCollision, "event collision"),
+            ]));
+            let outcome = Outcome::Refused { code };
+            let by_event = matches!(history, H::EventRefusal);
+            let step = if by_event {
+                event_only(outcome)
+            } else {
+                deliver(outcome)
+            };
+            assert_eq!(step, (State::Unavailable { reason: Some(code) }, vec![]));
+            reach.mark(if by_event { label } else { "refusal" });
+        }
+        H::Stalled | H::EventStall => {
+            let outcome = Outcome::Refused {
+                code: Code::TurnStalledUseCancelAndContinue,
+            };
+            let by_event = matches!(history, H::EventStall);
+            let (state, effects) = if by_event {
+                event_only(outcome)
+            } else {
+                deliver(outcome)
+            };
+            assert!(effects.is_empty());
+            assert_eq!(
+                state,
+                State::Stalled {
+                    target_profile_id: profile.clone()
+                }
+            );
+            let next = if id == request(0) {
+                request(1)
+            } else {
+                request(0)
+            };
+            expect_submit(
+                transition(
+                    state,
+                    Event::UseCancelAndContinue {
+                        request_id: next.clone(),
+                    },
+                ),
+                &next,
+                &profile,
+                Timing::CancelActiveTurnAndContinue,
+            );
+            reach.mark(if by_event { "event stalled" } else { "stalled" });
+        }
+        H::PendingReply | H::Cold => {
+            let cold = matches!(history, H::Cold);
+            let (pending, effects) = if cold {
+                transition(State::LoadingOptions { generation: 5 }, rollback())
+            } else {
+                deliver(Outcome::RollbackPending {
+                    switch_id: switch_id.clone(),
+                    reason: "busy".into(),
+                })
+            };
+            assert!(effects.is_empty());
+            expect_submit(
+                transition(pending, Event::RetryRollback),
+                &id,
+                &profile,
+                timing,
+            );
+            reach.mark(if cold { "cold" } else { "rollback reply" });
+        }
+        H::StaleReply => {
+            let stale = Event::SwitchAnswered {
+                request_id: format!("{id}-old"),
+                reply: AccountReply::Uncertain,
+            };
+            assert_eq!(transition(submitting.clone(), stale), (submitting, vec![]));
+            reach.mark("stale");
+        }
+        H::SessionChange => {
+            let (closed, effects) = transition(submitting, Event::SessionChanged);
+            assert_eq!(effects, [Effect::CloseDialog]);
+            assert_eq!(
+                transition(closed, answer(AccountReply::Uncertain)),
+                (State::Closed, vec![])
+            );
+            reach.mark("isolation");
+        }
+        H::Uncertain => {
+            expect_submit(
+                transition(uncertain(), Event::RetryUncertain),
+                &id,
+                &profile,
+                timing,
+            );
+            reach.mark("uncertain");
+        }
+        H::Superseded => {
+            superseded(in_progress(), &profile);
+            reach.mark("superseded");
+        }
+        H::LateAccepted => {
+            let (early, effects) = transition(submitting, switching(P::Moving));
+            assert!(effects.is_empty());
+            assert!(matches!(
+                early,
+                State::InProgress {
+                    phase: P::Moving,
+                    ..
+                }
+            ));
+            assert_eq!(
+                transition(early.clone(), answer(AccountReply::Answer(accepted()))),
+                (early, vec![])
+            );
+            reach.mark("late accepted");
+        }
+        H::Progress => {
+            let phase = tc.draw(gs::sampled_from(vec![
+                P::PendingAtTurnEnd,
+                P::RebindingAffinity,
+                P::QuiescingSource,
+                P::PreflightCollisionCheck,
+                P::BackingUp,
+                P::Moving,
+                P::PinUpdating,
+                P::OpeningTarget,
+                P::QuiescingTargetForRollback,
+                P::RollingBack,
+                P::RollbackPending,
+            ]));
+            let start = tc.draw(gs::sampled_from(vec![
+                in_progress(),
+                submitting.clone(),
+                uncertain(),
+            ]));
+            let (live, effects) = transition(start.clone(), switching(phase));
+            assert!(effects.is_empty());
+            assert!(
+                matches!(&live,State::InProgress{phase:p,timing:Some(t),..} if *p==phase && *t==timing)
+            );
+            reach.mark("progress");
+            if tc.draw(gs::booleans()) {
+                for prior in [start, live] {
+                    let pending = transition(prior, rollback()).0;
+                    expect_submit(
+                        transition(pending, Event::RetryRollback),
+                        &id,
+                        &profile,
+                        timing,
+                    );
+                }
+                reach.mark("rollback");
+            } else {
+                finish_progress(tc, live, switch_id, profile, reach);
+            }
+        }
+    }
 }
 
 #[test]

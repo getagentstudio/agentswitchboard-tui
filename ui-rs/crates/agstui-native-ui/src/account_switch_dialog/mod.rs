@@ -423,13 +423,9 @@ impl Picker {
     }
 }
 fn account_row(row: &SessionAccountOption, now: u64) -> SelectOption<Option<String>> {
-    let mut entry = SelectOption::new(safe_label(&row.label), Some(row.profile_id.clone()))
-        .description(summary(row, now));
+    let mut entry = SelectOption::new(safe_label(&row.label), Some(row.profile_id.clone()));
     entry.disabled = !selectable(row);
     entry.current = row.is_current;
-    entry
-}
-fn summary(row: &SessionAccountOption, now: u64) -> String {
     let badge = if row.is_current {
         "Current"
     } else {
@@ -443,15 +439,20 @@ fn summary(row: &SessionAccountOption, now: u64) -> String {
         }
     };
     let Some(q) = &row.quota_summary else {
-        return format!("{badge} · Quota unknown");
+        return entry.description(format!("{badge} · Quota unknown"));
     };
-    let mut parts = vec![badge.to_owned()];
+    entry.description = Some(if q.stale {
+        format!("{badge} · stale")
+    } else {
+        badge.to_owned()
+    });
+    let mut parts = Vec::new();
     if let Some(points) = q.remaining_basis_points {
-        let filled = usize::from(points.min(10000) / 1000);
+        let filled = usize::from(points.min(10000) / 2000);
         parts.push(format!(
             "{}{} {}%",
             "█".repeat(filled),
-            "░".repeat(10 - filled),
+            "░".repeat(5 - filled),
             points / 100
         ));
     }
@@ -462,10 +463,18 @@ fn summary(row: &SessionAccountOption, now: u64) -> String {
         let minutes = reset.saturating_sub(now).div_ceil(60000);
         parts.push(reset_countdown(minutes));
     }
-    if q.stale {
-        parts.push("stale".into());
+    if !parts.is_empty() {
+        let mut detail = parts.join(" · ");
+        // The native list has 38 cells for details on a 48-column terminal.
+        if detail.chars().count() > 38 {
+            detail = detail.replace("resets in ", "resets ");
+        }
+        if detail.chars().count() > 38 {
+            detail = detail.replace(" · ", " ");
+        }
+        entry.details.push(detail);
     }
-    parts.join(" · ")
+    entry
 }
 
 fn reset_countdown(minutes: u64) -> String {

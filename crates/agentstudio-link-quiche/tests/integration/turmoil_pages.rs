@@ -46,7 +46,7 @@ fn turmoil_link_a_version_the_daemon_does_not_serve_is_refused_with_no_source_re
             refusal,
             Some(ControlRefusal::UnsupportedVersion {
                 offered: 9,
-                served: 2
+                served: agentstudio_link_wire::CURRENT_WIRE_VERSION.0
             })
         );
         gateway.send(GatewayCommand::RequestPage(page(1, "a")));
