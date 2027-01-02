@@ -221,7 +221,7 @@ impl LoginPauseCoordinator {
         marker_at_attempt: Option<Uuid>,
     ) -> (bool, LinkInstant) {
         match (expected_generation, state.status) {
-            (None, LoginPauseStatus::Active) | (Some(_), LoginPauseStatus::Active) => {
+            (None, LoginPauseStatus::Active) => {
                 self.enter_or_advance_pause_locked(state, now, marker_at_attempt)
             }
             (Some(expected), LoginPauseStatus::Paused { generation, .. })
@@ -230,6 +230,9 @@ impl LoginPauseCoordinator {
                 self.enter_or_advance_pause_locked(state, now, marker_at_attempt)
             }
             (_, LoginPauseStatus::Paused { next_probe_at, .. }) => (false, next_probe_at),
+            // A stale PausedProbe(g) whose pause was already cleared to Active must never
+            // re-pause the coordinator, discard Pending wakes, or emit a false diagnostic (F8).
+            (Some(_), LoginPauseStatus::Active) => (false, now),
         }
     }
 

@@ -114,6 +114,13 @@ impl PersonLinkError {
         self.login_required_baseline().is_some()
     }
 
+    pub fn is_login_pause_superseded(&self) -> bool {
+        matches!(
+            self,
+            Self::Credential(CredentialAcquisitionError::LoginPauseSuperseded)
+        )
+    }
+
     /// The socket may be gone: the next call opens a new one.
     fn ends_socket(&self) -> bool {
         matches!(

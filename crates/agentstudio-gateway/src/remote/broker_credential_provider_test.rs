@@ -353,3 +353,117 @@ async fn marker_written_during_dial_lock_wait_is_sampled_inside_acquire_without_
         })
     );
 }
+
+#[tokio::test]
+async fn stale_paused_probe_queued_on_dial_lock_does_not_repause_after_wake() {
+    use agentstudio_gateway_core::{
+        ports::diagnostic_sink::NoopDiagnosticSink,
+        remote::{
+            login_pause::{LoginPauseCoordinator, LoginPauseStatus},
+            person_link_ticket_refresh::{
+                RenewalLink, RenewalRole, TicketScope, keep_ticket_fresh,
+            },
+        },
+    };
+    use agentstudio_link_wire::ConnectionNumber;
+    use tokio::sync::mpsc;
+
+    let mut broker = HeldBroker::new();
+    let login_pause = Arc::new(LoginPauseCoordinator::new());
+    broker.provider.login_pause = Some(login_pause.clone());
+    let clock = broker.clock.clone();
+    let machine_id: workspace_ids::MachineId = broker
+        .provider
+        .target_machine_id
+        .to_string()
+        .parse()
+        .unwrap();
+    let client = Arc::new(crate::desktop_central_transport::desktop_client(
+        crate::remote::person_link_settings::PersonLinkSettings {
+            url: broker.url,
+            provider: Box::new(broker.provider),
+        },
+        Arc::new(clock.clone()),
+    ));
+
+    // Hold `CentralPersonLinkClient::dial.lock()` with an ordinary call while Active.
+    let mut held_call = Box::pin(client.list_person_sessions(None));
+    let mut held_peer = tokio::select! {
+        _ = &mut held_call => panic!("held call settled before broker replied"),
+        peer = take_request(&broker.listener) => peer,
+    };
+
+    // Enter Paused(gen=1, next_probe_at = t0 + 60 s) and clear its initial diagnostic flag.
+    let _ = login_pause.enter_or_advance_pause(clock.now(), None);
+    assert!(login_pause.take_entered_diagnostic());
+
+    // Spawn an observation renewal whose ticket is due at t0 + 60 s so it claims
+    // PausedProbe(1) and queues behind `held_call` on `dial.lock()`.
+    let (_ask, asked) = mpsc::channel(1);
+    let (_ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let renewal = tokio::spawn(keep_ticket_fresh(
+        client.clone(),
+        Arc::new(NoopDiagnosticSink),
+        Arc::new(clock.clone()),
+        TicketScope {
+            machine_id,
+            workspace_ids: None,
+        },
+        clock.now_unix_ms() + 60_000,
+        asked,
+        RenewalLink {
+            initial_connection: ConnectionNumber(1),
+            login_pause: login_pause.clone(),
+            role: RenewalRole::Observation,
+            events: ev_rx,
+            present: Box::new(|_| {}),
+        },
+    ));
+
+    clock.advance(Duration::from_secs(60));
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+
+    // While PausedProbe(1) is queued on `dial.lock()`, a SIGHUP wake clears pause -> Active
+    // and arms `WakeDispatchState::Pending` (no marker file present).
+    login_pause.wake_now();
+    assert_eq!(login_pause.status(), LoginPauseStatus::Active);
+
+    // Finish `held_call` with a non-login refusal so `dial.lock()` is released to the
+    // queued PausedProbe(1).
+    write_control(
+        &mut held_peer,
+        &MintBearerResponse::Refused {
+            reason: Reason::ProviderUnavailable,
+            retry_after_ms: None,
+            detail: "transient".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let _ = held_call.await;
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+
+    // F8: the superseded PausedProbe(1) must NOT re-pause the healthy Active coordinator,
+    // must NOT emit a false entered diagnostic, and must NOT discard the Pending wake.
+    assert_eq!(
+        login_pause.status(),
+        LoginPauseStatus::Active,
+        "F8: superseded PausedProbe must not re-pause an Active login",
+    );
+    assert!(
+        !login_pause.take_entered_diagnostic(),
+        "F8: superseded PausedProbe must not emit a false entered diagnostic",
+    );
+    assert!(
+        login_pause
+            .try_claim_renewal_wake(ConnectionNumber(1))
+            .is_some(),
+        "F8: Pending wake must remain intact after superseded PausedProbe short-circuits",
+    );
+
+    renewal.abort();
+}

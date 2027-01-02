@@ -30,12 +30,13 @@ struct PauseCampaign {
     reach: Rc<RefCell<ReachTracker>>,
 }
 
-const REQUIRED_BRANCHES: [&str; 29] = [
+const REQUIRED_BRANCHES: [&str; 30] = [
     "pause/enter_60",
     "pause/advance_120",
     "pause/advance_240",
     "pause/advance_300",
     "pause/gen_mismatch_noop",
+    "pause/stale_probe_ignored_when_active",
     "wake/sighup",
     "wake/marker_changed",
     "wake/marker_unchanged_no_false_wake",
@@ -146,23 +147,39 @@ impl PauseCampaign {
         };
         let now = LinkInstant::from_millis(self.oracle.now_ms);
         let mode = case.draw(gs::integers::<u8>().max_value(3));
-        let (entered, due_at, want_entered, want_due_ms, stepped) = if mode == 0 {
+        let (entered, due_at, want_entered, want_due_ms, stepped, stale_when_active) = if mode == 0
+        {
             let (entered, due_at) = self.coordinator.enter_or_advance_pause(now, baseline);
             let (want_entered, want_due_ms, step) = self.oracle.apply_login_required(baseline);
-            (entered, due_at, want_entered, want_due_ms, Some(step))
+            (
+                entered,
+                due_at,
+                want_entered,
+                want_due_ms,
+                Some(step),
+                false,
+            )
         } else {
             let expected_gen = match mode {
                 1 => None,
                 2 => self.oracle.pause.map(|p| p.0),
                 _ => Some(self.oracle.next_gen.saturating_sub(2)),
             };
+            let was_active = self.oracle.pause.is_none();
             let (entered, due_at) =
                 self.coordinator
                     .enter_or_advance_pause_from(expected_gen, now, baseline);
             let (want_entered, want_due_ms, stepped) = self
                 .oracle
                 .apply_login_required_from(expected_gen, baseline);
-            (entered, due_at, want_entered, want_due_ms, stepped)
+            (
+                entered,
+                due_at,
+                want_entered,
+                want_due_ms,
+                stepped,
+                expected_gen.is_some() && was_active,
+            )
         };
         assert_eq!(entered, want_entered);
         assert_eq!(due_at, LinkInstant::from_millis(want_due_ms));
@@ -171,6 +188,7 @@ impl PauseCampaign {
             Some(1) => self.mark("pause/advance_120"),
             Some(2) => self.mark("pause/advance_240"),
             Some(_) => self.mark("pause/advance_300"),
+            None if stale_when_active => self.mark("pause/stale_probe_ignored_when_active"),
             None => self.mark("pause/gen_mismatch_noop"),
         }
     }
@@ -355,7 +373,10 @@ impl PauseCampaign {
 
     #[rule]
     fn apply_connection_lost(&mut self, case: TestCase) {
-        let lost = self.draw_conn(&case);
+        let lost = match self.oracle.dispatch {
+            OracleDispatch::DispatchedRetry(conn) if case.draw(gs::booleans()) => conn,
+            _ => self.draw_conn(&case),
+        };
         let now = LinkInstant::from_millis(self.oracle.now_ms);
         let step = self
             .coordinator
@@ -506,7 +527,7 @@ fn hegel_login_pause_coordinator_and_reconnect_oracle() {
             oracle: Oracle::new(first_conn, start_ms),
             reach: reach.clone(),
         };
-        hegel::stateful::machine(campaign).steps(65).run(case);
+        hegel::stateful::machine(campaign).steps(80).run(case);
     })
     .settings(campaign_settings("login pause coordinator", 1000))
     .run();

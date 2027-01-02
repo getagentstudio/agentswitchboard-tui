@@ -77,6 +77,9 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
                         }
                         issued
                     }
+                    Err(error) if error.is_login_pause_superseded() => {
+                        return Err(MachineLinkRefusal::TicketUnanswered);
+                    }
                     Err(error) => {
                         if let Some(marker_at_attempt) = error.login_required_baseline() {
                             let _ = self.login_pause.enter_or_advance_pause_from(

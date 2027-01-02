@@ -131,7 +131,7 @@ impl Oracle {
         baseline: Option<Uuid>,
     ) -> (bool, u64, Option<usize>) {
         match (expected_gen, self.pause) {
-            (_, None) => {
+            (None, None) => {
                 let (entered, due_ms, step) = self.apply_login_required(baseline);
                 (entered, due_ms, Some(step))
             }
@@ -140,6 +140,7 @@ impl Oracle {
                 (entered, due_ms, Some(step))
             }
             (_, Some(OraclePause(_, _, due_ms, _))) => (false, due_ms, None),
+            (Some(_), None) => (false, self.now_ms, None),
         }
     }
 }

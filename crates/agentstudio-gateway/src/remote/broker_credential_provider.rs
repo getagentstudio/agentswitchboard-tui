@@ -131,16 +131,12 @@ impl PersonUpgradeCredentialProvider<crate::remote::person_link_settings::Person
                 match permit {
                     BrokerDialPermit::Ordinary => {
                         if coordinator.is_paused() {
-                            return Err(Failure::LoginRequired {
-                                marker_at_attempt: None,
-                            });
+                            return Err(Failure::LoginPauseSuperseded);
                         }
                     }
                     BrokerDialPermit::PausedProbe(expected) => {
                         if coordinator.pause_generation() != Some(expected) {
-                            return Err(Failure::LoginRequired {
-                                marker_at_attempt: None,
-                            });
+                            return Err(Failure::LoginPauseSuperseded);
                         }
                     }
                     BrokerDialPermit::Wake(id) => {

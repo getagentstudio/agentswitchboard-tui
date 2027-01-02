@@ -248,6 +248,8 @@ pub enum CredentialAcquisitionError {
     LoginRequired {
         marker_at_attempt: Option<uuid::Uuid>,
     },
+    #[error("login-pause-superseded")]
+    LoginPauseSuperseded,
     #[error("provider-unavailable")]
     ProviderUnavailable,
     #[error("target-mismatch")]

@@ -254,7 +254,8 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                         PersonLinkError::Credential(
                             super::person_link_settings::CredentialAcquisitionError::LoginRequired {
                                 ..
-                            },
+                            }
+                            | super::person_link_settings::CredentialAcquisitionError::LoginPauseSuperseded,
                         ) => CentralListError::Refused("login-required"),
                         PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
                         other => CentralListError::Unreachable(other.to_string()),

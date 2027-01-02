@@ -21,7 +21,8 @@ use super::gateway_reconnect_plan::{
     ReconnectAction, ReconnectEvent, ReconnectMachine, ReconnectState,
 };
 use super::login_pause::{
-    BrokerDialPermit, LinkLostStep, LoginPauseCoordinator, PauseProbeDecision, PauseProbeGuard,
+    BrokerDialPermit, LinkLostStep, LoginPauseCoordinator, LoginPauseStatus, PauseProbeDecision,
+    PauseProbeGuard,
 };
 use super::person_link_ticket_refresh::TicketScope;
 
@@ -214,6 +215,19 @@ pub async fn run_link_reconnector<T: CentralEndpointTarget>(
                                     }
                                 }
                             }
+                            Err(error) if error.is_login_pause_superseded() => {
+                                let delay = match login_pause.status() {
+                                    LoginPauseStatus::Paused { next_probe_at, .. } => {
+                                        Duration::from_millis(
+                                            next_probe_at
+                                                .as_millis()
+                                                .saturating_sub(clock.now().as_millis()),
+                                        )
+                                    }
+                                    LoginPauseStatus::Active => Duration::ZERO,
+                                };
+                                ReconnectEvent::LoginPausedUntil(delay)
+                            }
                             Err(error) => {
                                 if let Some(marker_at_attempt) = error.login_required_baseline() {
                                     let now = clock.now();
@@ -277,6 +291,19 @@ pub async fn run_link_reconnector<T: CentralEndpointTarget>(
                         }
                         gateway.send_command(GatewayCommand::RefreshWorkspaceTicket(ticket));
                         deadline = Some(Deadline::ticket(clock, connection));
+                    }
+                    Err(error) if error.is_login_pause_superseded() => {
+                        let delay = match login_pause.status() {
+                            LoginPauseStatus::Paused { next_probe_at, .. } => {
+                                Duration::from_millis(
+                                    next_probe_at
+                                        .as_millis()
+                                        .saturating_sub(clock.now().as_millis()),
+                                )
+                            }
+                            LoginPauseStatus::Active => Duration::ZERO,
+                        };
+                        action = machine.apply(ReconnectEvent::LoginPausedUntil(delay));
                     }
                     Err(error) => {
                         if let Some(marker_at_attempt) = error.login_required_baseline() {

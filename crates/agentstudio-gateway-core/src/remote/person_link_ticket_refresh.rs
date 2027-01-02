@@ -372,6 +372,13 @@ pub fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarge
                         }
                         renewal.issued = Some(ticket);
                     }
+                    Err(error) if error.is_login_pause_superseded() => {
+                        renewal.due = match link.login_pause.status() {
+                            LoginPauseStatus::Paused { next_probe_at, .. } => next_probe_at,
+                            LoginPauseStatus::Active => clock.now().after(RETRY_AFTER),
+                        };
+                        continue;
+                    }
                     Err(error) if error.is_login_required() => {
                         let marker_at_attempt = error.login_required_baseline().flatten();
                         let (_, due_at) = match wake_guard {
