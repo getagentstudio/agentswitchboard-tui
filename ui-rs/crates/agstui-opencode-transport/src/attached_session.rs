@@ -16,7 +16,12 @@ use agentstudio_gateway_contract::{
 use agstui_projection::{PageTicket, ProjectedMessage, SessionProjection};
 use serde_json::{Value, json};
 
+type ReturnOptions = agstui_driving_core::account_switch_machine::AccountReply<
+    Box<agentstudio_gateway_contract::session_commands_ext_wire::SessionAccountOptions>,
+>;
+
 pub(crate) struct Attachment {
+    pub return_options: std::sync::Arc<tokio::sync::OnceCell<ReturnOptions>>,
     pub target: SessionRef,
     pub labels: AnswerLabels,
     pub projection: SessionProjection,
@@ -80,6 +85,7 @@ impl Attachment {
             ),
             target,
             projection,
+            return_options: Default::default(),
             cursors: PageCursors::default(),
             page_on_its_way: None,
             first_window: None,

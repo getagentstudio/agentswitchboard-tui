@@ -8,8 +8,8 @@ use agentstudio_gateway_contract::{
     session_contract::SessionRef,
 };
 use agstui_driving_core::account_switch_machine::{
-    AccountSwitchEffect as Effect, AccountSwitchEvent as Event, AccountSwitchUiState as State,
-    NoticeTone, selectable, transition,
+    AccountReply, AccountSwitchEffect as Effect, AccountSwitchEvent as Event,
+    AccountSwitchUiState as State, NoticeTone, selectable, transition,
 };
 use agstui_opencode_transport::SwitchboardTransport;
 use agstui_projection::router_reason_words as words;
@@ -83,11 +83,13 @@ pub(super) fn install(ui: &Tui, source: Arc<SwitchboardTransport>) {
                 {
                     picker.last_revision.set(revision);
                     picker.dispatch(Event::FollowStateChanged(payload));
-                }
-                if renewed && matches!(*picker.state.borrow(), State::InProgress { .. }) {
-                    picker.dispatch(Event::OpenRequested {
-                        generation: picker.context.0,
-                    });
+                } else if renewed
+                    && matches!(
+                        *picker.state.borrow(),
+                        State::InProgress { .. } | State::RollbackPending { .. }
+                    )
+                {
+                    picker.confirm_return(live);
                 }
             }
         });
@@ -136,6 +138,45 @@ impl Picker {
                 && matches!(&*ui.route(),Route::Session{id} if id.as_str()==self.id())
                 && self.source.account_context(self.id()).as_ref() == Some(&self.context)
         })
+    }
+    fn confirm_return(self: &Rc<Self>, live: u64) {
+        let Some(ui) = self.window.upgrade() else {
+            return;
+        };
+        let source = self.source.clone();
+        let (generation, target) = self.context.clone();
+        let revision = self.last_revision.get();
+        let picker = self.clone();
+        let previous = self.state.borrow().clone();
+        ui.app.spawn(
+            async move {
+                source
+                    .confirm_returned_account(target, live, revision)
+                    .await
+            },
+            move |_, result| {
+                let Some(reply) = result else { return };
+                if !picker.live()
+                    || picker.source.live_revision() != live
+                    || picker.source.account_event_revision(picker.id()) != revision
+                    || *picker.state.borrow() != previous
+                {
+                    return;
+                }
+                if matches!(reply, AccountReply::Answer(_)) {
+                    // The transport already fetched the options for this renewal.
+                    picker.state.replace(State::LoadingOptions { generation });
+                    picker.dispatch(Event::OptionsAnswered { generation, reply });
+                } else if let Some(ui) = picker.window.upgrade() {
+                    let state = State::Error {
+                        message: "Could not confirm switch status. Reopen /account to check.",
+                        retry_request: None,
+                    };
+                    picker.state.replace(state.clone());
+                    picker.present(&ui, state);
+                }
+            },
+        );
     }
     fn dispatch(self: &Rc<Self>, event: Event) {
         let Some(ui) = self.window.upgrade() else {

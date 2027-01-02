@@ -17,8 +17,8 @@ impl SessionProjection {
         if self.account_event_revision == 0 {
             self.current_account_profile_id
                 .clone_from(&previous.current_account_profile_id);
-            self.current_account_label
-                .clone_from(&previous.current_account_label);
+            // The return reads capabilities again. A pre-gap label must not mask that answer.
+            self.current_account_label = None;
             self.account_switch_state
                 .clone_from(&previous.account_switch_state);
             self.last_account_switch_outcome

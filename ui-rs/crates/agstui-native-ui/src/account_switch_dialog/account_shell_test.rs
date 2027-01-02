@@ -22,10 +22,13 @@ pub(in super::super) fn answer(calls: &mut TabCalls, name: &str, args: &Value) -
     let script = &mut calls.account_script;
     if name == "session_account_options" && script.case.is_some() {
         script.reads += 1;
+        if script.case == Some(Case::GapFailure) && script.reads == 2 {
+            return json!({"kind":"refused"});
+        }
         let row = |id: &str| json!({"profileId":id,"label":format!("Demo {id}"),"isCurrent":id=="blue","eligibility":{"kind":"eligible"},"quotaSummary":{"remainingBasisPoints":5000,"stale":false}});
         let view = match script.case {
             Some(Case::Rollback) => pending(),
-            Some(Case::Gap) if script.reads == 1 => {
+            Some(Case::Gap | Case::GapFailure | Case::SharedGap) if script.reads == 1 => {
                 json!({"kind":"switching","switchId":"switch","targetProfileId":"green","phase":"pendingAtTurnEnd"})
             }
             _ => json!({"kind":"idle"}),
@@ -119,13 +122,17 @@ enum Case {
     Rollback,
     Cursor,
     Gap,
+    GapFailure,
+    SharedGap,
 }
 
 fn pending() -> Value {
     json!({"kind":"rollbackPending","switchId":"switch","requestId":"01938a3e-7c2d-7a11-8b22-334455667743","fromProfileId":"blue","toProfileId":"green","timing":"atTurnEnd","reason":"busy"})
 }
 fn account_event(case: Case, sequence: u64) -> Value {
-    let view = if case == Case::Rollback {
+    let view = if case == Case::SharedGap {
+        json!({"kind":"switching","switchId":"switch","targetProfileId":"green","phase":"pendingAtTurnEnd"})
+    } else if case == Case::Rollback {
         pending()
     } else {
         json!({"kind":"idle"})
@@ -153,6 +160,10 @@ fn account_progress_reconciles_after_renewal() {
     exercise(Case::Gap)
 }
 
+#[test]
+fn account_gap_failure_reports_unknown() {
+    exercise(Case::GapFailure)
+}
 fn exercise(case: Case) {
     shell(
         TabCalls {
@@ -199,12 +210,12 @@ fn exercise(case: Case) {
                         && ui.local.catalog_ready()
                         && source.connection().live() =>
                     {
-                        if matches!(case, Case::Cursor | Case::Rollback) {
+                        if matches!(case, Case::Cursor | Case::Rollback | Case::SharedGap) {
                             trigger(Some(2));
                         }
                         phase = 1;
                     }
-                    1 if !matches!(case, Case::Cursor | Case::Rollback)
+                    1 if !matches!(case, Case::Cursor | Case::Rollback | Case::SharedGap)
                         || source
                             .account_event(FIRST)
                             .is_some_and(|p| p.current_profile_id.is_some()) =>
@@ -276,15 +287,20 @@ fn exercise(case: Case) {
                         assert_eq!(sent[0]["targetProfileId"], "red");
                         cx.quit();
                     }
-                    2 if case == Case::Gap && text.contains("Waiting for this turn to finish") => {
+                    2 if matches!(case,Case::Gap|Case::GapFailure|Case::SharedGap) && text.contains("Waiting for this turn to finish") => {
                         phase = 3;
                         revision = source.live_revision();
                         trigger(None);
                     }
-                    3 if case == Case::Gap
+                    3 if case==Case::GapFailure && source.live_revision()>revision=>{
+                        assert!(!text.contains("Account switching is unavailable"),"{text}");
+                        if text.contains("Could not confirm") {assert!(sent.is_empty());assert_eq!(calls.lock().unwrap().account_script.reads,2);cx.quit();}
+                    }
+                    3 if matches!(case,Case::Gap|Case::SharedGap)
                         && source.live_revision() > revision
                         && text.contains("Demo green") =>
                     {
+                        assert_eq!(source.account_switch_state(FIRST),agentstudio_gateway_contract::session_commands_ext_wire::SessionAccountSwitchState::Idle);
                         assert_eq!(calls.lock().unwrap().account_script.reads, 2);
                         assert!(sent.is_empty());
                         cx.quit();
@@ -295,4 +311,8 @@ fn exercise(case: Case) {
             });
         },
     );
+}
+#[test]
+fn account_gap_shares_one_confirmation_with_composer() {
+    exercise(Case::SharedGap)
 }
