@@ -100,8 +100,9 @@ impl SwitchboardTransport {
         let Some((_, target)) = self.account_context(id) else {
             return AccountReply::Unavailable;
         };
-        self.account_call(ClientTool::SessionAccountOptions { target })
+        self.read_account_options(target, None)
             .await
+            .unwrap_or(AccountReply::Unavailable)
     }
     /// The composer and an open picker share a single bounded read for this return.
     pub async fn confirm_returned_account(
@@ -110,56 +111,75 @@ impl SwitchboardTransport {
         live_revision: u64,
         event_revision: u64,
     ) -> Option<AccountReply<Box<SessionAccountOptions>>> {
-        let cell = {
+        self.read_account_options(target, Some((live_revision, event_revision)))
+            .await
+    }
+
+    async fn read_account_options(
+        &self,
+        target: SessionRef,
+        returning: Option<(u64, u64)>,
+    ) -> Option<AccountReply<Box<SessionAccountOptions>>> {
+        let (generation, live_revision, event_revision, cell) = {
             let state = self.lock();
             let attachment = state.attachment.as_ref()?;
-            if state.live_revision != live_revision
-                || !state.connection.live()
-                || state.focused.as_ref() != Some(&target)
+            let event_revision = attachment.projection.account_event_revision();
+            if returning.is_some_and(|expected| {
+                !state.connection.live() || expected != (state.live_revision, event_revision)
+            }) || state.focused.as_ref() != Some(&target)
                 || attachment.target != target
                 || attachment.projection.revoked()
-                || attachment.projection.account_event_revision() != event_revision
             {
                 return None;
             }
-            attachment.return_options.clone()
+            (
+                state.generation,
+                state.live_revision,
+                event_revision,
+                attachment.return_options.clone(),
+            )
         };
-        let result = cell
-            .get_or_init(|| async {
-                let reply = self
-                    .account_call::<Box<SessionAccountOptions>>(ClientTool::SessionAccountOptions {
-                        target: target.clone(),
-                    })
-                    .await;
-                if let AccountReply::Answer(options) = &reply {
-                    let mut state = self.lock();
-                    if state.connection.live()
-                        && state.live_revision == live_revision
-                        && state.focused.as_ref() == Some(&target)
-                        && let Some(a) = state.attachment.as_mut()
-                        && std::sync::Arc::ptr_eq(&cell, &a.return_options)
-                        && !a.projection.revoked()
-                        && a.projection.account_event_revision() == event_revision
-                    {
-                        let projection = &mut a.projection;
-                        projection
-                            .current_account_profile_id
-                            .clone_from(&options.current_profile_id);
-                        projection
-                            .current_account_label
-                            .clone_from(&options.current_label);
-                        projection
-                            .account_switch_state
-                            .clone_from(&options.switch_state);
-                        projection.last_account_switch_outcome = None;
-                        drop(state);
-                        self.notify_change();
-                    }
+        let read = || async {
+            let reply = self
+                .account_call::<Box<SessionAccountOptions>>(ClientTool::SessionAccountOptions {
+                    target: target.clone(),
+                })
+                .await;
+            if let AccountReply::Answer(options) = &reply {
+                let mut state = self.lock();
+                if (returning.is_none() || state.connection.live())
+                    && state.generation == generation
+                    && state.live_revision == live_revision
+                    && state.focused.as_ref() == Some(&target)
+                    && let Some(a) = state.attachment.as_mut()
+                    && a.target == target
+                    && std::sync::Arc::ptr_eq(&cell, &a.return_options)
+                    && !a.projection.revoked()
+                    && a.projection.account_event_revision() == event_revision
+                {
+                    let projection = &mut a.projection;
+                    projection
+                        .current_account_profile_id
+                        .clone_from(&options.current_profile_id);
+                    projection
+                        .current_account_label
+                        .clone_from(&options.current_label);
+                    projection
+                        .account_switch_state
+                        .clone_from(&options.switch_state);
+                    projection.last_account_switch_outcome = None;
+                    drop(state);
+                    self.notify_change();
                 }
-                reply
-            })
-            .await;
-        Some(result.clone())
+            }
+            reply
+        };
+        // Only the automatic return read is shared. Reopening must bypass a cached failure.
+        Some(if returning.is_some() {
+            cell.get_or_init(read).await.clone()
+        } else {
+            read().await
+        })
     }
 
     pub async fn account_switch(

@@ -218,6 +218,8 @@ enum Gap {
     Pending,
     Idle,
     Race,
+    Reopen,
+    ReopenRace,
 }
 async fn gap(reason: EndReason, case: Gap) {
     use agentstudio_gateway_contract::session_commands_ext_wire::{
@@ -283,6 +285,10 @@ async fn gap(reason: EndReason, case: Gap) {
     *backend.account_options.lock().unwrap() = Some(
         serde_json::json!({"routingMode":"proxyV1Affinity","currentProfileId":if label=="Demo green"{"green"}else{"blue"},"currentLabel":label,"switchState":expected,"accounts":[],"turnActive":false,"turnStalledOnQuota":false,"canSwitchInPlace":true,"requiresSingleChatMove":false,"supportedTimings":["atTurnEnd"]}),
     );
+    let manual = matches!(case, Gap::Reopen | Gap::ReopenRace);
+    if manual {
+        backend.account_options.lock().unwrap().take();
+    }
     let first = feed();
     assert!(futures_util::poll!(&mut task).is_pending());
     // The shape the Router sends: progress events carry the source profile and no label.
@@ -343,6 +349,83 @@ async fn gap(reason: EndReason, case: Gap) {
         .filter(|tool| matches!(tool, ClientTool::SessionAccountOptions { .. }))
         .count();
 
+    if manual {
+        use agstui_driving_core::account_switch_machine::AccountReply;
+        assert_eq!(reads, 1);
+        assert!(matches!(
+            transport
+                .lock()
+                .attachment
+                .as_ref()
+                .unwrap()
+                .return_options
+                .get(),
+            Some(AccountReply::Uncertain)
+        ));
+        assert_eq!(transport.account_switch_state("ses_demo"), initial);
+        *backend.account_options.lock().unwrap() = Some(serde_json::json!({
+            "routingMode":"proxyV1Affinity","currentProfileId":"progress","currentLabel":"Demo progress",
+            "switchState":{"kind":"idle"},"accounts":[],"turnActive":false,"turnStalledOnQuota":false,
+            "canSwitchInPlace":true,"requiresSingleChatMove":false,"supportedTimings":["atTurnEnd"]
+        }));
+        if matches!(case, Gap::ReopenRace) {
+            *backend.hold_options.lock().unwrap() = Some(gate.clone());
+            let mut older = std::pin::pin!(transport.account_options("ses_demo"));
+            assert!(futures_util::poll!(&mut older).is_pending());
+            let newer = View::Switching {
+                switch_id: "new".into(),
+                target_profile_id: "red".into(),
+                phase: AccountSwitchPhase::Moving,
+            };
+            next.send(Event::Live {
+                cursor: Cursor {
+                    epoch: 10,
+                    sequence: 2,
+                },
+                record: OrderedRecord {
+                    sequence: 2,
+                    event: TranscriptEvent::AccountStateChanged {
+                        payload: Box::new(AccountStateChangedPayload {
+                            current_profile_id: Some("blue".into()),
+                            current_label: Some("Newer".into()),
+                            switch_state: newer.clone(),
+                            terminal_outcome: None,
+                        }),
+                    },
+                },
+            })
+            .unwrap();
+            assert!(futures_util::poll!(&mut task).is_pending());
+            gate.notify_one();
+            assert!(
+                matches!(older.await,AccountReply::Answer(options) if options.switch_state==View::Idle)
+            );
+            assert_eq!(transport.account_switch_state("ses_demo"), newer);
+            assert_eq!(
+                transport.current_account_label("ses_demo").as_deref(),
+                Some("Newer")
+            );
+        }
+        // A read begun after the latest event can now settle the composer.
+        let wake = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let changed = wake.clone();
+        transport.set_on_change(Arc::new(move || {
+            changed.store(true, std::sync::atomic::Ordering::SeqCst)
+        }));
+        assert!(
+            matches!(transport.account_options("ses_demo").await,AccountReply::Answer(options) if options.switch_state==View::Idle)
+        );
+        assert_eq!(transport.account_switch_state("ses_demo"), View::Idle);
+        assert_eq!(
+            transport.current_account_label("ses_demo").as_deref(),
+            Some("Demo progress")
+        );
+        let event = transport.account_event("ses_demo").unwrap();
+        assert_eq!(event.current_profile_id.as_deref(), Some("progress"));
+        assert!(event.terminal_outcome.is_none());
+        assert!(wake.load(std::sync::atomic::Ordering::SeqCst));
+        return;
+    }
     if matches!(case, Gap::Race) {
         assert_eq!(reads, 1);
         assert!(backend.hold_options.lock().unwrap().is_none());
@@ -441,4 +524,12 @@ async fn account_gap_idle_stop() {
 #[tokio::test]
 async fn account_gap_newer_event_wins() {
     gap(EndReason::Stop, Gap::Race).await;
+}
+#[tokio::test]
+async fn account_reopen_confirms_after_failed_return_read() {
+    gap(EndReason::Lost, Gap::Reopen).await;
+}
+#[tokio::test]
+async fn account_reopen_newer_event_wins_until_a_fresh_read() {
+    gap(EndReason::Stop, Gap::ReopenRace).await;
 }
